@@ -13,6 +13,12 @@ var envVars = []string{
 	"WORKERS", "POLL_INTERVAL", "LEASE_TIMEOUT", "MAX_JOB_DURATION",
 }
 
+func TestEnvVarsCoverConfig(t *testing.T) {
+	if n := reflect.TypeFor[Config]().NumField(); n != len(envVars) {
+		t.Fatalf("Config has %d fields but envVars lists %d; update envVars", n, len(envVars))
+	}
+}
+
 // clearEnv blanks every config variable for the duration of the test.
 func clearEnv(t *testing.T) {
 	t.Helper()
@@ -38,7 +44,6 @@ func TestLoadDefaults(t *testing.T) {
 	got := loadConfig(t, nil)
 	want := Config{
 		ListenAddr:     ":8080",
-		GitLabMCPURL:   "/api/v4/mcp",
 		MaxTurns:       50,
 		ClaudeCommand:  []string{"claude"},
 		SandboxKind:    "local",
@@ -104,6 +109,24 @@ func TestLoadUnparseableFallsBackToDefault(t *testing.T) {
 		"LEASE_TIMEOUT":    "30", // missing unit
 		"MAX_JOB_DURATION": "1 hour",
 	})
+	assertDefaultNumbers(t, got)
+}
+
+func TestLoadNonPositiveFallsBackToDefault(t *testing.T) {
+	for _, v := range []string{"0", "-1"} {
+		got := loadConfig(t, map[string]string{
+			"CLAUDE_MAX_TURNS": v,
+			"WORKERS":          v,
+			"POLL_INTERVAL":    v + "s",
+			"LEASE_TIMEOUT":    v + "s",
+			"MAX_JOB_DURATION": v + "s",
+		})
+		assertDefaultNumbers(t, got)
+	}
+}
+
+func assertDefaultNumbers(t *testing.T, got Config) {
+	t.Helper()
 	if got.MaxTurns != 50 || got.Workers != 2 {
 		t.Errorf("ints = (%d, %d), want (50, 2)", got.MaxTurns, got.Workers)
 	}
@@ -117,6 +140,7 @@ func TestLoadClaudeCommandSplitsOnWhitespace(t *testing.T) {
 		"claude":                  {"claude"},
 		"  claude   --verbose \t": {"claude", "--verbose"},
 		"docker run\n-i  img":     {"docker", "run", "-i", "img"},
+		"  \t":                    {"claude"},
 	}
 	for in, want := range cases {
 		got := loadConfig(t, map[string]string{"CLAUDE_COMMAND": in}).ClaudeCommand
@@ -133,6 +157,8 @@ func TestLoadGitLabMCPURL(t *testing.T) {
 		want string
 	}{
 		{"derived", map[string]string{"GITLAB_URL": "https://gl.example.com"}, "https://gl.example.com/api/v4/mcp"},
+		{"trailing slash", map[string]string{"GITLAB_URL": "https://gl.example.com/"}, "https://gl.example.com/api/v4/mcp"},
+		{"unset", nil, ""},
 		{"override", map[string]string{"GITLAB_URL": "https://gl.example.com", "GITLAB_MCP_URL": "https://other/mcp"}, "https://other/mcp"},
 		{"override without gitlab url", map[string]string{"GITLAB_MCP_URL": "https://other/mcp"}, "https://other/mcp"},
 	}

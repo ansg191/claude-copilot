@@ -18,6 +18,8 @@ const (
 	testPoll  = 10 * time.Millisecond
 	testLease = 40 * time.Millisecond // heartbeat every 10ms
 	testMax   = time.Second
+	// testLimit is when a heartbeat outage cancels the job: 3/4 of testLease.
+	testLimit = 30 * time.Millisecond
 )
 
 func TestMain(m *testing.M) {
@@ -271,11 +273,18 @@ func TestFinishErrorSleepsBeforeNextClaim(t *testing.T) {
 		defer cancel()
 		d.Start(ctx)
 
-		<-s.finishedCh // job 1: FinishJob fails, never retried
-		<-s.finishedCh // job 2
+		// Job 1: FinishJob fails and is never retried; then job 2.
+		for _, id := range []int64{1, 2} {
+			if fc := <-s.finishedCh; fc.id != id {
+				t.Fatalf("FinishJob id = %d, want %d", fc.id, id)
+			}
+		}
 		s.mu.Lock()
 		times := append([]time.Time(nil), s.claimTimes...)
 		s.mu.Unlock()
+		if len(times) < 2 {
+			t.Fatalf("claims = %d, want >= 2", len(times))
+		}
 		if gap := times[1].Sub(times[0]); gap != testPoll {
 			t.Errorf("gap after finish error = %v, want %v", gap, testPoll)
 		}
@@ -370,20 +379,27 @@ func TestHeartbeatErrorsForLeaseTimeoutCancelJob(t *testing.T) {
 		defer cancel()
 		d.Start(ctx)
 
-		<-s.finishedCh
-		if cancelledAt != testLease {
-			t.Errorf("job cancelled at %v, want %v", cancelledAt, testLease)
+		fc := <-s.finishedCh
+		if fc.outcome.Status != job.StatusFailed {
+			t.Errorf("outcome = %+v, want failed", fc.outcome)
+		}
+		if cancelledAt != testLimit {
+			t.Errorf("job cancelled at %v, want %v", cancelledAt, testLimit)
 		}
 		cancel()
+		synctest.Wait()
+		if got := s.heartbeatCount(); got != 2 {
+			t.Errorf("heartbeats = %d, want 2 (none after cancel)", got)
+		}
 	})
 }
 
 func TestIntermittentHeartbeatErrorsDoNotCancelJob(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newFakeStore(job.Job{ID: 1})
-		// Two failures (20ms) then a success, repeating: never reaches 40ms.
+		// Alternating failure and success: never reaches the 30ms limit.
 		s.heartbeatFn = func(_ context.Context, _ int64, n int) error {
-			if n%3 != 0 {
+			if n%2 != 0 {
 				return errors.New("flaky")
 			}
 			return nil
@@ -588,7 +604,8 @@ func TestWorkersExitAfterContextCancel(t *testing.T) {
 		d.Start(ctx)
 		time.Sleep(25 * time.Millisecond) // workers idle in their poll sleep
 		cancel()
-		// synctest.Test fails if any worker goroutine outlives the bubble.
+		// Wait returns once every worker is durably blocked or gone; the claim
+		// count below shows none is still polling.
 		synctest.Wait()
 		before := s.claimCount()
 		time.Sleep(time.Second)
@@ -618,8 +635,8 @@ func TestHungHeartbeatCancelsJobAtLeaseTimeout(t *testing.T) {
 		d.Start(ctx)
 
 		<-s.finishedCh
-		if cancelledAt != testLease {
-			t.Errorf("job cancelled at %v, want %v", cancelledAt, testLease)
+		if cancelledAt != testLimit {
+			t.Errorf("job cancelled at %v, want %v", cancelledAt, testLimit)
 		}
 		cancel()
 	})
