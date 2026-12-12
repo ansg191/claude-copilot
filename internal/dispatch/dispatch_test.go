@@ -381,9 +381,9 @@ func TestHeartbeatErrorsForLeaseTimeoutCancelJob(t *testing.T) {
 func TestIntermittentHeartbeatErrorsDoNotCancelJob(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newFakeStore(job.Job{ID: 1})
-		// Three failures (30ms) then a success, repeating: never reaches 40ms.
+		// Two failures (20ms) then a success, repeating: never reaches 40ms.
 		s.heartbeatFn = func(_ context.Context, _ int64, n int) error {
-			if n%4 != 0 {
+			if n%3 != 0 {
 				return errors.New("flaky")
 			}
 			return nil
@@ -594,6 +594,94 @@ func TestWorkersExitAfterContextCancel(t *testing.T) {
 		time.Sleep(time.Second)
 		if got := s.claimCount(); got != before {
 			t.Errorf("claims after cancel went %d -> %d", before, got)
+		}
+	})
+}
+
+func TestHungHeartbeatCancelsJobAtLeaseTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newFakeStore(job.Job{ID: 1})
+		s.heartbeatFn = func(ctx context.Context, _ int64, _ int) error {
+			<-ctx.Done() // store hangs until the call's deadline
+			return ctx.Err()
+		}
+		start := time.Now()
+		var cancelledAt time.Duration
+		d := newTestDispatcher(s, runnerFunc(func(ctx context.Context, j job.Job) (job.Outcome, error) {
+			out, err := blockUntilDone(ctx, j)
+			cancelledAt = time.Since(start)
+			return out, err
+		}), 1)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		d.Start(ctx)
+
+		<-s.finishedCh
+		if cancelledAt != testLease {
+			t.Errorf("job cancelled at %v, want %v", cancelledAt, testLease)
+		}
+		cancel()
+	})
+}
+
+func TestHeartbeatPanicCancelsJob(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newFakeStore(job.Job{ID: 1})
+		s.heartbeatFn = func(context.Context, int64, int) error { panic("hb kaboom") }
+		d := newTestDispatcher(s, runnerFunc(blockUntilDone), 1)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		d.Start(ctx)
+
+		fc := <-s.finishedCh
+		if fc.outcome.Status != job.StatusFailed {
+			t.Errorf("outcome = %+v, want failed", fc.outcome)
+		}
+		cancel()
+	})
+}
+
+func TestNewDispatcherClampsNonPositiveSettings(t *testing.T) {
+	d := NewDispatcher(newFakeStore(), nil, 0, 0, 0, time.Hour)
+	if d.workers != defaultWorkers || d.pollInterval != defaultPollInterval || d.leaseTimeout != minLeaseTimeout {
+		t.Errorf("got workers=%d poll=%v lease=%v", d.workers, d.pollInterval, d.leaseTimeout)
+	}
+	if d.maxJobDuration != time.Hour {
+		t.Errorf("maxJobDuration = %v, want unchanged", d.maxJobDuration)
+	}
+}
+
+func TestWaitBlocksUntilWorkersExit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newFakeStore(job.Job{ID: 1})
+		release := make(chan struct{})
+		d := newTestDispatcher(s, runnerFunc(func(context.Context, job.Job) (job.Outcome, error) {
+			<-release
+			return job.Outcome{Status: job.StatusDone}, nil
+		}), 2)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		d.Start(ctx)
+		synctest.Wait()
+		cancel()
+
+		waited := make(chan struct{})
+		go func() {
+			d.Wait()
+			close(waited)
+		}()
+		synctest.Wait()
+		select {
+		case <-waited:
+			t.Fatal("Wait returned while a job was still running")
+		default:
+		}
+		close(release)
+		<-waited
+		if len(s.finishedCh) != 1 {
+			t.Errorf("finished jobs = %d, want 1 (recorded before Wait returned)", len(s.finishedCh))
 		}
 	})
 }

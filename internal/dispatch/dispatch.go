@@ -32,12 +32,37 @@ type Dispatcher struct {
 	pollInterval   time.Duration
 	leaseTimeout   time.Duration
 	maxJobDuration time.Duration
+	wg             sync.WaitGroup // running workers
 }
+
+// Defaults substituted by NewDispatcher for non-positive arguments. A zero
+// leaseTimeout would make the heartbeat ticker panic; a zero poll would busy
+// loop.
+const (
+	defaultWorkers      = 1
+	defaultPollInterval = time.Second
+	minLeaseTimeout     = time.Second
+)
 
 // NewDispatcher returns a Dispatcher. poll is the idle wait between claims;
 // leaseTimeout is how long a job may go without a successful heartbeat;
 // maxJobDuration bounds one job end to end.
+//
+// Non-positive workers, poll or leaseTimeout are clamped (to 1, 1s and 1s)
+// with a logged warning rather than rejected.
 func NewDispatcher(s storage.Store, r *runner.Runner, workers int, poll, leaseTimeout, maxJobDuration time.Duration) *Dispatcher {
+	if workers <= 0 {
+		slog.Warn("dispatch: workers must be positive, clamping", "workers", workers, "using", defaultWorkers)
+		workers = defaultWorkers
+	}
+	if poll <= 0 {
+		slog.Warn("dispatch: poll interval must be positive, clamping", "poll", poll, "using", defaultPollInterval)
+		poll = defaultPollInterval
+	}
+	if leaseTimeout < minLeaseTimeout {
+		slog.Warn("dispatch: lease timeout too small, clamping", "leaseTimeout", leaseTimeout, "using", minLeaseTimeout)
+		leaseTimeout = minLeaseTimeout
+	}
 	return &Dispatcher{
 		store:          s,
 		runner:         r,
@@ -59,8 +84,14 @@ func NewDispatcher(s storage.Store, r *runner.Runner, workers int, poll, leaseTi
 // pollInterval. That is expected.
 func (d *Dispatcher) Start(ctx context.Context) {
 	for range d.workers {
-		go d.work(ctx)
+		d.wg.Go(func() { d.work(ctx) })
 	}
+}
+
+// Wait blocks until every worker has exited, which happens after the context
+// passed to Start is cancelled and in-flight jobs have been finished.
+func (d *Dispatcher) Wait() {
+	d.wg.Wait()
 }
 
 // work loops until ctx is done, running one iteration at a time.
@@ -145,6 +176,12 @@ func (d *Dispatcher) startHeartbeat(ctx context.Context, jobID int64, cancelJob 
 	hbCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	var wg sync.WaitGroup
 	wg.Go(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("dispatch: heartbeat panic", "job", jobID, "panic", r, "stack", string(debug.Stack()))
+				cancelJob()
+			}
+		}()
 		ticker := time.NewTicker(d.leaseTimeout / 4)
 		defer ticker.Stop()
 		lastOK := time.Now()
@@ -154,7 +191,17 @@ func (d *Dispatcher) startHeartbeat(ctx context.Context, jobID int64, cancelJob 
 				return
 			case <-ticker.C:
 			}
-			err := d.store.Heartbeat(hbCtx, jobID)
+			// Bound the call by the time left in the lease so a hung store
+			// cannot keep the job alive past leaseTimeout.
+			remaining := d.leaseTimeout - time.Since(lastOK)
+			if remaining <= 0 {
+				slog.Error("dispatch: no heartbeat within lease timeout", "job", jobID)
+				cancelJob()
+				return
+			}
+			callCtx, cancelCall := context.WithTimeout(hbCtx, remaining)
+			err := d.store.Heartbeat(callCtx, jobID)
+			cancelCall()
 			switch {
 			case err == nil:
 				lastOK = time.Now()
