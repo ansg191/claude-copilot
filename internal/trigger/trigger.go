@@ -221,13 +221,17 @@ func matchMention(note, botUsername string) bool {
 
 // maskCode returns note with markdown code and quotes blanked out (replaced
 // by spaces, keeping byte offsets): fenced code blocks (``` or ~~~), lines
-// starting with ">" (quote-replies), and inline code spans.
+// starting with ">" (quote-replies), and inline code spans. Leading spaces
+// and tabs are treated alike.
+//
+// TODO (deferred): indented code blocks, lazy quote continuation lines, code
+// spans crossing a newline, and escaped backticks.
 func maskCode(note string) string {
 	lines := strings.Split(note, "\n")
 	var fenceChar byte // fence character while inside a block, else 0
 	var fenceLen int
 	for i, line := range lines {
-		trimmed := strings.TrimLeft(line, " ")
+		trimmed := strings.TrimLeft(line, " \t")
 		char, n := fenceRun(trimmed)
 		switch {
 		case fenceChar != 0:

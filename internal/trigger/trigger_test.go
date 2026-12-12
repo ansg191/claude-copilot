@@ -244,6 +244,8 @@ func TestMatchMention(t *testing.T) {
 		{"info string does not close fence", "```\n```go\n@claude\n```", false},
 		{"short run does not close long fence", "````\n```\n@claude", false},
 		{"mention after long fence closes", "````\n```\n````\n@claude", true},
+		{"tab-indented fence", "\t```\n@claude fix\n\t```", false},
+		{"tab-indented quote", "\t> @claude fix", false},
 		{"unclosed fence masks rest", "```\n@claude fix", false},
 		{"quote reply", "> @claude fix it\nthanks", false},
 		{"indented quote reply", "  > @claude fix it", false},
