@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -125,7 +126,7 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 			"ANTHROPIC_API_KEY": r.opts.AnthropicAPIKey,
 			"GITLAB_TOKEN":      r.opts.GitLabToken,
 			"GITLAB_MCP_TOKEN":  r.opts.GitLabMCPToken,
-		}, j.CloneURL),
+		}, j.CloneURL, r.opts.BotUsername),
 	})
 	if err != nil {
 		return job.Outcome{}, fmt.Errorf("runner: %w", err)
@@ -192,7 +193,7 @@ func cloneRepo(ctx context.Context, sb sandbox.Sandbox, j job.Job, env map[strin
 			return fmt.Errorf("runner: clone: refusing git argument %q", v)
 		}
 	}
-	env = makeGitEnv(env, j.CloneURL)
+	env = makeGitEnv(env, j.CloneURL, "")
 	token := env["GITLAB_TOKEN"]
 	git := func(dir string, args ...string) error {
 		res, err := sandbox.Run(ctx, sb, sandbox.ExecRequest{
@@ -251,19 +252,40 @@ const credentialHelper = `!f() { test "$1" = get || exit 0; echo username=oauth2
 // to any file or argv. For http(s) clone URLs the helper is scoped to that
 // scheme and host, so the token is never offered to other hosts. An empty
 // helper entry first clears any inherited helpers.
-func makeGitEnv(env map[string]string, cloneURL string) map[string]string {
+//
+// If botUsername is non-empty (the agent's env), it also sets the commit
+// identity user.name=<botUsername> and
+// user.email=<botUsername>@noreply.<clone URL host> ("localhost" if the URL
+// has no host). The address is a placeholder until a config var overrides it.
+func makeGitEnv(env map[string]string, cloneURL, botUsername string) map[string]string {
 	key := "credential.helper"
-	if u, err := url.Parse(cloneURL); err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" {
-		key = "credential." + u.Scheme + "://" + u.Host + ".helper"
+	host := "localhost"
+	if u, err := url.Parse(cloneURL); err == nil {
+		if (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" {
+			key = "credential." + u.Scheme + "://" + u.Host + ".helper"
+		}
+		if u.Hostname() != "" {
+			host = u.Hostname()
+		}
 	}
-	out := make(map[string]string, len(env)+6)
+	cfg := [][2]string{
+		{"credential.helper", ""},
+		{key, credentialHelper},
+	}
+	if botUsername != "" {
+		cfg = append(cfg,
+			[2]string{"user.name", botUsername},
+			[2]string{"user.email", botUsername + "@noreply." + host},
+		)
+	}
+	out := make(map[string]string, len(env)+2+2*len(cfg))
 	maps.Copy(out, env)
 	out["GIT_TERMINAL_PROMPT"] = "0"
-	out["GIT_CONFIG_COUNT"] = "2"
-	out["GIT_CONFIG_KEY_0"] = "credential.helper"
-	out["GIT_CONFIG_VALUE_0"] = ""
-	out["GIT_CONFIG_KEY_1"] = key
-	out["GIT_CONFIG_VALUE_1"] = credentialHelper
+	out["GIT_CONFIG_COUNT"] = strconv.Itoa(len(cfg))
+	for i, kv := range cfg {
+		out["GIT_CONFIG_KEY_"+strconv.Itoa(i)] = kv[0]
+		out["GIT_CONFIG_VALUE_"+strconv.Itoa(i)] = kv[1]
+	}
 	return out
 }
 

@@ -18,7 +18,8 @@ import (
 // reports what the agent would see: its directory, branch and HEAD, whether
 // HOME differs from the checkout, whether the diff base origin/main was
 // fetched, whether the token leaked into .git/config, what the credential
-// helper returns, and whether a push works.
+// helper returns, the author of a commit made with no explicit identity,
+// and whether a push works.
 const fakeClaudeScript = `#!/bin/sh
 while IFS= read -r line; do
   info="dir=$(basename "$PWD") branch=$(git rev-parse --abbrev-ref HEAD) head=$(git rev-parse HEAD)"
@@ -28,7 +29,7 @@ while IFS= read -r line; do
   cred=$(printf 'protocol=https\nhost=gitlab.example.com\n\n' | git credential fill 2>/dev/null | tr '\n' ' ')
   info="$info cred=[$cred]"
   echo pushed > pushed.txt && git add pushed.txt &&
-    git -c user.name=t -c user.email=t@example.com commit -qm push &&
+    git commit -qm push && info="$info author=$(git log -1 --format=%an/%ae)" &&
     git push -q origin HEAD:refs/heads/pushed 2>/dev/null && info="$info push=ok"
   printf '{"type":"result","subtype":"success","result":"%s","session_id":"s","total_cost_usd":0.5,"is_error":false}\n' "$info"
 done
@@ -124,6 +125,7 @@ func TestRunJobLocalSandbox(t *testing.T) {
 				"username=oauth2",
 				"password=" + testGitLabToken,
 				"push=ok",
+				"author=claude-bot/claude-bot@noreply.localhost ",
 			} {
 				if !strings.Contains(o.Summary, want) {
 					t.Errorf("summary %q missing %q", o.Summary, want)
@@ -155,7 +157,7 @@ func TestCredentialHelperScope(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
-	env := makeGitEnv(map[string]string{"GITLAB_TOKEN": testGitLabToken}, "https://gitlab.example.com/g/p.git")
+	env := makeGitEnv(map[string]string{"GITLAB_TOKEN": testGitLabToken}, "https://gitlab.example.com/g/p.git", "")
 	fill := func(host string) (string, error) {
 		cmd := exec.Command("git", "credential", "fill")
 		cmd.Stdin = strings.NewReader("protocol=https\nhost=" + host + "\n\n")

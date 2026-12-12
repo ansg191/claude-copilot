@@ -481,6 +481,11 @@ func TestRunJobOneTurn(t *testing.T) {
 		"GITLAB_TOKEN":       testGitLabToken,
 		"GITLAB_MCP_TOKEN":   testMCPToken,
 		"GIT_CONFIG_VALUE_1": credentialHelper,
+		"GIT_CONFIG_COUNT":   "4",
+		"GIT_CONFIG_KEY_2":   "user.name",
+		"GIT_CONFIG_VALUE_2": "claude-bot",
+		"GIT_CONFIG_KEY_3":   "user.email",
+		"GIT_CONFIG_VALUE_3": "claude-bot@noreply.gitlab.example.com",
 	} {
 		if req.Env[k] != v {
 			t.Errorf("agent env %s = %q, want %q", k, req.Env[k], v)
@@ -633,7 +638,7 @@ func TestMakeGitEnvScope(t *testing.T) {
 		"file:///srv/repo.git":                    "credential.helper",
 		"https://user@gitlab.example.com/g/p.git": "credential.https://gitlab.example.com.helper",
 	} {
-		env := makeGitEnv(map[string]string{"A": "b"}, cloneURL)
+		env := makeGitEnv(map[string]string{"A": "b"}, cloneURL, "")
 		if env["GIT_CONFIG_KEY_1"] != wantKey {
 			t.Errorf("%s: key = %q, want %q", cloneURL, env["GIT_CONFIG_KEY_1"], wantKey)
 		}
@@ -642,8 +647,27 @@ func TestMakeGitEnvScope(t *testing.T) {
 		}
 	}
 	in := map[string]string{"A": "b"}
-	makeGitEnv(in, "")
+	makeGitEnv(in, "", "bot")
 	if len(in) != 1 {
 		t.Error("makeGitEnv modified its input")
+	}
+}
+
+func TestMakeGitEnvIdentity(t *testing.T) {
+	env := makeGitEnv(nil, "http://gitlab.local:8080/g/p.git", "bot")
+	want := map[string]string{
+		"GIT_CONFIG_COUNT":   "4",
+		"GIT_CONFIG_KEY_2":   "user.name",
+		"GIT_CONFIG_VALUE_2": "bot",
+		"GIT_CONFIG_KEY_3":   "user.email",
+		"GIT_CONFIG_VALUE_3": "bot@noreply.gitlab.local",
+	}
+	for k, v := range want {
+		if env[k] != v {
+			t.Errorf("%s = %q, want %q", k, env[k], v)
+		}
+	}
+	if env := makeGitEnv(nil, "http://gitlab.local/g/p.git", ""); env["GIT_CONFIG_COUNT"] != "2" || env["GIT_CONFIG_KEY_2"] != "" {
+		t.Errorf("identity set without a bot username: %v", env)
 	}
 }
