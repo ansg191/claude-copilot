@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -58,6 +59,7 @@ type fakeProc struct {
 	stdinW *io.PipeWriter
 	done   chan struct{}
 	code   int
+	waits  atomic.Int32 // Wait calls; the Session must make exactly one
 
 	mu    sync.Mutex
 	lines []string // raw stdin lines, including the trailing newline
@@ -98,6 +100,9 @@ func (p *fakeProc) Kill() error {
 }
 
 func (p *fakeProc) Wait() (int, error) {
+	if n := p.waits.Add(1); n > 1 {
+		panic(fmt.Sprintf("fakeProc.Wait called %d times", n))
+	}
 	<-p.done
 	return p.code, nil
 }
@@ -341,6 +346,15 @@ func TestStreamEndsBeforeResult(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("AwaitTurn err = %q, want it to contain %q", err, want)
 		}
+	}
+
+	// Close after the early exit reuses the recorded status: Wait runs once.
+	err = s.Close(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "exit code 3") {
+		t.Errorf("Close err = %v, want it to contain %q", err, "exit code 3")
+	}
+	if n := fs.proc.waits.Load(); n != 1 {
+		t.Errorf("Wait called %d times, want 1", n)
 	}
 }
 
