@@ -149,10 +149,10 @@ func isUsernameChar(c byte) bool {
 // the text after it. The match is case-insensitive, like GitLab usernames. It
 // must not be preceded by a username character or "@" (so "a@claude.com"
 // doesn't match) and must not be followed by a username character, so
-// "@claudebot" and "@claude.bot" don't match "claude". A trailing "." or
+// "@claudebot" and "@claude.bot" don't match "claude". A trailing "." or "-" or
 // other punctuation ends the mention ("@claude, fix"; "thanks @claude.").
 // The body is the rest of the note, trimmed of whitespace and of separator
-// punctuation (":", ",", ".") directly after the mention.
+// punctuation (":", ",", ".", "-") directly after the mention.
 func matchMention(note, botUsername string) (string, bool) {
 	if botUsername == "" {
 		return "", false
@@ -171,13 +171,16 @@ func matchMention(note, botUsername string) (string, bool) {
 		if start > 0 && (isUsernameChar(note[start-1]) || note[start-1] == '@') {
 			continue
 		}
-		if end < len(note) && isUsernameChar(note[end]) {
-			// A "." only ends the mention if nothing username-like follows.
-			if note[end] != '.' || (end+1 < len(note) && isUsernameChar(note[end+1])) {
-				continue
-			}
+		// GitLab usernames can't end in "." or "-", so a run of them right
+		// after the name is punctuation unless a username character follows.
+		j := end
+		for j < len(note) && (note[j] == '.' || note[j] == '-') {
+			j++
 		}
-		return strings.TrimSpace(strings.TrimLeft(note[end:], ":,.")), true
+		if j < len(note) && isUsernameChar(note[j]) {
+			continue
+		}
+		return strings.TrimSpace(strings.TrimLeft(note[end:], ":,.-")), true
 	}
 }
 
