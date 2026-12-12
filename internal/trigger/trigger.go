@@ -18,15 +18,19 @@ import (
 // (gitlab.com/gitlab-org/api/client-go). Contract (documented, not
 // implemented):
 //   - *gitlab.IssueCommentEvent / *gitlab.MergeCommentEvent mentioning
-//     "@"+botUsername yield ReasonMention (Body = text after the mention,
-//     NoteID = ObjectAttributes.ID, DiscussionID =
+//     "@"+botUsername yield ReasonMention (Body = the full note text,
+//     trimmed; NoteID = ObjectAttributes.ID, DiscussionID =
 //     ObjectAttributes.DiscussionID). Only new notes count: Action must be
 //     "create" or empty (older GitLab omits it). Edits (Action "update")
-//     and system notes yield ok=false.
+//     and system notes yield ok=false. Mentions inside inline code, fenced
+//     code blocks and ">" quote lines don't count.
 //   - *gitlab.IssueEvent where botUsername is in Changes.Assignees.Current
-//     but not Previous yields ReasonAssigned.
+//     but not Previous yields ReasonAssigned. On Action "open" there are no
+//     changes, so the issue's Assignees are checked instead.
 //   - *gitlab.MergeEvent where botUsername is in Changes.Reviewers.Current
-//     but not Previous yields ReasonReviewRequested.
+//     but not Previous yields ReasonReviewRequested. On Action "open" the
+//     MR's Reviewers are checked instead. The MR must be in state "opened".
+//   - An empty botUsername never matches.
 //   - Any other type, or an event authored by botUsername (no self-loops),
 //     yields ok=false.
 //   - Ref is the project's default branch on issues and
@@ -37,16 +41,21 @@ import (
 //     (README.md:30-39).
 //   - TODO (deferred): restrict which authors may trigger the bot
 //     (README.md:90-91).
+//   - TODO (deferred): carry the confidential flag of issues and notes
+//     (needs a schema change).
 func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
+	if botUsername == "" {
+		return noMatch()
+	}
 	switch e := event.(type) {
 	case *gitlab.IssueCommentEvent:
 		if e.User == nil || isBot(e.User.Username, botUsername) || e.ObjectAttributes.System || !isNewNote(e.ObjectAttributes.Action) {
 			return noMatch()
 		}
-		body, ok := matchMention(e.ObjectAttributes.Note, botUsername)
-		if !ok {
+		if !matchMention(e.ObjectAttributes.Note, botUsername) {
 			return noMatch()
 		}
+		body := strings.TrimSpace(e.ObjectAttributes.Note)
 		return buildIssueJob(e.ProjectID, e.Issue.IID, e.Project.PathWithNamespace, e.Project.GitHTTPURL, e.Project.DefaultBranch),
 			buildMentionMessage(e.User.Username, body, e.ObjectAttributes.ID, e.ObjectAttributes.DiscussionID),
 			true
@@ -55,10 +64,10 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 		if e.User == nil || isBot(e.User.Username, botUsername) || e.ObjectAttributes.System || !isNewNote(e.ObjectAttributes.Action) {
 			return noMatch()
 		}
-		body, ok := matchMention(e.ObjectAttributes.Note, botUsername)
-		if !ok {
+		if !matchMention(e.ObjectAttributes.Note, botUsername) {
 			return noMatch()
 		}
+		body := strings.TrimSpace(e.ObjectAttributes.Note)
 		mr := e.MergeRequest
 		return buildMergeRequestJob(e.ProjectID, mr.IID, e.Project.PathWithNamespace, e.Project.GitHTTPURL, mr.SourceBranch, mr.TargetBranch),
 			buildMentionMessage(e.User.Username, body, e.ObjectAttributes.ID, e.ObjectAttributes.DiscussionID),
@@ -68,8 +77,11 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 		if e.User == nil || isBot(e.User.Username, botUsername) {
 			return noMatch()
 		}
-		ch := e.Changes.Assignees
-		if !containsUser(ch.Current, botUsername) || containsUser(ch.Previous, botUsername) {
+		if e.ObjectAttributes.Action == "open" {
+			if e.Assignees == nil || !containsUserValue(*e.Assignees, botUsername) {
+				return noMatch()
+			}
+		} else if ch := e.Changes.Assignees; !containsUser(ch.Current, botUsername) || containsUser(ch.Previous, botUsername) {
 			return noMatch()
 		}
 		return buildIssueJob(e.Project.ID, e.ObjectAttributes.IID, e.Project.PathWithNamespace, e.Project.GitHTTPURL, e.Project.DefaultBranch),
@@ -80,11 +92,17 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 		if e.User == nil || isBot(e.User.Username, botUsername) {
 			return noMatch()
 		}
-		ch := e.Changes.Reviewers
-		if !containsUser(ch.Current, botUsername) || containsUser(ch.Previous, botUsername) {
+		oa := e.ObjectAttributes
+		if oa.State != "opened" {
 			return noMatch()
 		}
-		oa := e.ObjectAttributes
+		if oa.Action == "open" {
+			if !containsUser(e.Reviewers, botUsername) {
+				return noMatch()
+			}
+		} else if ch := e.Changes.Reviewers; !containsUser(ch.Current, botUsername) || containsUser(ch.Previous, botUsername) {
+			return noMatch()
+		}
 		return buildMergeRequestJob(e.Project.ID, oa.IID, e.Project.PathWithNamespace, e.Project.GitHTTPURL, oa.SourceBranch, oa.TargetBranch),
 			job.Message{Reason: job.ReasonReviewRequested, Author: e.User.Username},
 			true
@@ -112,6 +130,17 @@ func isBot(username, botUsername string) bool {
 func containsUser(users []*gitlab.EventUser, botUsername string) bool {
 	for _, u := range users {
 		if u != nil && isBot(u.Username, botUsername) {
+			return true
+		}
+	}
+	return false
+}
+
+// containsUserValue is containsUser for IssueEvent.Assignees, which holds
+// values.
+func containsUserValue(users []gitlab.EventUser, botUsername string) bool {
+	for i := range users {
+		if isBot(users[i].Username, botUsername) {
 			return true
 		}
 	}
@@ -154,43 +183,111 @@ func isUsernameChar(c byte) bool {
 		c == '_' || c == '-' || c == '.'
 }
 
-// matchMention finds the first whole-word "@"+botUsername in note and returns
-// the text after it. The match is case-insensitive, like GitLab usernames. It
-// must not be preceded by a username character or "@" (so "a@claude.com"
-// doesn't match) and must not be followed by a username character, so
-// "@claudebot" and "@claude.bot" don't match "claude". A trailing "." or "-" or
-// other punctuation ends the mention ("@claude, fix"; "thanks @claude.").
-// The body is the rest of the note, trimmed of whitespace and of separator
-// punctuation (":", ",", ".", "-") directly after the mention.
-func matchMention(note, botUsername string) (string, bool) {
+// matchMention reports whether note mentions "@"+botUsername as a whole word.
+// The match is case-insensitive, like GitLab usernames. It must not be
+// preceded by a username character or "@" (so "a@claude.com" doesn't match)
+// and must not be followed by a username character, so "@claudebot" and
+// "@claude.bot" don't match "claude". GitLab usernames can't end in "." or
+// "-", so a trailing run of them is punctuation ("thanks @claude."). Mentions
+// inside code (see maskCode) don't count.
+func matchMention(note, botUsername string) bool {
 	if botUsername == "" {
-		return "", false
+		return false
 	}
 	mention := "@" + asciiLower(botUsername)
-	lower := asciiLower(note) // same byte offsets as note
+	lower := asciiLower(maskCode(note)) // same byte offsets as note
 	for from := 0; ; {
 		i := strings.Index(lower[from:], mention)
 		if i < 0 {
-			return "", false
+			return false
 		}
 		start := from + i
 		end := start + len(mention)
 		from = start + 1
 
-		if start > 0 && (isUsernameChar(note[start-1]) || note[start-1] == '@') {
+		if start > 0 && (isUsernameChar(lower[start-1]) || lower[start-1] == '@') {
 			continue
 		}
-		// GitLab usernames can't end in "." or "-", so a run of them right
-		// after the name is punctuation unless a username character follows.
 		j := end
-		for j < len(note) && (note[j] == '.' || note[j] == '-') {
+		for j < len(lower) && (lower[j] == '.' || lower[j] == '-') {
 			j++
 		}
-		if j < len(note) && isUsernameChar(note[j]) {
+		if j < len(lower) && isUsernameChar(lower[j]) {
 			continue
 		}
-		return strings.TrimSpace(strings.TrimLeft(note[end:], ":,.-")), true
+		return true
 	}
+}
+
+// maskCode returns note with markdown code and quotes blanked out (replaced
+// by spaces, keeping byte offsets): fenced code blocks (``` or ~~~), lines
+// starting with ">" (quote-replies), and inline code spans.
+func maskCode(note string) string {
+	lines := strings.Split(note, "\n")
+	var fence string // opening fence marker while inside a block
+	for i, line := range lines {
+		trimmed := strings.TrimLeft(line, " ")
+		switch {
+		case fence != "":
+			if strings.HasPrefix(trimmed, fence) {
+				fence = ""
+			}
+			lines[i] = blank(line)
+		case strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~"):
+			fence = trimmed[:3]
+			lines[i] = blank(line)
+		case strings.HasPrefix(trimmed, ">"):
+			lines[i] = blank(line)
+		default:
+			lines[i] = maskInlineCode(line)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// maskInlineCode blanks `code` spans: a backtick run closed by a run of the
+// same length. An unclosed run is literal text.
+func maskInlineCode(line string) string {
+	b := []byte(line)
+	for i := 0; i < len(b); {
+		if b[i] != '`' {
+			i++
+			continue
+		}
+		n := 0
+		for i+n < len(b) && b[i+n] == '`' {
+			n++
+		}
+		closeAt := -1
+		for k := i + n; k < len(b); {
+			if b[k] != '`' {
+				k++
+				continue
+			}
+			m := 0
+			for k+m < len(b) && b[k+m] == '`' {
+				m++
+			}
+			if m == n {
+				closeAt = k
+				break
+			}
+			k += m
+		}
+		if closeAt < 0 {
+			i += n
+			continue
+		}
+		for k := i; k < closeAt+n; k++ {
+			b[k] = ' '
+		}
+		i = closeAt + n
+	}
+	return string(b)
+}
+
+func blank(s string) string {
+	return strings.Repeat(" ", len(s))
 }
 
 // asciiLower lowercases ASCII letters only, so byte offsets are preserved.

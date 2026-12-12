@@ -3,7 +3,9 @@ package webhook
 
 import (
 	"crypto/subtle"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 
 	gitlab "gitlab.com/gitlab-org/api/client-go"
@@ -11,6 +13,9 @@ import (
 	"github.com/ansg191/claude-copilot/internal/storage"
 	"github.com/ansg191/claude-copilot/internal/trigger"
 )
+
+// maxBodyBytes caps the webhook body size.
+const maxBodyBytes = 10 << 20
 
 // handledEvents are the X-Gitlab-Event kinds that can address the bot. Other
 // kinds are acknowledged and ignored without parsing.
@@ -36,22 +41,35 @@ func NewHandler(secret, botUsername string, s storage.Store) *Handler {
 	return &Handler{secret: secret, botUsername: botUsername, store: s}
 }
 
-// ServeHTTP handles one webhook delivery. It rejects requests with a missing
+// ServeHTTP handles one webhook delivery. It accepts only POST (405
+// otherwise), caps the body at maxBodyBytes (413), and rejects requests with a missing
 // or wrong X-Gitlab-Token (always, if no secret is configured), ignores event
 // kinds not in handledEvents, parses the rest with client-go's
-// gitlab.ParseWebhook, and submits a message when trigger.DetectJob matches. Storage joins
+// gitlab.ParseWebhook (an unparseable body from an authenticated sender is
+// logged and acknowledged with 202), and submits a message when trigger.DetectJob matches. Storage joins
 // it to the target's active job or starts a new one. The message's dedup key
 // is the webhook-id header, else Idempotency-Key, else "". It responds 202 on
 // success.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
 	token := r.Header.Get("X-Gitlab-Token")
 	if h.secret == "" || subtle.ConstantTimeCompare([]byte(token), []byte(h.secret)) != 1 {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	if err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			http.Error(w, "body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "read body", http.StatusBadRequest)
 		return
 	}
@@ -64,7 +82,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	event, err := gitlab.ParseWebhook(kind, body)
 	if err != nil {
-		http.Error(w, "parse event", http.StatusBadRequest)
+		// Acknowledge: repeated 4xx responses can get GitLab to auto-disable
+		// the hook, and a payload we can't parse is not the sender's fault
+		// (e.g. a noteable type this client-go version doesn't know).
+		slog.Warn("webhook: parse event", "kind", kind, "err", err)
+		w.WriteHeader(http.StatusAccepted)
 		return
 	}
 
@@ -74,6 +96,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			deliveryID = r.Header.Get("Idempotency-Key")
 		}
 		if _, err := h.store.SubmitMessage(r.Context(), j, m, deliveryID); err != nil {
+			slog.Error("webhook: submit message", "delivery_id", deliveryID, "err", err)
 			http.Error(w, "submit message", http.StatusInternalServerError)
 			return
 		}

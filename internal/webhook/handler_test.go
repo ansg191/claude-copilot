@@ -3,6 +3,7 @@ package webhook
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -43,10 +44,25 @@ func notePayload(noteableType, author, note string) string {
 	}
 	return `{"object_kind":"note","event_type":"note","user":{"id":1,"username":"` + author + `"},` +
 		`"project_id":5,"project":{"id":5,"path_with_namespace":"grp/proj","git_http_url":"http://example.com/grp/proj.git","default_branch":"main"},` +
-		`"object_attributes":{"id":1244,"note":"` + note + `","noteable_type":"` + noteableType + `","discussion_id":"abc123"},` + extra + `}`
+		`"object_attributes":{"id":1244,"note":"` + note + `","action":"create","noteable_type":"` + noteableType + `","discussion_id":"abc123"},` + extra + `}`
+}
+
+const projectJSON = `{"id":5,"path_with_namespace":"grp/proj","git_http_url":"http://example.com/grp/proj.git","default_branch":"main"}`
+
+func issuePayload(author string) string {
+	return `{"object_kind":"issue","event_type":"issue","user":{"username":"` + author + `"},"project":` + projectJSON + `,` +
+		`"object_attributes":{"iid":23,"action":"update"},` +
+		`"changes":{"assignees":{"previous":[],"current":[{"username":"claude"}]}}}`
+}
+
+func mergeRequestPayload(author string) string {
+	return `{"object_kind":"merge_request","event_type":"merge_request","user":{"username":"` + author + `"},"project":` + projectJSON + `,` +
+		`"object_attributes":{"iid":42,"state":"opened","action":"update","source_branch":"feat","target_branch":"main"},` +
+		`"changes":{"reviewers":{"previous":[],"current":[{"username":"claude"}]}}}`
 }
 
 type request struct {
+	method  string
 	token   string
 	event   string
 	body    string
@@ -55,7 +71,16 @@ type request struct {
 
 func serve(t *testing.T, secret string, store *fakeStore, rq request) *httptest.ResponseRecorder {
 	t.Helper()
-	r := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(rq.body))
+	return serveReader(t, secret, store, rq, strings.NewReader(rq.body))
+}
+
+func serveReader(t *testing.T, secret string, store *fakeStore, rq request, body io.Reader) *httptest.ResponseRecorder {
+	t.Helper()
+	method := rq.method
+	if method == "" {
+		method = http.MethodPost
+	}
+	r := httptest.NewRequest(method, "/webhook", body)
 	if rq.token != "" {
 		r.Header.Set("X-Gitlab-Token", rq.token)
 	}
@@ -86,7 +111,15 @@ func TestServeHTTP(t *testing.T) {
 		{"empty secret rejects any token", "", request{token: "anything", event: "Note Hook", body: mention}, nil, 401, 0},
 		{"unhandled event kind", testSecret, request{token: testSecret, event: "Push Hook", body: "not even json"}, nil, 202, 0},
 		{"missing event header", testSecret, request{token: testSecret, body: mention}, nil, 202, 0},
-		{"malformed body", testSecret, request{token: testSecret, event: "Note Hook", body: "{not json"}, nil, 400, 0},
+		{"malformed body is acknowledged", testSecret, request{token: testSecret, event: "Note Hook", body: "{not json"}, nil, 202, 0},
+		{"unknown noteable type is acknowledged", testSecret, request{token: testSecret, event: "Note Hook", body: notePayload("Wiki", "alice", "@claude hi")}, nil, 202, 0},
+		{"GET rejected", testSecret, request{method: http.MethodGet, token: testSecret, event: "Note Hook", body: mention}, nil, 405, 0},
+		{"issue hook", testSecret, request{token: testSecret, event: "Issue Hook", body: issuePayload("alice")}, nil, 202, 1},
+		{"confidential issue hook", testSecret, request{token: testSecret, event: "Confidential Issue Hook", body: issuePayload("alice")}, nil, 202, 1},
+		{"issue hook by bot", testSecret, request{token: testSecret, event: "Issue Hook", body: issuePayload("claude")}, nil, 202, 0},
+		{"merge request hook", testSecret, request{token: testSecret, event: "Merge Request Hook", body: mergeRequestPayload("alice")}, nil, 202, 1},
+		{"merge request hook by bot", testSecret, request{token: testSecret, event: "Merge Request Hook", body: mergeRequestPayload("claude")}, nil, 202, 0},
+		{"issue hook store error", testSecret, request{token: testSecret, event: "Issue Hook", body: issuePayload("alice")}, errors.New("db down"), 500, 1},
 		{"matching note", testSecret, request{token: testSecret, event: "Note Hook", body: mention}, nil, 202, 1},
 		{"matching confidential note", testSecret, request{token: testSecret, event: "Confidential Note Hook", body: mention}, nil, 202, 1},
 		{"handled but non-matching", testSecret, request{token: testSecret, event: "Note Hook", body: notePayload("Issue", "alice", "no mention")}, nil, 202, 0},
@@ -124,7 +157,7 @@ func TestServeHTTPSubmitsExpectedJobAndMessage(t *testing.T) {
 				Target:      job.Target{ProjectID: 5, Kind: job.TargetIssue, IID: 17},
 				ProjectPath: "grp/proj", CloneURL: "http://example.com/grp/proj.git", Ref: "main",
 			},
-			wantMsg:      job.Message{Reason: job.ReasonMention, Author: "alice", Body: "fix it", NoteID: 1244, DiscussionID: "abc123"},
+			wantMsg:      job.Message{Reason: job.ReasonMention, Author: "alice", Body: "@claude fix it", NoteID: 1244, DiscussionID: "abc123"},
 			wantDelivery: "msg_1",
 		},
 		{
@@ -136,7 +169,7 @@ func TestServeHTTPSubmitsExpectedJobAndMessage(t *testing.T) {
 				ProjectPath: "grp/proj", CloneURL: "http://example.com/grp/proj.git", Ref: "refs/merge-requests/3/head",
 				SourceBranch: "feat", TargetBranch: "main",
 			},
-			wantMsg:      job.Message{Reason: job.ReasonMention, Author: "bob", Body: "review", NoteID: 1244, DiscussionID: "abc123"},
+			wantMsg:      job.Message{Reason: job.ReasonMention, Author: "bob", Body: "@claude review", NoteID: 1244, DiscussionID: "abc123"},
 			wantDelivery: "idem_2",
 		},
 		{
@@ -146,7 +179,7 @@ func TestServeHTTPSubmitsExpectedJobAndMessage(t *testing.T) {
 				Target:      job.Target{ProjectID: 5, Kind: job.TargetIssue, IID: 17},
 				ProjectPath: "grp/proj", CloneURL: "http://example.com/grp/proj.git", Ref: "main",
 			},
-			wantMsg:      job.Message{Reason: job.ReasonMention, Author: "alice", Body: "fix it", NoteID: 1244, DiscussionID: "abc123"},
+			wantMsg:      job.Message{Reason: job.ReasonMention, Author: "alice", Body: "@claude fix it", NoteID: 1244, DiscussionID: "abc123"},
 			wantDelivery: "",
 		},
 	}
@@ -171,5 +204,39 @@ func TestServeHTTPSubmitsExpectedJobAndMessage(t *testing.T) {
 				t.Errorf("deliveryID = %q, want %q", got.deliveryID, tt.wantDelivery)
 			}
 		})
+	}
+}
+
+func TestServeHTTPRejectsOversizedBody(t *testing.T) {
+	store := &fakeStore{}
+	body := strings.NewReader(strings.Repeat("a", maxBodyBytes+1))
+	w := serveReader(t, testSecret, store, request{token: testSecret, event: "Note Hook"}, body)
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("status = %d, want 413", w.Code)
+	}
+	if len(store.calls) != 0 {
+		t.Errorf("SubmitMessage calls = %d, want 0", len(store.calls))
+	}
+}
+
+func TestServeHTTPMethodNotAllowedSetsAllow(t *testing.T) {
+	w := serve(t, testSecret, &fakeStore{}, request{method: http.MethodPut, token: testSecret})
+	if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != http.MethodPost {
+		t.Errorf("status = %d, Allow = %q", w.Code, w.Header().Get("Allow"))
+	}
+}
+
+func TestServeHTTPSubmitsIssueAndMergeRequestHooks(t *testing.T) {
+	store := &fakeStore{}
+	serve(t, testSecret, store, request{token: testSecret, event: "Issue Hook", body: issuePayload("alice")})
+	serve(t, testSecret, store, request{token: testSecret, event: "Merge Request Hook", body: mergeRequestPayload("alice")})
+	if len(store.calls) != 2 {
+		t.Fatalf("SubmitMessage calls = %d, want 2", len(store.calls))
+	}
+	if got := store.calls[0]; got.msg.Reason != job.ReasonAssigned || got.job.Target != (job.Target{ProjectID: 5, Kind: job.TargetIssue, IID: 23}) {
+		t.Errorf("issue call = %+v", got)
+	}
+	if got := store.calls[1]; got.msg.Reason != job.ReasonReviewRequested || got.job.Target != (job.Target{ProjectID: 5, Kind: job.TargetMergeRequest, IID: 42}) {
+		t.Errorf("merge request call = %+v", got)
 	}
 }
