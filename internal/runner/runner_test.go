@@ -756,6 +756,9 @@ func TestMakeGitEnvProtocol(t *testing.T) {
 		"git@gitlab.example.com:g/p.git":       "https:ssh",
 		"file:///srv/repo.git":                 "https:file",
 		"/srv/repo.git":                        "https:file",
+		"ext::sh -c true":                      "https",
+		"fd::17":                               "https",
+		"git+ssh://host/p.git":                 "https",
 	} {
 		env := makeGitEnv(nil, cloneURL, "bot")
 		if env["GIT_ALLOW_PROTOCOL"] != want {
@@ -787,5 +790,21 @@ func TestRunJobRedactsSummary(t *testing.T) {
 	}
 	if want := "leaked [REDACTED] [REDACTED] [REDACTED]"; o.Summary != want {
 		t.Errorf("Summary = %q, want %q", o.Summary, want)
+	}
+}
+
+func TestRunJobRejectsCloneScheme(t *testing.T) {
+	for _, cloneURL := range []string{"ext::sh -c true", "fd::17", "git+ssh://host/p.git", "git://host/p.git"} {
+		h := makeHarness(t, replyEach)
+		j := makeIssueJob()
+		j.CloneURL = cloneURL
+		_, err := h.runJob(t, context.Background(), j)
+		if err == nil || !strings.Contains(err.Error(), "unsupported clone URL scheme") {
+			t.Errorf("%s: RunJob err = %v, want unsupported scheme", cloneURL, err)
+		}
+		if n := len(h.sb.copyReqs()); n != 0 {
+			t.Errorf("%s: %d processes started", cloneURL, n)
+		}
+		h.sb.checkDestroyed(t)
 	}
 }

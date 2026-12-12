@@ -168,12 +168,14 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 	}
 }
 
-// preferCause returns ctx's cancellation cause if ctx is done, else err. A
-// cancelled session can fail in Send or AwaitTurn in several ways depending
-// on timing; reporting the cause makes the error deterministic.
+// preferCause puts ctx's cancellation cause first if ctx is done, else
+// returns err. A cancelled session can fail in Send or AwaitTurn in several
+// ways depending on timing; leading with the cause makes the error
+// deterministic, and err is kept as detail (for example a crash just before
+// the cancellation).
 func preferCause(ctx context.Context, err error) error {
 	if cause := context.Cause(ctx); cause != nil {
-		return cause
+		return fmt.Errorf("%w (%v)", cause, err)
 	}
 	return err
 }
@@ -225,6 +227,9 @@ func cloneRepo(ctx context.Context, sb sandbox.Sandbox, j job.Job, env map[strin
 		if strings.HasPrefix(v, "-") {
 			return fmt.Errorf("runner: clone: refusing git argument %q", v)
 		}
+	}
+	if _, err := parseCloneProtocol(j.CloneURL); err != nil {
+		return fmt.Errorf("runner: clone: %w", err)
 	}
 	env = makeGitEnv(env, j.CloneURL, "")
 	token := env["GITLAB_TOKEN"]
@@ -296,6 +301,25 @@ func cloneRepo(ctx context.Context, sb sandbox.Sandbox, j job.Job, env map[strin
 // and "erase", so nothing is ever saved.
 const credentialHelper = `!f() { test "$1" = get || exit 0; echo username=oauth2; echo "password=$GITLAB_TOKEN"; }; f`
 
+// parseCloneProtocol returns the git transport cloneURL uses, from an
+// allowlist: https, http, ssh (also scp-style "git@host:path", which does
+// not parse as a URL) and file (also bare paths). Any other scheme, such as
+// ext (which runs commands) or fd, is an error: the scheme goes into
+// GIT_ALLOW_PROTOCOL and must never widen it beyond these.
+func parseCloneProtocol(cloneURL string) (string, error) {
+	u, err := url.Parse(cloneURL)
+	if err != nil {
+		return "ssh", nil
+	}
+	switch u.Scheme {
+	case "https", "http", "ssh", "file":
+		return u.Scheme, nil
+	case "":
+		return "file", nil
+	}
+	return "", fmt.Errorf("unsupported clone URL scheme %q", u.Scheme)
+}
+
 // makeGitEnv returns a copy of env plus the git settings shared by the clone
 // and the agent: no terminal prompts, no system gitconfig
 // (GIT_CONFIG_NOSYSTEM), transports limited by GIT_ALLOW_PROTOCOL to https
@@ -308,6 +332,11 @@ const credentialHelper = `!f() { test "$1" = get || exit 0; echo username=oauth2
 // (ssh, scp-style, file) never use a helper, so they get only the clearing
 // entry.
 //
+// Consequences: the agent's git can only use https and the clone URL's
+// transport, so for an https job git:// or ssh submodules and dependencies,
+// and local-path clones, fail. The sandbox image's /etc/gitconfig is ignored
+// (CA bundles, proxies and the like must come from elsewhere).
+//
 // Caveat: for a plain http:// clone URL (self-managed GitLab without TLS) the
 // helper is still added, so git sends the token in cleartext.
 //
@@ -318,12 +347,11 @@ const credentialHelper = `!f() { test "$1" = get || exit 0; echo username=oauth2
 func makeGitEnv(env map[string]string, cloneURL, botUsername string) map[string]string {
 	cfg := [][2]string{{"credential.helper", ""}}
 	host := "localhost"
-	protocol := "ssh" // scp-style "git@host:path" does not parse as a URL
+	protocol, err := parseCloneProtocol(cloneURL)
+	if err != nil {
+		protocol = "https" // allow nothing extra; cloneRepo rejects such URLs
+	}
 	if u, err := url.Parse(cloneURL); err == nil {
-		protocol = u.Scheme
-		if protocol == "" {
-			protocol = "file"
-		}
 		if (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" {
 			cfg = append(cfg, [2]string{"credential." + u.Scheme + "://" + u.Host + ".helper", credentialHelper})
 		}
