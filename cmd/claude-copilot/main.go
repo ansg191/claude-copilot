@@ -63,6 +63,7 @@ func main() {
 	// workers observe the same ctx.
 	go func() {
 		<-ctx.Done()
+		stop() // a second signal force-exits while workers drain
 		_ = srv.Shutdown(context.Background())
 	}()
 

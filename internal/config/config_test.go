@@ -170,3 +170,9 @@ func TestLoadGitLabMCPURL(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadRaisesShortLeaseTimeout(t *testing.T) {
+	if got := loadConfig(t, map[string]string{"LEASE_TIMEOUT": "500ms"}).LeaseTimeout; got != time.Second {
+		t.Errorf("LeaseTimeout = %v, want 1s", got)
+	}
+}

@@ -32,7 +32,8 @@ type Config struct {
 
 // Load reads the configuration from environment variables and applies
 // defaults. It does no validation. Unparseable or non-positive numeric and
-// duration values fall back to their defaults.
+// duration values fall back to their defaults, and LeaseTimeout is raised to
+// at least one second.
 func Load() (Config, error) {
 	cfg := Config{
 		ListenAddr:      getEnvDefault("LISTEN_ADDR", ":8080"),
@@ -56,6 +57,9 @@ func Load() (Config, error) {
 	if cfg.GitLabURL != "" {
 		mcpDefault = strings.TrimSuffix(cfg.GitLabURL, "/") + "/api/v4/mcp"
 	}
+	if cfg.LeaseTimeout < minLeaseTimeout {
+		cfg.LeaseTimeout = minLeaseTimeout
+	}
 	cfg.GitLabMCPURL = getEnvDefault("GITLAB_MCP_URL", mcpDefault)
 	return cfg, nil
 }
@@ -67,6 +71,10 @@ func claudeCommand(v string) []string {
 	}
 	return []string{"claude"}
 }
+
+// minLeaseTimeout is the smallest LeaseTimeout; shorter values are raised to
+// it so the store and the dispatcher agree on the lease.
+const minLeaseTimeout = time.Second
 
 func getEnvDefault(key, def string) string {
 	if v := os.Getenv(key); v != "" {

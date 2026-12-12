@@ -170,7 +170,9 @@ func (d *Dispatcher) runJobSafely(ctx context.Context, j job.Job) (outcome job.O
 // returned stop function is called. It calls cancelJob, and stops, when the
 // store reports ErrLeaseLost or when no heartbeat has succeeded for
 // 3/4 of leaseTimeout (for example during a database outage, where errors are not
-// ErrLeaseLost). Elapsed time uses the monotonic clock. Heartbeat calls are
+// ErrLeaseLost). Because ticks come every leaseTimeout/4, the 3/4 limit is
+// reached before a third attempt: two consecutive failed heartbeats cancel
+// the job. Elapsed time uses the monotonic clock. Heartbeat calls are
 // detached from ctx cancellation so the lease is held until FinishJob.
 func (d *Dispatcher) startHeartbeat(ctx context.Context, jobID int64, cancelJob context.CancelFunc) (stop func()) {
 	hbCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
