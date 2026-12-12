@@ -17,9 +17,10 @@ import (
 // fakeClaudeScript answers each stdin line with one result event whose text
 // reports what the agent would see: its directory, branch and HEAD, whether
 // HOME differs from the checkout, whether the diff base origin/main was
-// fetched, whether the token leaked into .git/config, what the credential
-// helper returns, the author of a commit made with no explicit identity,
-// and whether a push works.
+// fetched, whether the token leaked into .git/config, what a credential
+// request for an https host returns (nothing: file:// gets no helper), the
+// author of a commit made with no explicit identity, and whether a push
+// works.
 const fakeClaudeScript = `#!/bin/sh
 while IFS= read -r line; do
   info="dir=$(basename "$PWD") branch=$(git rev-parse --abbrev-ref HEAD) head=$(git rev-parse HEAD)"
@@ -30,7 +31,7 @@ while IFS= read -r line; do
   info="$info cred=[$cred]"
   echo pushed > pushed.txt && git add pushed.txt &&
     git commit -qm push && info="$info author=$(git log -1 --format=%an/%ae)" &&
-    git push -q origin HEAD:refs/heads/pushed 2>/dev/null && info="$info push=ok"
+    git push -q origin "HEAD:refs/heads/pushed-$(git rev-parse --abbrev-ref HEAD)" 2>/dev/null && info="$info push=ok"
   printf '{"type":"result","subtype":"success","result":"%s","session_id":"s","total_cost_usd":0.5,"is_error":false}\n' "$info"
 done
 `
@@ -122,8 +123,7 @@ func TestRunJobLocalSandbox(t *testing.T) {
 				"branch=" + tc.wantBranch + " ",
 				"home=ok",
 				"base=ok",
-				"username=oauth2",
-				"password=" + testGitLabToken,
+				"cred=[]", // file:// gets no credential helper
 				"push=ok",
 				"author=claude-bot/claude-bot@noreply.localhost ",
 			} {
@@ -137,8 +137,7 @@ func TestRunJobLocalSandbox(t *testing.T) {
 			if strings.Contains(o.Summary, "LEAK") {
 				t.Error("token written to .git/config")
 			}
-			runHostGit(t, bare, "rev-parse", "--verify", "refs/heads/pushed")
-			runHostGit(t, bare, "update-ref", "-d", "refs/heads/pushed")
+			runHostGit(t, bare, "rev-parse", "--verify", "refs/heads/pushed-"+tc.wantBranch)
 			entries, err := os.ReadDir(sandboxRoot)
 			if err != nil {
 				t.Fatal(err)

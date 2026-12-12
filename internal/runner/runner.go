@@ -86,8 +86,10 @@ const (
 // (README.md:41-42).
 //
 // Any error (sandbox, clone, agent, or NextMessages, including
-// storage.ErrLeaseLost) kills the session and is returned. The sandbox is
-// destroyed on every path, with a context detached from ctx's cancellation.
+// storage.ErrLeaseLost) kills the session and is returned. A Close error
+// after the last turn is only logged: the turn's outcome stands. The sandbox
+// is destroyed on every path, with a context detached from ctx's
+// cancellation.
 func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 	sb, err := r.sandboxes.Create(ctx, sandbox.Spec{})
 	if err != nil {
@@ -111,6 +113,9 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 	}
 	if closed {
 		return job.Outcome{Status: job.StatusDone}, nil
+	}
+	if len(msgs) == 0 {
+		return job.Outcome{}, errors.New("runner: next messages: none and not closed")
 	}
 
 	// Cancelling sessCtx kills the session; the deferred call does so on
@@ -146,13 +151,17 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 			return job.Outcome{}, fmt.Errorf("runner: next messages: %w", err)
 		}
 		if closed {
+			// The last turn already finished (and replied on GitLab), so a
+			// Close failure is logged, not allowed to discard its outcome.
 			cctx, cancel := context.WithTimeout(ctx, closeTimeout)
-			err := sess.Close(cctx)
-			cancel()
-			if err != nil {
-				return job.Outcome{}, fmt.Errorf("runner: close session: %w", err)
+			if err := sess.Close(cctx); err != nil {
+				slog.Error("runner: close session", "job", j.ID, "err", err)
 			}
+			cancel()
 			return makeOutcome(res), nil
+		}
+		if len(msgs) == 0 {
+			return job.Outcome{}, errors.New("runner: next messages: none and not closed")
 		}
 		text = buildFollowUp(msgs)
 	}
@@ -249,28 +258,27 @@ const credentialHelper = `!f() { test "$1" = get || exit 0; echo username=oauth2
 // makeGitEnv returns a copy of env plus the git settings shared by the clone
 // and the agent: no terminal prompts, and credentialHelper configured through
 // GIT_CONFIG_COUNT/KEY/VALUE, so neither the token nor the helper is written
-// to any file or argv. For http(s) clone URLs the helper is scoped to that
-// scheme and host, so the token is never offered to other hosts. An empty
-// helper entry first clears any inherited helpers.
+// to any file or argv. An empty helper entry first clears any inherited
+// helpers. The helper is added only for http(s) clone URLs with a host, and
+// scoped to that scheme and host, so the token is never offered to any other
+// host (for example one a prompt-injected agent clones from). Other URLs
+// (ssh, scp-style, file) never use a helper, so they get only the clearing
+// entry.
 //
 // If botUsername is non-empty (the agent's env), it also sets the commit
 // identity user.name=<botUsername> and
 // user.email=<botUsername>@noreply.<clone URL host> ("localhost" if the URL
 // has no host). The address is a placeholder until a config var overrides it.
 func makeGitEnv(env map[string]string, cloneURL, botUsername string) map[string]string {
-	key := "credential.helper"
+	cfg := [][2]string{{"credential.helper", ""}}
 	host := "localhost"
 	if u, err := url.Parse(cloneURL); err == nil {
 		if (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" {
-			key = "credential." + u.Scheme + "://" + u.Host + ".helper"
+			cfg = append(cfg, [2]string{"credential." + u.Scheme + "://" + u.Host + ".helper", credentialHelper})
 		}
 		if u.Hostname() != "" {
 			host = u.Hostname()
 		}
-	}
-	cfg := [][2]string{
-		{"credential.helper", ""},
-		{key, credentialHelper},
 	}
 	if botUsername != "" {
 		cfg = append(cfg,

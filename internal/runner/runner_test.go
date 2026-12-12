@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -64,6 +65,7 @@ func (p *fakeProvider) Create(ctx context.Context, _ sandbox.Spec) (sandbox.Sand
 type fakeSandbox struct {
 	gitExit func(args []string) (code int, stderr string)
 	claude  claudeScript
+	eofExit int // exit code when stdin reaches EOF
 
 	mu           sync.Mutex
 	reqs         []sandbox.StartRequest
@@ -95,7 +97,7 @@ func (f *fakeSandbox) Start(ctx context.Context, req sandbox.StartRequest) (sand
 	f.mu.Lock()
 	f.claudeProc = p
 	f.mu.Unlock()
-	go p.run(req, f.claude)
+	go p.run(req, f.claude, f.eofExit)
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -178,17 +180,18 @@ type fakeProc struct {
 	wasKill  bool
 }
 
-func (p *fakeProc) run(req sandbox.StartRequest, script claudeScript) {
+func (p *fakeProc) run(req sandbox.StartRequest, script claudeScript, eofExit int) {
 	defer close(p.done)
 	defer p.stdinR.Close()
 	br := bufio.NewReader(p.stdinR)
 	for n := 0; ; n++ {
 		line, err := br.ReadString('\n')
 		if err != nil {
+			p.code = eofExit
 			if errors.Is(err, errKilled) {
 				p.code = -1
 			}
-			return // EOF: exit 0
+			return
 		}
 		var msg struct {
 			Type    string `json:"type"`
@@ -524,9 +527,8 @@ func TestRunJobFollowUps(t *testing.T) {
 		t.Fatalf("RunJob: %v", err)
 	}
 	// CostUSD is cumulative: the last value (0.3), not the sum (0.6).
-	want := job.Outcome{Status: job.StatusDone, Summary: "turn 2", SessionID: "sess-1", CostUSD: 0.30000000000000004}
-	if o != want {
-		t.Errorf("outcome = %+v, want %+v", o, want)
+	if o.Status != job.StatusDone || o.Summary != "turn 2" || o.SessionID != "sess-1" || math.Abs(o.CostUSD-0.3) > 1e-9 {
+		t.Errorf("outcome = %+v, want done, turn 2, sess-1, cost 0.3", o)
 	}
 	got := h.sb.claudeProc.copyContents()
 	wantMsgs := []string{buildPrompt(makeIssueJob(), first), buildFollowUp(second), buildFollowUp(third)}
@@ -635,12 +637,25 @@ func TestMakeGitEnvScope(t *testing.T) {
 	for cloneURL, wantKey := range map[string]string{
 		"https://gitlab.example.com/g/p.git":      "credential.https://gitlab.example.com.helper",
 		"http://gitlab.local:8080/g/p.git":        "credential.http://gitlab.local:8080.helper",
-		"file:///srv/repo.git":                    "credential.helper",
+		"file:///srv/repo.git":                    "",
+		"ssh://git@gitlab.example.com/g/p.git":    "",
+		"git@gitlab.example.com:g/p.git":          "",
+		"https:///no-host":                        "",
 		"https://user@gitlab.example.com/g/p.git": "credential.https://gitlab.example.com.helper",
 	} {
 		env := makeGitEnv(map[string]string{"A": "b"}, cloneURL, "")
+		if env["GIT_CONFIG_KEY_0"] != "credential.helper" || env["GIT_CONFIG_VALUE_0"] != "" {
+			t.Errorf("%s: helpers not cleared first: %v", cloneURL, env)
+		}
 		if env["GIT_CONFIG_KEY_1"] != wantKey {
 			t.Errorf("%s: key = %q, want %q", cloneURL, env["GIT_CONFIG_KEY_1"], wantKey)
+		}
+		wantCount := "2"
+		if wantKey == "" {
+			wantCount = "1" // no helper outside http(s): the token goes nowhere
+		}
+		if env["GIT_CONFIG_COUNT"] != wantCount {
+			t.Errorf("%s: GIT_CONFIG_COUNT = %q, want %s", cloneURL, env["GIT_CONFIG_COUNT"], wantCount)
 		}
 		if env["A"] != "b" {
 			t.Errorf("%s: input env not kept", cloneURL)
@@ -669,5 +684,36 @@ func TestMakeGitEnvIdentity(t *testing.T) {
 	}
 	if env := makeGitEnv(nil, "http://gitlab.local/g/p.git", ""); env["GIT_CONFIG_COUNT"] != "2" || env["GIT_CONFIG_KEY_2"] != "" {
 		t.Errorf("identity set without a bot username: %v", env)
+	}
+}
+
+func TestRunJobCloseErrorKeepsOutcome(t *testing.T) {
+	h := makeHarness(t, replyEach, inboxStep{msgs: []job.Message{mention("a", "x")}}, inboxStep{closed: true})
+	h.sb.eofExit = 3
+	o, err := h.runJob(t, context.Background(), makeIssueJob())
+	if err != nil {
+		t.Fatalf("RunJob: %v", err)
+	}
+	if o.Status != job.StatusDone || o.Summary != "turn 0" || o.SessionID != "sess-1" {
+		t.Errorf("outcome = %+v, want the last turn's", o)
+	}
+	h.sb.checkDestroyed(t)
+}
+
+func TestRunJobEmptyNotClosed(t *testing.T) {
+	for name, steps := range map[string][]inboxStep{
+		"opening":   {{}},
+		"follow-up": {{msgs: []job.Message{mention("a", "x")}}, {}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := makeHarness(t, replyEach, steps...)
+			if _, err := h.runJob(t, context.Background(), makeIssueJob()); err == nil || !strings.Contains(err.Error(), "none and not closed") {
+				t.Fatalf("RunJob err = %v, want empty-messages error", err)
+			}
+			if p := h.sb.claudeProcOrNil(); p != nil && len(p.copyContents()) > 1 {
+				t.Errorf("sent %d messages, want at most 1", len(p.copyContents()))
+			}
+			h.sb.checkDestroyed(t)
+		})
 	}
 }
