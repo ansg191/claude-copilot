@@ -224,17 +224,21 @@ func matchMention(note, botUsername string) bool {
 // starting with ">" (quote-replies), and inline code spans.
 func maskCode(note string) string {
 	lines := strings.Split(note, "\n")
-	var fence string // opening fence marker while inside a block
+	var fenceChar byte // fence character while inside a block, else 0
+	var fenceLen int
 	for i, line := range lines {
 		trimmed := strings.TrimLeft(line, " ")
+		char, n := fenceRun(trimmed)
 		switch {
-		case fence != "":
-			if strings.HasPrefix(trimmed, fence) {
-				fence = ""
+		case fenceChar != 0:
+			// Only a bare run at least as long as the opener closes it; a
+			// line with an info string (```go) stays inside.
+			if char == fenceChar && n >= fenceLen && strings.TrimSpace(trimmed[n:]) == "" {
+				fenceChar = 0
 			}
 			lines[i] = blank(line)
-		case strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~"):
-			fence = trimmed[:3]
+		case n >= 3:
+			fenceChar, fenceLen = char, n
 			lines[i] = blank(line)
 		case strings.HasPrefix(trimmed, ">"):
 			lines[i] = blank(line)
@@ -243,6 +247,18 @@ func maskCode(note string) string {
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+// fenceRun returns the leading run of ` or ~ in s and its length, or (0, 0).
+func fenceRun(s string) (byte, int) {
+	if s == "" || (s[0] != '`' && s[0] != '~') {
+		return 0, 0
+	}
+	n := 0
+	for n < len(s) && s[n] == s[0] {
+		n++
+	}
+	return s[0], n
 }
 
 // maskInlineCode blanks `code` spans: a backtick run closed by a run of the
