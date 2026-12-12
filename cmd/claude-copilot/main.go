@@ -36,7 +36,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("open database: %v", err)
 	}
-	// TODO: store.Migrate(ctx) once the goose-backed body exists; the stub panics.
+	defer store.Close()
+	if err := store.Migrate(ctx); err != nil {
+		log.Fatalf("migrate database: %v", err)
+	}
 
 	sandboxes, err := newSandboxProvider(cfg.SandboxKind)
 	if err != nil {

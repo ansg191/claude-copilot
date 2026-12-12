@@ -34,9 +34,11 @@ INSERT INTO job_messages (
 ON CONFLICT (delivery_id) DO NOTHING;
 
 -- name: ListStaleJobs :many
+-- Ordered so concurrent sweeps lock jobs in the same order (no deadlock).
 SELECT id FROM jobs
 WHERE status = 'running'
-  AND heartbeat_at < now() - sqlc.arg(lease_timeout)::interval;
+  AND heartbeat_at < now() - sqlc.arg(lease_timeout)::interval
+ORDER BY id;
 
 -- name: ExpireJob :one
 -- Conditional, so concurrent sweeps never expire one job twice. No row means
@@ -70,7 +72,7 @@ UPDATE jobs SET status = 'running', started_at = now(), heartbeat_at = now()
 WHERE id = (
     SELECT id FROM jobs
     WHERE status = 'queued'
-    ORDER BY created_at
+    ORDER BY created_at, id
     LIMIT 1
     FOR UPDATE SKIP LOCKED
 )
@@ -84,9 +86,13 @@ WHERE id = $1 AND status IN ('running', 'finishing');
 SELECT id FROM jobs WHERE id = $1 AND status = 'running' FOR UPDATE;
 
 -- name: TakeUndelivered :many
-UPDATE job_messages SET delivered_at = now()
-WHERE job_id = $1 AND delivered_at IS NULL
-RETURNING *;
+-- RETURNING has no order guarantee; the CTE lets us return oldest first.
+WITH taken AS (
+    UPDATE job_messages SET delivered_at = now()
+    WHERE job_id = $1 AND delivered_at IS NULL
+    RETURNING *
+)
+SELECT * FROM taken ORDER BY id;
 
 -- name: SetFinishing :exec
 UPDATE jobs SET status = 'finishing' WHERE id = $1 AND status = 'running';
