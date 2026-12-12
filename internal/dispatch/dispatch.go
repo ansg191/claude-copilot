@@ -4,7 +4,9 @@ package dispatch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -104,7 +106,7 @@ func (d *Dispatcher) runIteration(ctx context.Context) (busy bool) {
 	stopHeartbeat := d.startHeartbeat(ctx, j.ID, cancelJob)
 	defer stopHeartbeat()
 
-	outcome, err := d.runner.RunJob(jobCtx, j)
+	outcome, err := d.runJobSafely(jobCtx, j)
 	if err != nil {
 		slog.Error("dispatch: run job", "job", j.ID, "err", err)
 		outcome = job.Outcome{Status: job.StatusFailed, Summary: err.Error()}
@@ -119,6 +121,18 @@ func (d *Dispatcher) runIteration(ctx context.Context) (busy bool) {
 		return false
 	}
 	return true
+}
+
+// runJobSafely calls RunJob and turns a panic into an error, so the job is
+// still finished as failed instead of waiting for its lease to expire.
+func (d *Dispatcher) runJobSafely(ctx context.Context, j job.Job) (outcome job.Outcome, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("dispatch: runner panic", "job", j.ID, "panic", r, "stack", string(debug.Stack()))
+			outcome, err = job.Outcome{}, fmt.Errorf("runner panic: %v", r)
+		}
+	}()
+	return d.runner.RunJob(ctx, j)
 }
 
 // startHeartbeat refreshes job jobID's lease every leaseTimeout/4 until the

@@ -176,7 +176,7 @@ func TestRunJobErrorFailsJob(t *testing.T) {
 	})
 }
 
-func TestRunnerPanicIsRecoveredAndWorkerContinues(t *testing.T) {
+func TestRunnerPanicFailsJobAndWorkerContinues(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newFakeStore(job.Job{ID: 1}, job.Job{ID: 2})
 		d := newTestDispatcher(s, runnerFunc(func(_ context.Context, j job.Job) (job.Outcome, error) {
@@ -191,19 +191,35 @@ func TestRunnerPanicIsRecoveredAndWorkerContinues(t *testing.T) {
 		d.Start(ctx)
 
 		fc := <-s.finishedCh
+		want := job.Outcome{Status: job.StatusFailed, Summary: "runner panic: kaboom"}
+		if fc.id != 1 || fc.outcome != want || fc.ctxErr != nil {
+			t.Errorf("FinishJob(%d, %+v, ctxErr %v), want (1, %+v, nil)", fc.id, fc.outcome, fc.ctxErr, want)
+		}
+		fc = <-s.finishedCh
 		if fc.id != 2 || fc.outcome.Status != job.StatusDone {
 			t.Errorf("FinishJob(%d, %+v), want job 2 done", fc.id, fc.outcome)
 		}
-		// The panicked job is not finished; the worker slept pollInterval
-		// before claiming the next one.
-		s.mu.Lock()
-		times := append([]time.Time(nil), s.claimTimes...)
-		s.mu.Unlock()
-		if len(times) < 2 {
-			t.Fatalf("claims = %d, want >= 2", len(times))
+		cancel()
+		synctest.Wait()
+		if got := s.heartbeatCount(); got != 0 {
+			t.Errorf("heartbeats = %d, want 0 (jobs finished instantly)", got)
 		}
-		if gap := times[1].Sub(times[0]); gap != testPoll {
-			t.Errorf("gap after panic = %v, want %v", gap, testPoll)
+	})
+}
+
+func TestStorePanicIsRecoveredAndWorkerSleeps(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newFakeStore()
+		s.claimFn = func(context.Context) (job.Job, bool, error) { panic("claim kaboom") }
+		d := newTestDispatcher(s, runnerFunc(blockUntilDone), 1)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		d.Start(ctx)
+
+		time.Sleep(10*testPoll + testPoll/2)
+		if got := s.claimCount(); got != 11 {
+			t.Errorf("claims in 10.5 polls = %d, want 11", got)
 		}
 		cancel()
 	})
