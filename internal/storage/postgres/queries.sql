@@ -53,13 +53,14 @@ RETURNING *;
 SELECT count(*) FROM job_messages WHERE job_id = $1 AND delivered_at IS NULL;
 
 -- name: InsertQueuedJobFrom :one
--- Replacement for an expired job that still has undelivered messages.
+-- Replacement for an expired job that still has undelivered messages. It
+-- keeps the expired job's created_at, so it keeps its place in the queue.
 INSERT INTO jobs (
     project_id, target_kind, target_iid, project_path,
-    clone_url, ref, source_branch, target_branch
+    clone_url, ref, source_branch, target_branch, created_at
 )
 SELECT project_id, target_kind, target_iid, project_path,
-       clone_url, ref, source_branch, target_branch
+       clone_url, ref, source_branch, target_branch, created_at
 FROM jobs WHERE jobs.id = $1
 RETURNING id;
 

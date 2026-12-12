@@ -365,6 +365,9 @@ func TestStaleLeaseHandsOffUndelivered(t *testing.T) {
 	if st := queryJobStatus(t, s, old.ID); st != "failed" {
 		t.Errorf("expired job status = %q; want failed", st)
 	}
+	if got := queryInt(t, s, "SELECT count(*) FROM jobs a JOIN jobs b ON a.created_at = b.created_at WHERE a.id = $1 AND b.id = $2", old.ID, repl.ID); got != 1 {
+		t.Error("replacement did not keep the expired job's created_at")
+	}
 	if bodies, _ := takeMessages(t, s, repl.ID); !slices.Equal(bodies, []string{"m2"}) {
 		t.Errorf("replacement messages = %v; want [m2] (delivered m1 is not requeued)", bodies)
 	}
@@ -576,6 +579,16 @@ func TestFinishJob(t *testing.T) {
 
 	if err := s.FinishJob(ctx, j.ID, o); !errors.Is(err, storage.ErrLeaseLost) {
 		t.Errorf("FinishJob twice = %v; want ErrLeaseLost", err)
+	}
+
+	// Empty summary and session ID are stored as NULL.
+	submitMessage(t, s, 2, "x", "")
+	j2 := claimJob(t, s)
+	if err := s.FinishJob(ctx, j2.ID, job.Outcome{Status: job.StatusDone}); err != nil {
+		t.Fatalf("FinishJob: %v", err)
+	}
+	if got := queryInt(t, s, "SELECT count(*) FROM jobs WHERE id = $1 AND summary IS NULL AND session_id IS NULL", j2.ID); got != 1 {
+		t.Error("empty summary/session_id not stored as NULL")
 	}
 
 	// Consumed messages are not requeued: the next mention starts clean.

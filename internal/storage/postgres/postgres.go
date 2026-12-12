@@ -331,8 +331,8 @@ func (s *Store) FinishJob(ctx context.Context, id int64, o job.Outcome) error {
 		n, err := q.FinishJob(ctx, sqlcdb.FinishJobParams{
 			ID:        id,
 			Status:    string(o.Status),
-			Summary:   pgtype.Text{String: o.Summary, Valid: true},
-			SessionID: pgtype.Text{String: o.SessionID, Valid: true},
+			Summary:   pgtype.Text{String: o.Summary, Valid: o.Summary != ""},
+			SessionID: pgtype.Text{String: o.SessionID, Valid: o.SessionID != ""},
 			CostUsd:   pgtype.Float8{Float64: o.CostUSD, Valid: true},
 		})
 		if err != nil {
