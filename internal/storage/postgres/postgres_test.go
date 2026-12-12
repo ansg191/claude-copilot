@@ -677,7 +677,7 @@ func TestSubmitMessageRacesClose(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := <-done
+	res := receiveWithin(t, done)
 	if res.err != nil || !res.r.CreatedJob || res.r.JobID == j.ID {
 		t.Fatalf("SubmitMessage = %+v, %v; want a new job", res.r, res.err)
 	}
@@ -714,15 +714,44 @@ func TestNextMessagesWaitsForSubmit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := <-done
+	res := receiveWithin(t, done)
 	if res.err != nil || res.closed || len(res.msgs) != 1 || res.msgs[0].Body != "m2" {
 		t.Fatalf("NextMessages = %+v, closed %v, %v; want [m2]", res.msgs, res.closed, res.err)
 	}
 }
 
-// SubmitMessage and a ClaimJob sweep race to expire the same stale job. Either
-// order must leave one active job holding every undelivered message.
+// receiveWithin returns the next value from ch, failing the test if none
+// arrives within 10s (a store call hung after its lock was released).
+func receiveWithin[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for store call")
+		panic("unreachable")
+	}
+}
+
+// SubmitMessage and a ClaimJob sweep race to expire the same stale job. Each
+// order must leave one active job holding every undelivered message. Postgres
+// queues lock waiters in arrival order, so starting the callers one at a time
+// forces who expires the job.
 func TestSubmitMessageRacesSweep(t *testing.T) {
+	ctx := context.Background()
+	submit := func(s *Store) error {
+		_, err := s.SubmitMessage(ctx, makeJob(1), makeMention("m2"), "")
+		return err
+	}
+	sweep := func(s *Store) error {
+		_, _, err := s.ClaimJob(ctx)
+		return err
+	}
+	t.Run("submit first", func(t *testing.T) { testSubmitMessageRacesSweep(t, submit, sweep) })
+	t.Run("sweep first", func(t *testing.T) { testSubmitMessageRacesSweep(t, sweep, submit) })
+}
+
+func testSubmitMessageRacesSweep(t *testing.T, first, second func(*Store) error) {
 	s := openTestStore(t)
 	ctx := context.Background()
 	submitMessage(t, s, 1, "m0", "")
@@ -733,20 +762,15 @@ func TestSubmitMessageRacesSweep(t *testing.T) {
 
 	tx := lockJob(t, s, j.ID)
 	errs := make(chan error, 2)
-	go func() {
-		_, err := s.SubmitMessage(ctx, makeJob(1), makeMention("m2"), "")
-		errs <- err
-	}()
-	go func() {
-		_, _, err := s.ClaimJob(ctx)
-		errs <- err
-	}()
+	go func() { errs <- first(s) }()
+	waitForLockWaiters(t, s, 1)
+	go func() { errs <- second(s) }()
 	waitForLockWaiters(t, s, 2)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if err := <-errs; err != nil {
+		if err := receiveWithin(t, errs); err != nil {
 			t.Fatal(err)
 		}
 	}
