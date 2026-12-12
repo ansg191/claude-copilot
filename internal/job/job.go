@@ -67,7 +67,7 @@ type Message struct {
 	ID           int64 // assigned by storage
 	Reason       Reason
 	Author       string
-	Body         string // text after the @mention; empty for assigned/review_requested
+	Body         string // mentions: the full note text, trimmed; empty for assigned/review_requested
 	NoteID       int64  // mentions: the mentioning note
 	DiscussionID string // mentions: thread to answer in
 }

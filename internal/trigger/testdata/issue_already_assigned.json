@@ -1,0 +1,130 @@
+{
+  "object_kind": "issue",
+  "event_type": "issue",
+  "user": {
+    "id": 1,
+    "name": "Alice",
+    "username": "alice",
+    "avatar_url": "https://gitlab.example.com/uploads/-/system/user/avatar/1/avatar.png",
+    "email": "[REDACTED]"
+  },
+  "project": {
+    "id": 1,
+    "name": "Gitlab Test",
+    "description": "Aut reprehenderit ut est.",
+    "web_url": "http://example.com/gitlabhq/gitlab-test",
+    "avatar_url": null,
+    "git_ssh_url": "git@example.com:gitlabhq/gitlab-test.git",
+    "git_http_url": "http://example.com/gitlabhq/gitlab-test.git",
+    "namespace": "GitlabHQ",
+    "visibility_level": 20,
+    "path_with_namespace": "gitlabhq/gitlab-test",
+    "default_branch": "main",
+    "ci_config_path": null,
+    "homepage": "http://example.com/gitlabhq/gitlab-test",
+    "url": "http://example.com/gitlabhq/gitlab-test.git",
+    "ssh_url": "git@example.com:gitlabhq/gitlab-test.git",
+    "http_url": "http://example.com/gitlabhq/gitlab-test.git"
+  },
+  "object_attributes": {
+    "id": 301,
+    "title": "New API: create/update/delete file",
+    "assignee_ids": [
+      51
+    ],
+    "assignee_id": 51,
+    "author_id": 51,
+    "project_id": 14,
+    "created_at": "2013-12-03T17:15:43Z",
+    "updated_at": "2013-12-03T17:15:43Z",
+    "updated_by_id": 1,
+    "last_edited_at": null,
+    "last_edited_by_id": null,
+    "relative_position": 515,
+    "description": "Create new API for manipulations with repository",
+    "milestone_id": null,
+    "state_id": 1,
+    "confidential": false,
+    "discussion_locked": true,
+    "due_date": null,
+    "moved_to_id": null,
+    "duplicated_to_id": null,
+    "time_estimate": 0,
+    "total_time_spent": 0,
+    "time_change": 0,
+    "human_total_time_spent": null,
+    "human_time_estimate": null,
+    "human_time_change": null,
+    "weight": null,
+    "iid": 23,
+    "url": "http://example.com/diaspora/issues/23",
+    "state": "opened",
+    "action": "update",
+    "severity": "low",
+    "escalation_status": "triggered",
+    "labels": []
+  },
+  "repository": {
+    "name": "Gitlab Test",
+    "url": "http://example.com/gitlabhq/gitlab-test.git",
+    "description": "Aut reprehenderit ut est.",
+    "homepage": "http://example.com/gitlabhq/gitlab-test"
+  },
+  "assignees": [
+    {
+      "id": 10,
+      "name": "Claude",
+      "username": "claude",
+      "avatar_url": "https://gitlab.example.com/uploads/-/system/user/avatar/10/avatar.png",
+      "email": "[REDACTED]"
+    },
+    {
+      "id": 11,
+      "name": "Bob",
+      "username": "bob",
+      "avatar_url": "https://gitlab.example.com/uploads/-/system/user/avatar/11/avatar.png",
+      "email": "[REDACTED]"
+    }
+  ],
+  "assignee": {
+    "id": 10,
+    "name": "Claude",
+    "username": "claude",
+    "avatar_url": "https://gitlab.example.com/uploads/-/system/user/avatar/10/avatar.png",
+    "email": "[REDACTED]"
+  },
+  "labels": [],
+  "changes": {
+    "updated_at": {
+      "previous": "2017-09-15 16:50:55 UTC",
+      "current": "2017-09-15 16:52:00 UTC"
+    },
+    "assignees": {
+      "previous": [
+        {
+          "id": 10,
+          "name": "Claude",
+          "username": "claude",
+          "avatar_url": "https://gitlab.example.com/uploads/-/system/user/avatar/10/avatar.png",
+          "email": "[REDACTED]"
+        }
+      ],
+      "current": [
+        {
+          "id": 10,
+          "name": "Claude",
+          "username": "claude",
+          "avatar_url": "https://gitlab.example.com/uploads/-/system/user/avatar/10/avatar.png",
+          "email": "[REDACTED]"
+        },
+        {
+          "id": 11,
+          "name": "Bob",
+          "username": "bob",
+          "avatar_url": "https://gitlab.example.com/uploads/-/system/user/avatar/11/avatar.png",
+          "email": "[REDACTED]"
+        }
+      ]
+    }
+  }
+}

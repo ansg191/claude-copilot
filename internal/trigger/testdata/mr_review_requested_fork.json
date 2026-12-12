@@ -1,0 +1,132 @@
+{
+  "object_kind": "merge_request",
+  "event_type": "merge_request",
+  "user": {
+    "id": 1,
+    "name": "Alice",
+    "username": "alice",
+    "avatar_url": "https://gitlab.example.com/uploads/-/system/user/avatar/1/avatar.png",
+    "email": "[REDACTED]"
+  },
+  "project": {
+    "id": 1,
+    "name": "Gitlab Test",
+    "description": "Aut reprehenderit ut est.",
+    "web_url": "http://example.com/gitlabhq/gitlab-test",
+    "avatar_url": null,
+    "git_ssh_url": "git@example.com:gitlabhq/gitlab-test.git",
+    "git_http_url": "http://example.com/gitlabhq/gitlab-test.git",
+    "namespace": "GitlabHQ",
+    "visibility_level": 20,
+    "path_with_namespace": "gitlabhq/gitlab-test",
+    "default_branch": "main",
+    "ci_config_path": null,
+    "homepage": "http://example.com/gitlabhq/gitlab-test",
+    "url": "http://example.com/gitlabhq/gitlab-test.git",
+    "ssh_url": "git@example.com:gitlabhq/gitlab-test.git",
+    "http_url": "http://example.com/gitlabhq/gitlab-test.git"
+  },
+  "repository": {
+    "name": "Gitlab Test",
+    "url": "http://example.com/gitlabhq/gitlab-test.git",
+    "description": "Aut reprehenderit ut est.",
+    "homepage": "http://example.com/gitlabhq/gitlab-test"
+  },
+  "object_attributes": {
+    "id": 99,
+    "iid": 42,
+    "target_branch": "main",
+    "source_branch": "ms-viewport",
+    "source_project_id": 99,
+    "author_id": 51,
+    "assignee_id": 6,
+    "title": "MS-Viewport",
+    "created_at": "2013-12-03T17:23:34Z",
+    "updated_at": "2013-12-03T17:23:34Z",
+    "milestone_id": null,
+    "state": "opened",
+    "blocking_discussions_resolved": true,
+    "work_in_progress": false,
+    "draft": false,
+    "merge_status": "unchecked",
+    "target_project_id": 14,
+    "description": "",
+    "url": "http://example.com/diaspora/merge_requests/1",
+    "source": {
+      "id": 99,
+      "name": "gitlab-test-fork",
+      "description": "Aut reprehenderit ut est.",
+      "web_url": "http://example.com/gitlabhq/gitlab-test",
+      "avatar_url": null,
+      "git_ssh_url": "git@example.com:alice/gitlab-test-fork.git",
+      "git_http_url": "http://example.com/alice/gitlab-test-fork.git",
+      "namespace": "GitlabHQ",
+      "visibility_level": 20,
+      "path_with_namespace": "alice/gitlab-test-fork",
+      "default_branch": "dev",
+      "ci_config_path": null,
+      "homepage": "http://example.com/gitlabhq/gitlab-test",
+      "url": "http://example.com/gitlabhq/gitlab-test.git",
+      "ssh_url": "git@example.com:gitlabhq/gitlab-test.git",
+      "http_url": "http://example.com/alice/gitlab-test-fork.git"
+    },
+    "target": {
+      "id": 1,
+      "name": "Gitlab Test",
+      "description": "Aut reprehenderit ut est.",
+      "web_url": "http://example.com/gitlabhq/gitlab-test",
+      "avatar_url": null,
+      "git_ssh_url": "git@example.com:gitlabhq/gitlab-test.git",
+      "git_http_url": "http://example.com/gitlabhq/gitlab-test.git",
+      "namespace": "GitlabHQ",
+      "visibility_level": 20,
+      "path_with_namespace": "gitlabhq/gitlab-test",
+      "default_branch": "main",
+      "ci_config_path": null,
+      "homepage": "http://example.com/gitlabhq/gitlab-test",
+      "url": "http://example.com/gitlabhq/gitlab-test.git",
+      "ssh_url": "git@example.com:gitlabhq/gitlab-test.git",
+      "http_url": "http://example.com/gitlabhq/gitlab-test.git"
+    },
+    "last_commit": {
+      "id": "da1560886d4f094c3e6c9ef40349f7d38b5d27d7",
+      "message": "fixed readme",
+      "timestamp": "2012-01-03T23:36:29+02:00",
+      "url": "http://example.com/awesome_space/awesome_project/commits/da1560886d4f094c3e6c9ef40349f7d38b5d27d7",
+      "author": {
+        "name": "GitLab dev user",
+        "email": "gitlabdev@dv6700.(none)"
+      }
+    },
+    "total_time_spent": 1800,
+    "action": "update"
+  },
+  "labels": [],
+  "changes": {
+    "updated_at": {
+      "previous": "2017-09-15 16:50:55 UTC",
+      "current": "2017-09-15 16:52:00 UTC"
+    },
+    "reviewers": {
+      "previous": [],
+      "current": [
+        {
+          "id": 20,
+          "name": "Claude",
+          "username": "claude",
+          "avatar_url": "https://gitlab.example.com/uploads/-/system/user/avatar/20/avatar.png",
+          "email": "[REDACTED]"
+        }
+      ]
+    }
+  },
+  "reviewers": [
+    {
+      "id": 20,
+      "name": "Claude",
+      "username": "claude",
+      "avatar_url": "https://gitlab.example.com/uploads/-/system/user/avatar/20/avatar.png",
+      "email": "[REDACTED]"
+    }
+  ]
+}
