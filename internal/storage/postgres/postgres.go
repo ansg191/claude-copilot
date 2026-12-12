@@ -1,13 +1,31 @@
 // Package postgres implements storage.Store on PostgreSQL.
+//
+// Queries live in queries.sql; sqlc turns them into the sqlcdb package. Bazel
+// generates sqlcdb itself (//internal/storage/postgres:sqlcdb_gen). For plain
+// `go build` or `go test`, generate the gitignored local copy first:
+//
+//	cd internal/storage/postgres && go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate
 package postgres
 
 import (
 	"context"
 	"embed"
+	"errors"
+	"fmt"
+	"io/fs"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
+	"github.com/pressly/goose/v3/lock"
 
 	"github.com/ansg191/claude-copilot/internal/job"
 	"github.com/ansg191/claude-copilot/internal/storage"
+	"github.com/ansg191/claude-copilot/internal/storage/postgres/sqlcdb"
 )
 
 // migrations holds the goose SQL migrations compiled into the binary. The same
@@ -20,67 +38,402 @@ var migrations embed.FS
 
 var _ storage.Store = (*Store)(nil)
 
-// Store will wrap a *pgxpool.Pool and the sqlc-generated *sqlcdb.Queries.
-// Each method is a short Go transaction over the generated per-statement
-// queries (Queries.WithTx).
+// errRetry asks SubmitMessage to restart its transaction: a concurrent
+// transaction changed the target's active job between two statements. The
+// window is narrow (another job for the target is created and then moved to
+// finishing between InsertActiveJob and the fallback LockActiveJob), so the
+// retry is defensive; a second failure surfaces as an error and GitLab
+// redelivers the webhook.
+var errRetry = errors.New("postgres: concurrent update, retry")
+
+// Store wraps a pgx pool and the sqlc-generated queries. Each method is a
+// short Go transaction over the generated per-statement queries
+// (Queries.WithTx).
 type Store struct {
-	dsn          string // later: pool *pgxpool.Pool; q *sqlcdb.Queries
-	leaseTimeout time.Duration
+	pool         *pgxpool.Pool
+	q            *sqlcdb.Queries
+	leaseTimeout pgtype.Interval
 }
 
-// Open returns a Store for dsn. A running job whose heartbeat is older than
-// leaseTimeout is treated as dead. Open does not connect yet; the connection
-// pool arrives with the storage bodies.
+// Open connects to dsn and checks the connection. A running job whose
+// heartbeat is older than leaseTimeout is treated as dead. Call Close when
+// done.
 func Open(ctx context.Context, dsn string, leaseTimeout time.Duration) (*Store, error) {
-	return &Store{dsn: dsn, leaseTimeout: leaseTimeout}, nil
+	if leaseTimeout <= 0 {
+		return nil, fmt.Errorf("postgres: lease timeout must be positive, got %v", leaseTimeout)
+	}
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		return nil, fmt.Errorf("postgres: create pool: %w", err)
+	}
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("postgres: ping: %w", err)
+	}
+	return &Store{
+		pool:         pool,
+		q:            sqlcdb.New(pool),
+		leaseTimeout: pgtype.Interval{Microseconds: leaseTimeout.Microseconds(), Valid: true},
+	}, nil
 }
 
-// Migrate applies the pending goose migrations. Body, once filled in:
-//
-//	sub, _ := fs.Sub(migrations, "migrations")
-//	p, _ := goose.NewProvider(goose.DialectPostgres, db, sub)
-//	p.Up(ctx)
-//
-// goose's own version table records what has been applied. The goose import
-// arrives with this body, in line with Principle 5.
+// Close closes the connection pool.
+func (s *Store) Close() {
+	s.pool.Close()
+}
+
+// Migrate applies the pending goose migrations from the embedded migrations
+// FS. goose's own version table records what has been applied, and a Postgres
+// advisory lock serializes replicas migrating at the same time.
 func (s *Store) Migrate(ctx context.Context) error {
-	panic("TODO: apply goose migrations from the embedded migrations FS")
+	sub, err := fs.Sub(migrations, "migrations")
+	if err != nil {
+		return fmt.Errorf("postgres: migrations fs: %w", err)
+	}
+	locker, err := lock.NewPostgresSessionLocker()
+	if err != nil {
+		return fmt.Errorf("postgres: migration locker: %w", err)
+	}
+	db := stdlib.OpenDBFromPool(s.pool)
+	defer db.Close()
+	p, err := goose.NewProvider(goose.DialectPostgres, db, sub, goose.WithSessionLocker(locker))
+	if err != nil {
+		return fmt.Errorf("postgres: goose provider: %w", err)
+	}
+	if _, err := p.Up(ctx); err != nil {
+		return fmt.Errorf("postgres: migrate: %w", err)
+	}
+	return nil
 }
 
-// SubmitMessage, in one transaction: DeliveryExists (Duplicate if so); if the
-// target's running job is stale, expireJob; InsertActiveJob, else
-// LockActiveJob; InsertMessage (0 rows: roll back, Duplicate). A unique
-// violation from a concurrent creator restarts the transaction once.
+// SubmitMessage, in one transaction: DeliveryExists (Duplicate if so);
+// LockActiveJob, and if that job is running, expireJob (a no-op unless its
+// lease is stale); then, without a live active job, InsertActiveJob, falling
+// back to LockActiveJob when a concurrent creator won; InsertMessage (0 rows:
+// roll back, Duplicate). A unique violation, or the active job vanishing
+// between statements, restarts the transaction once.
 func (s *Store) SubmitMessage(ctx context.Context, j job.Job, m job.Message, deliveryID string) (storage.SubmitResult, error) {
-	panic("TODO: dedup, expire stale, find-or-create active job, insert message")
+	res, err := s.submitMessageTx(ctx, j, m, deliveryID)
+	if isUniqueViolation(err) || errors.Is(err, errRetry) {
+		res, err = s.submitMessageTx(ctx, j, m, deliveryID)
+	}
+	return res, err
 }
 
-// ClaimJob runs ListStaleJobs and expireJob for each, then the sqlc ClaimJob
-// query (FOR UPDATE SKIP LOCKED). ok is false on pgx.ErrNoRows.
+// submitMessageTx is one attempt of SubmitMessage.
+func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, deliveryID string) (storage.SubmitResult, error) {
+	var res storage.SubmitResult
+	did := pgtype.Text{String: deliveryID, Valid: deliveryID != ""}
+	kind, err := encodeTargetKind(j.Target.Kind)
+	if err != nil {
+		return res, err
+	}
+	err = s.runTx(ctx, func(q *sqlcdb.Queries) error {
+		res = storage.SubmitResult{}
+		if did.Valid {
+			exists, err := q.DeliveryExists(ctx, did)
+			if err != nil {
+				return fmt.Errorf("delivery exists: %w", err)
+			}
+			if exists {
+				res.Duplicate = true
+				return nil
+			}
+		}
+
+		lockParams := sqlcdb.LockActiveJobParams{
+			ProjectID:  j.Target.ProjectID,
+			TargetKind: kind,
+			TargetIid:  j.Target.IID,
+		}
+		active, err := q.LockActiveJob(ctx, lockParams)
+		found := err == nil
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("lock active job: %w", err)
+		}
+		if found && active.Status == string(job.StatusRunning) {
+			expired, err := s.expireJob(ctx, q, active.ID)
+			if err != nil {
+				return err
+			}
+			// A replacement, if any, is picked up by the insert/lock below.
+			found = !expired
+		}
+
+		if found {
+			res.JobID = active.ID
+		} else {
+			id, err := q.InsertActiveJob(ctx, sqlcdb.InsertActiveJobParams{
+				ProjectID:    j.Target.ProjectID,
+				TargetKind:   kind,
+				TargetIid:    j.Target.IID,
+				ProjectPath:  j.ProjectPath,
+				CloneUrl:     j.CloneURL,
+				Ref:          j.Ref,
+				SourceBranch: j.SourceBranch,
+				TargetBranch: j.TargetBranch,
+			})
+			switch {
+			case err == nil:
+				res.JobID, res.CreatedJob = id, true
+			case errors.Is(err, pgx.ErrNoRows):
+				// A concurrent creator won. Its job may be running with a
+				// stale lease; we append anyway, and the next ClaimJob sweep
+				// moves the undelivered message to a replacement.
+				active, err := q.LockActiveJob(ctx, lockParams)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return errRetry
+				}
+				if err != nil {
+					return fmt.Errorf("lock active job: %w", err)
+				}
+				res.JobID = active.ID
+			default:
+				return fmt.Errorf("insert active job: %w", err)
+			}
+		}
+
+		n, err := q.InsertMessage(ctx, sqlcdb.InsertMessageParams{
+			JobID:        res.JobID,
+			DeliveryID:   did,
+			Reason:       string(m.Reason),
+			Author:       m.Author,
+			Body:         m.Body,
+			NoteID:       m.NoteID,
+			DiscussionID: m.DiscussionID,
+		})
+		if err != nil {
+			return fmt.Errorf("insert message: %w", err)
+		}
+		if n == 0 {
+			// A concurrent submit stored the same deliveryID first: undo any
+			// job created above.
+			return errDuplicate
+		}
+		return nil
+	})
+	if errors.Is(err, errDuplicate) {
+		return storage.SubmitResult{Duplicate: true}, nil
+	}
+	if err != nil {
+		return storage.SubmitResult{}, fmt.Errorf("postgres: submit message: %w", err)
+	}
+	return res, nil
+}
+
+// errDuplicate rolls back a SubmitMessage transaction whose message lost a
+// delivery_id race.
+var errDuplicate = errors.New("postgres: duplicate delivery")
+
+// ClaimJob, in one transaction: ListStaleJobs and expireJob for each, then the
+// sqlc ClaimJob query (FOR UPDATE SKIP LOCKED). ok is false on pgx.ErrNoRows.
 func (s *Store) ClaimJob(ctx context.Context) (job.Job, bool, error) {
-	panic("TODO: sweep stale jobs, claim oldest queued job")
+	var (
+		row sqlcdb.Job
+		ok  bool
+	)
+	err := s.runTx(ctx, func(q *sqlcdb.Queries) error {
+		stale, err := q.ListStaleJobs(ctx, s.leaseTimeout)
+		if err != nil {
+			return fmt.Errorf("list stale jobs: %w", err)
+		}
+		for _, id := range stale {
+			if _, err := s.expireJob(ctx, q, id); err != nil {
+				return err
+			}
+		}
+		row, err = q.ClaimJob(ctx)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("claim job: %w", err)
+		}
+		ok = true
+		return nil
+	})
+	if err != nil {
+		return job.Job{}, false, fmt.Errorf("postgres: claim job: %w", err)
+	}
+	if !ok {
+		return job.Job{}, false, nil
+	}
+	j, err := decodeJob(row)
+	if err != nil {
+		return job.Job{}, false, fmt.Errorf("postgres: claim job: %w", err)
+	}
+	return j, true, nil
 }
 
 // Heartbeat runs the sqlc Heartbeat query; 0 rows means ErrLeaseLost.
 func (s *Store) Heartbeat(ctx context.Context, jobID int64) error {
-	panic("TODO: refresh heartbeat_at or report lease lost")
+	n, err := s.q.Heartbeat(ctx, jobID)
+	if err != nil {
+		return fmt.Errorf("postgres: heartbeat: %w", err)
+	}
+	if n == 0 {
+		return storage.ErrLeaseLost
+	}
+	return nil
 }
 
 // NextMessages, in one transaction: LockRunningJob (no row: ErrLeaseLost);
-// TakeUndelivered; if none, SetFinishing and report closed.
+// TakeUndelivered (oldest first); if none, SetFinishing and report closed.
 func (s *Store) NextMessages(ctx context.Context, jobID int64) ([]job.Message, bool, error) {
-	panic("TODO: take undelivered messages or move job to finishing")
+	var msgs []job.Message
+	err := s.runTx(ctx, func(q *sqlcdb.Queries) error {
+		msgs = nil
+		if _, err := q.LockRunningJob(ctx, jobID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return storage.ErrLeaseLost
+			}
+			return fmt.Errorf("lock running job: %w", err)
+		}
+		rows, err := q.TakeUndelivered(ctx, jobID)
+		if err != nil {
+			return fmt.Errorf("take undelivered: %w", err)
+		}
+		if len(rows) == 0 {
+			if err := q.SetFinishing(ctx, jobID); err != nil {
+				return fmt.Errorf("set finishing: %w", err)
+			}
+			return nil
+		}
+		for _, r := range rows {
+			msgs = append(msgs, job.Message{
+				ID:           r.ID,
+				Reason:       job.Reason(r.Reason),
+				Author:       r.Author,
+				Body:         r.Body,
+				NoteID:       r.NoteID,
+				DiscussionID: r.DiscussionID,
+			})
+		}
+		return nil
+	})
+	if errors.Is(err, storage.ErrLeaseLost) {
+		return nil, false, err
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("postgres: next messages: %w", err)
+	}
+	return msgs, len(msgs) == 0, nil
 }
 
-// FinishJob, in one transaction: the sqlc FinishJob query (0 rows:
-// ErrLeaseLost), then ConsumeUndelivered.
+// FinishJob rejects any status other than done or failed, so a job never
+// returns to the queue or looks alive. Then, in one transaction: the sqlc
+// FinishJob query (0 rows: ErrLeaseLost), then ConsumeUndelivered.
 func (s *Store) FinishJob(ctx context.Context, id int64, o job.Outcome) error {
-	panic("TODO: record outcome and consume undelivered messages")
+	if o.Status != job.StatusDone && o.Status != job.StatusFailed {
+		return fmt.Errorf("postgres: finish job: invalid status %q", o.Status)
+	}
+	err := s.runTx(ctx, func(q *sqlcdb.Queries) error {
+		n, err := q.FinishJob(ctx, sqlcdb.FinishJobParams{
+			ID:        id,
+			Status:    string(o.Status),
+			Summary:   pgtype.Text{String: o.Summary, Valid: o.Summary != ""},
+			SessionID: pgtype.Text{String: o.SessionID, Valid: o.SessionID != ""},
+			CostUsd:   pgtype.Float8{Float64: o.CostUSD, Valid: true},
+		})
+		if err != nil {
+			return fmt.Errorf("finish job: %w", err)
+		}
+		if n == 0 {
+			return storage.ErrLeaseLost
+		}
+		if err := q.ConsumeUndelivered(ctx, id); err != nil {
+			return fmt.Errorf("consume undelivered: %w", err)
+		}
+		return nil
+	})
+	if errors.Is(err, storage.ErrLeaseLost) {
+		return err
+	}
+	if err != nil {
+		return fmt.Errorf("postgres: finish job: %w", err)
+	}
+	return nil
 }
 
-// expireJob runs inside the caller's transaction: ExpireJob (no row: nothing
-// to do); if CountUndelivered > 0, InsertQueuedJobFrom and MoveUndelivered.
-// It never creates an empty replacement job.
-func (s *Store) expireJob(ctx context.Context, jobID int64) error {
-	panic("TODO: fail stale job and hand its undelivered messages to a replacement")
+// expireJob runs inside the caller's transaction (q): ExpireJob (no row:
+// nothing to do, expired is false); if CountUndelivered > 0,
+// InsertQueuedJobFrom and MoveUndelivered. It never creates an empty
+// replacement job.
+func (s *Store) expireJob(ctx context.Context, q *sqlcdb.Queries, jobID int64) (expired bool, err error) {
+	_, err = q.ExpireJob(ctx, sqlcdb.ExpireJobParams{ID: jobID, LeaseTimeout: s.leaseTimeout})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("expire job %d: %w", jobID, err)
+	}
+	n, err := q.CountUndelivered(ctx, jobID)
+	if err != nil {
+		return true, fmt.Errorf("count undelivered of job %d: %w", jobID, err)
+	}
+	if n == 0 {
+		return true, nil
+	}
+	newID, err := q.InsertQueuedJobFrom(ctx, jobID)
+	if err != nil {
+		return true, fmt.Errorf("insert replacement for job %d: %w", jobID, err)
+	}
+	if err := q.MoveUndelivered(ctx, sqlcdb.MoveUndeliveredParams{ToJobID: newID, FromJobID: jobID}); err != nil {
+		return true, fmt.Errorf("move undelivered of job %d: %w", jobID, err)
+	}
+	return true, nil
+}
+
+// runTx runs fn in a transaction, committing if fn returns nil.
+func (s *Store) runTx(ctx context.Context, fn func(q *sqlcdb.Queries) error) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		return fn(s.q.WithTx(tx))
+	})
+}
+
+// isUniqueViolation reports whether err is a Postgres unique_violation.
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+// encodeTargetKind maps a job.TargetKind to its jobs.target_kind value.
+func encodeTargetKind(k job.TargetKind) (string, error) {
+	switch k {
+	case job.TargetIssue:
+		return "issue", nil
+	case job.TargetMergeRequest:
+		return "merge_request", nil
+	default:
+		return "", fmt.Errorf("postgres: unknown target kind %d", k)
+	}
+}
+
+// decodeTargetKind maps a jobs.target_kind value to a job.TargetKind.
+func decodeTargetKind(s string) (job.TargetKind, error) {
+	switch s {
+	case "issue":
+		return job.TargetIssue, nil
+	case "merge_request":
+		return job.TargetMergeRequest, nil
+	default:
+		return 0, fmt.Errorf("postgres: unknown target kind %q", s)
+	}
+}
+
+// decodeJob converts a jobs row to a job.Job.
+func decodeJob(r sqlcdb.Job) (job.Job, error) {
+	kind, err := decodeTargetKind(r.TargetKind)
+	if err != nil {
+		return job.Job{}, err
+	}
+	return job.Job{
+		ID:           r.ID,
+		Target:       job.Target{ProjectID: r.ProjectID, Kind: kind, IID: r.TargetIid},
+		ProjectPath:  r.ProjectPath,
+		CloneURL:     r.CloneUrl,
+		Ref:          r.Ref,
+		SourceBranch: r.SourceBranch,
+		TargetBranch: r.TargetBranch,
+	}, nil
 }

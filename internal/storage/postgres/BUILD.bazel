@@ -1,4 +1,4 @@
-load("@rules_go//go:def.bzl", "go_library")
+load("@rules_go//go:def.bzl", "go_library", "go_test")
 load("//tools/sqlc:defs.bzl", "sqlc_generate")
 
 # gazelle:exclude sqlcdb/**
@@ -17,13 +17,44 @@ sqlc_generate(
 )  # keep
 
 go_library(
+    name = "sqlcdb",
+    srcs = [":sqlcdb_gen"],
+    importpath = "github.com/ansg191/claude-copilot/internal/storage/postgres/sqlcdb",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
+    ],
+)  # keep
+
+go_library(
     name = "postgres",
     srcs = ["postgres.go"],
     embedsrcs = ["migrations/00001_create_jobs.sql"],
     importpath = "github.com/ansg191/claude-copilot/internal/storage/postgres",
     visibility = ["//:__subpackages__"],
     deps = [
+        ":sqlcdb",
         "//internal/job",
         "//internal/storage",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_jackc_pgx_v5//stdlib",
+        "@com_github_pressly_goose_v3//:goose",
+        "@com_github_pressly_goose_v3//lock",
+    ],
+)
+
+go_test(
+    name = "postgres_test",
+    srcs = ["postgres_test.go"],
+    embed = [":postgres"],
+    deps = [
+        "//internal/job",
+        "//internal/storage",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
