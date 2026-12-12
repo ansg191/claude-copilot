@@ -65,19 +65,20 @@ type Result struct {
 //
 // Hazard: "user" settings are read from $HOME/.claude. If HOME pointed at
 // the cloned repo (or anywhere the repo controls), the repo could supply
-// those settings and undo the block. The runner clones into a subdirectory
-// of the sandbox workdir, so $HOME/.claude is never repo-controlled; keep it
-// that way.
+// those settings and undo the block. Requirement on callers: the runner MUST
+// clone the repo into a subdirectory of the sandbox workdir (never the
+// workdir or $HOME itself), so that $HOME/.claude is never repo-controlled.
+// This package does not check it.
 //
 // Each user message is one stdin line:
 //
-//	{"type":"user","message":{"role":"user","content":<text>},"parent_tool_use_id":null}
+//	{"type":"user","message":{"role":"user","content":<text>},"parent_tool_use_id":null,
+//	 "client_composed":true,"priority":"later","origin":{"kind":"human"}}
 //
 // and yields exactly one "result" event on stdout (fields result,
 // session_id, total_cost_usd, is_error); other event types, and results for
-// turns Claude Code injects itself (origin.kind "task-notification"), are
-// skipped. The
-// process exits after stdin EOF. Verified against Claude Code 2.1.339; see
+// turns Claude Code starts by itself (origin.kind "task-notification" or
+// "auto-continuation"), are skipped. The process exits after stdin EOF. Verified against Claude Code 2.1.339; see
 // the Amendment 1 spike in the plan.
 type ClaudeCode struct {
 	command  []string
@@ -209,11 +210,13 @@ func (s *Session) decodeEvents(r io.Reader) {
 }
 
 // parseResult decodes line and reports whether it is a "result" event that
-// answers a message we sent. Lines that are not JSON objects, events of
-// other types, and results whose origin.kind is "task-notification" (turns
-// Claude Code injects itself, for example when a background task finishes)
-// are skipped. Only that kind is skipped, not everything but "human": an
-// unknown origin must not make AwaitTurn wait forever. A "result" event
+// answers a message we sent. Lines that are not JSON objects and events of
+// other types are skipped. So are results of turns Claude Code starts by
+// itself, without a message from us: origin.kind "task-notification" (for
+// example a finished background task) and "auto-continuation". Only those
+// kinds are skipped, not everything but "human": an unknown origin must not
+// make AwaitTurn wait forever. The kind is read leniently, before the full
+// decode, so a malformed synthetic result is still skipped. A "result" event
 // whose fields fail to decode yields an IsError Result carrying the decode
 // error, so the turn still ends.
 func parseResult(line []byte) (Result, bool) {
@@ -222,9 +225,17 @@ func parseResult(line []byte) (Result, bool) {
 		return Result{}, false
 	}
 	var head struct {
-		Type string `json:"type"`
+		Type   string          `json:"type"`
+		Origin json.RawMessage `json:"origin"`
 	}
 	if err := json.Unmarshal(line, &head); err != nil || head.Type != "result" {
+		return Result{}, false
+	}
+	var origin struct {
+		Kind string `json:"kind"`
+	}
+	_ = json.Unmarshal(head.Origin, &origin) // best effort; kind stays "" on error
+	if origin.Kind == "task-notification" || origin.Kind == "auto-continuation" {
 		return Result{}, false
 	}
 	var ev struct {
@@ -240,9 +251,6 @@ func parseResult(line []byte) (Result, bool) {
 	}
 	if err := json.Unmarshal(line, &ev); err != nil {
 		return Result{Text: "agent: decode result event: " + err.Error(), IsError: true}, true
-	}
-	if ev.Origin != nil && ev.Origin.Kind == "task-notification" {
-		return Result{}, false
 	}
 	text := ev.Result
 	if text == "" {
@@ -275,7 +283,12 @@ func (s *Session) signal() {
 // runner's prompt builders always start with framing text, so untrusted
 // content never comes first. Every message also sets client_composed, which
 // tells Claude Code (2.1.248+) to deliver the text as written: no slash
-// commands and no @path expansion.
+// commands and no @path expansion. It sets priority "later", so a message
+// that arrives while Claude is in a turn it started by itself (see
+// parseResult) is held and answered in its own turn, whose result we
+// return, instead of being absorbed into a turn whose result is skipped.
+// It sets origin {"kind":"human"} so its turn's result is not mistaken for
+// a synthetic one.
 func (s *Session) Send(ctx context.Context, text string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -287,6 +300,8 @@ func (s *Session) Send(ctx context.Context, text string) error {
 		Type:           "user",
 		Message:        userContent{Role: "user", Content: text},
 		ClientComposed: true,
+		Priority:       "later",
+		Origin:         messageOrigin{Kind: "human"},
 	})
 	if err != nil {
 		return fmt.Errorf("agent: marshal user message: %w", err)
@@ -299,10 +314,16 @@ func (s *Session) Send(ctx context.Context, text string) error {
 }
 
 type userMessage struct {
-	Type            string      `json:"type"`
-	Message         userContent `json:"message"`
-	ParentToolUseID *string     `json:"parent_tool_use_id"`
-	ClientComposed  bool        `json:"client_composed"`
+	Type            string        `json:"type"`
+	Message         userContent   `json:"message"`
+	ParentToolUseID *string       `json:"parent_tool_use_id"`
+	ClientComposed  bool          `json:"client_composed"`
+	Priority        string        `json:"priority"`
+	Origin          messageOrigin `json:"origin"`
+}
+
+type messageOrigin struct {
+	Kind string `json:"kind"`
 }
 
 type userContent struct {

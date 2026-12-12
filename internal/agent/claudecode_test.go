@@ -274,7 +274,7 @@ func TestSendWritesExactLine(t *testing.T) {
 	if err := s.Close(context.Background()); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	want := `{"type":"user","message":{"role":"user","content":"fix \"this\"\nplease ü"},"parent_tool_use_id":null,"client_composed":true}` + "\n"
+	want := `{"type":"user","message":{"role":"user","content":"fix \"this\"\nplease ü"},"parent_tool_use_id":null,"client_composed":true,"priority":"later","origin":{"kind":"human"}}` + "\n"
 	got := fs.proc.copyStdinLines()
 	if len(got) != 1 || got[0] != want {
 		t.Errorf("stdin lines = %q, want [%q]", got, want)
@@ -490,6 +490,8 @@ func TestParseResult(t *testing.T) {
 		{name: "human origin", line: makeResultLineWithOrigin("b", "human"), want: Result{Text: "b", Subtype: "success", SessionID: "sess-1", CostUSD: 0.25}, wantOK: true},
 		{name: "unknown origin kept", line: makeResultLineWithOrigin("c", "something-new"), want: Result{Text: "c", Subtype: "success", SessionID: "sess-1", CostUSD: 0.25}, wantOK: true},
 		{name: "task notification skipped", line: makeResultLineWithOrigin("d", "task-notification")},
+		{name: "auto-continuation skipped", line: makeResultLineWithOrigin("d", "auto-continuation")},
+		{name: "malformed task notification skipped", line: `{"type":"result","result":42,"origin":{"kind":"task-notification","runId":7}}`},
 		{name: "other type", line: `{"type":"assistant","result":"x"}`},
 		{name: "garbage", line: `not json`},
 		{name: "truncated", line: `{"type":"result"`},
