@@ -171,11 +171,11 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 // preferCause puts ctx's cancellation cause first if ctx is done, else
 // returns err. A cancelled session can fail in Send or AwaitTurn in several
 // ways depending on timing; leading with the cause makes the error
-// deterministic, and err is kept as detail (for example a crash just before
-// the cancellation).
+// deterministic, and err is still wrapped (for example a crash just before
+// the cancellation), so errors.Is matches either.
 func preferCause(ctx context.Context, err error) error {
 	if cause := context.Cause(ctx); cause != nil {
-		return fmt.Errorf("%w (%v)", cause, err)
+		return fmt.Errorf("%w: %w", cause, err)
 	}
 	return err
 }
@@ -334,8 +334,10 @@ func parseCloneProtocol(cloneURL string) (string, error) {
 //
 // Consequences: the agent's git can only use https and the clone URL's
 // transport, so for an https job git:// or ssh submodules and dependencies,
-// and local-path clones, fail. The sandbox image's /etc/gitconfig is ignored
-// (CA bundles, proxies and the like must come from elsewhere).
+// and local-path clones, fail. GIT_CONFIG_NOSYSTEM makes git ignore the
+// sandbox image's /etc/gitconfig, so image-level settings such as a private
+// CA (http.sslCAInfo) or a proxy must come via env (GIT_SSL_CAINFO,
+// HTTPS_PROXY, ...) or the global config under $HOME instead.
 //
 // Caveat: for a plain http:// clone URL (self-managed GitLab without TLS) the
 // helper is still added, so git sends the token in cleartext.

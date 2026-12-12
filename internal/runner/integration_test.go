@@ -219,3 +219,28 @@ func TestAllowProtocol(t *testing.T) {
 		t.Errorf("file:// remote unreachable from a file:// job: %v\n%s", err, out)
 	}
 }
+
+// TestExtProtocolBlocked runs real git with makeGitEnv's env for an https
+// job and for a rejected ext:: URL: neither lets an ext:: remote execute.
+func TestExtProtocolBlocked(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "pwned")
+	extURL := "ext::sh -c touch% " + marker
+	for _, cloneURL := range []string{"https://gitlab.example.com/g/p.git", extURL} {
+		cmd := exec.Command("git", "ls-remote", extURL)
+		cmd.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH")}
+		for k, v := range makeGitEnv(nil, cloneURL, "") {
+			cmd.Env = append(cmd.Env, k+"="+v)
+		}
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "not allowed") {
+			t.Errorf("%s: ext remote not refused: %v\n%s", cloneURL, err, out)
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatalf("%s: ext remote executed", cloneURL)
+		}
+	}
+}

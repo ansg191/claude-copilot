@@ -794,7 +794,7 @@ func TestRunJobRedactsSummary(t *testing.T) {
 }
 
 func TestRunJobRejectsCloneScheme(t *testing.T) {
-	for _, cloneURL := range []string{"ext::sh -c true", "fd::17", "git+ssh://host/p.git", "git://host/p.git"} {
+	for _, cloneURL := range []string{"ext::sh -c true", "fd::17", "git+ssh://host/p.git", "git://host/p.git", "foo://host/p.git", "ext::sh -c touch% /tmp/pwned"} {
 		h := makeHarness(t, replyEach)
 		j := makeIssueJob()
 		j.CloneURL = cloneURL
