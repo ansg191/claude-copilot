@@ -61,6 +61,29 @@ func TestDetectJob(t *testing.T) {
 			},
 		},
 		{
+			name: "issue note mention, empty action", kind: gitlab.EventTypeNote, fixture: "issue_note_mention_no_action", wantOK: true,
+			wantJob: job.Job{
+				Target:      job.Target{ProjectID: 5, Kind: job.TargetIssue, IID: 17},
+				ProjectPath: path, CloneURL: cloneURL, Ref: "main",
+			},
+			wantMsg: job.Message{
+				Reason: job.ReasonMention, Author: "alice", Body: "please look into this",
+				NoteID: 1244, DiscussionID: "f3d1b8e0c4a7d9e2b5a6c1d0e8f7a9b3c2d1e0f4",
+			},
+		},
+		{
+			name: "merge request note mention, empty action", kind: gitlab.EventTypeNote, fixture: "mr_note_mention_no_action", wantOK: true,
+			wantJob: job.Job{
+				Target:      job.Target{ProjectID: 5, Kind: job.TargetMergeRequest, IID: 1},
+				ProjectPath: path, CloneURL: cloneURL, Ref: "refs/merge-requests/1/head",
+				SourceBranch: "markdown", TargetBranch: "develop",
+			},
+			wantMsg: job.Message{
+				Reason: job.ReasonMention, Author: "alice", Body: "fix the failing test",
+				NoteID: 1244, DiscussionID: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+			},
+		},
+		{
 			name: "merge request note mention", kind: gitlab.EventTypeNote, fixture: "mr_note_mention", wantOK: true,
 			wantJob: job.Job{
 				Target:      job.Target{ProjectID: 5, Kind: job.TargetMergeRequest, IID: 1},
@@ -89,6 +112,8 @@ func TestDetectJob(t *testing.T) {
 			},
 			wantMsg: job.Message{Reason: job.ReasonReviewRequested, Author: "alice"},
 		},
+		{name: "issue note edit with mention", kind: gitlab.EventTypeNote, fixture: "issue_note_mention_update"},
+		{name: "merge request note edit with mention", kind: gitlab.EventTypeNote, fixture: "mr_note_mention_update"},
 		{name: "issue note without mention", kind: gitlab.EventTypeNote, fixture: "issue_note_no_mention"},
 		{name: "issue note partial-word mention", kind: gitlab.EventTypeNote, fixture: "issue_note_partial_mention"},
 		{name: "issue note authored by bot", kind: gitlab.EventTypeNote, fixture: "issue_note_self"},

@@ -20,7 +20,9 @@ import (
 //   - *gitlab.IssueCommentEvent / *gitlab.MergeCommentEvent mentioning
 //     "@"+botUsername yield ReasonMention (Body = text after the mention,
 //     NoteID = ObjectAttributes.ID, DiscussionID =
-//     ObjectAttributes.DiscussionID).
+//     ObjectAttributes.DiscussionID). Only new notes count: Action must be
+//     "create" or empty (older GitLab omits it). Edits (Action "update")
+//     and system notes yield ok=false.
 //   - *gitlab.IssueEvent where botUsername is in Changes.Assignees.Current
 //     but not Previous yields ReasonAssigned.
 //   - *gitlab.MergeEvent where botUsername is in Changes.Reviewers.Current
@@ -38,7 +40,7 @@ import (
 func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 	switch e := event.(type) {
 	case *gitlab.IssueCommentEvent:
-		if e.User == nil || isBot(e.User.Username, botUsername) || e.ObjectAttributes.System {
+		if e.User == nil || isBot(e.User.Username, botUsername) || e.ObjectAttributes.System || !isNewNote(e.ObjectAttributes.Action) {
 			return noMatch()
 		}
 		body, ok := matchMention(e.ObjectAttributes.Note, botUsername)
@@ -50,7 +52,7 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 			true
 
 	case *gitlab.MergeCommentEvent:
-		if e.User == nil || isBot(e.User.Username, botUsername) || e.ObjectAttributes.System {
+		if e.User == nil || isBot(e.User.Username, botUsername) || e.ObjectAttributes.System || !isNewNote(e.ObjectAttributes.Action) {
 			return noMatch()
 		}
 		body, ok := matchMention(e.ObjectAttributes.Note, botUsername)
@@ -88,6 +90,13 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 			true
 	}
 	return noMatch()
+}
+
+// isNewNote reports whether a note event is a creation. GitLab sends a fresh
+// delivery ID for every edit, so edits must be ignored here; dedup can't
+// catch them. Older GitLab versions omit the action, which means create.
+func isNewNote(action gitlab.CommentEventAction) bool {
+	return action == "" || action == gitlab.CommentEventActionCreate
 }
 
 func noMatch() (job.Job, job.Message, bool) {
