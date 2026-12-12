@@ -4,6 +4,16 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/ansg191/claude-copilot/internal/agent"
 	"github.com/ansg191/claude-copilot/internal/job"
@@ -43,6 +53,20 @@ func NewRunner(p sandbox.Provider, c *agent.ClaudeCode, inbox Inbox, opts Option
 	return &Runner{sandboxes: p, claude: c, inbox: inbox, opts: opts}
 }
 
+const (
+	// repoDir is where the repo is cloned, relative to the sandbox workdir.
+	// It must be a subdirectory: the local sandbox sets HOME to the workdir
+	// and Claude Code reads user settings from $HOME/.claude, so cloning into
+	// the workdir itself would let the repo supply those settings.
+	repoDir = "repo"
+	// mrHeadRef is the local remote-tracking ref holding an MR's head.
+	mrHeadRef = "refs/remotes/origin/merge-request-head"
+	// destroyTimeout bounds Destroy, which runs even after ctx is cancelled.
+	destroyTimeout = time.Minute
+	// closeTimeout bounds Close of an idle session before it is killed.
+	closeTimeout = time.Minute
+)
+
 // RunJob does:
 //  1. Create a sandbox, then defer Destroy.
 //  2. cloneRepo, with env containing only GITLAB_TOKEN.
@@ -61,8 +85,127 @@ func NewRunner(p sandbox.Provider, c *agent.ClaudeCode, inbox Inbox, opts Option
 // The orchestrator makes no GitLab calls. The system prompt tells the agent to
 // post an acknowledgement note first, then do the work, then reply
 // (README.md:41-42).
+//
+// Any error (sandbox, clone, agent, or NextMessages, including
+// storage.ErrLeaseLost) kills the session and is returned. A Close error
+// after the last turn is only logged: the turn's outcome stands. The sandbox
+// is destroyed on every path, with a context detached from ctx's
+// cancellation.
 func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
-	panic("TODO: create sandbox, clone, drive session turn by turn, build outcome")
+	sb, err := r.sandboxes.Create(ctx, sandbox.Spec{})
+	if err != nil {
+		return job.Outcome{}, fmt.Errorf("runner: create sandbox: %w", err)
+	}
+	defer func() {
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), destroyTimeout)
+		defer cancel()
+		if err := sb.Destroy(dctx); err != nil {
+			slog.Error("runner: destroy sandbox", "job", j.ID, "err", err)
+		}
+	}()
+
+	if err := cloneRepo(ctx, sb, j, map[string]string{"GITLAB_TOKEN": r.opts.GitLabToken}); err != nil {
+		return job.Outcome{}, err
+	}
+
+	msgs, closed, err := r.inbox.NextMessages(ctx, j.ID)
+	if err != nil {
+		return job.Outcome{}, fmt.Errorf("runner: next messages: %w", err)
+	}
+	if closed {
+		return job.Outcome{Status: job.StatusDone}, nil
+	}
+	if len(msgs) == 0 {
+		return job.Outcome{}, errors.New("runner: next messages: none and not closed")
+	}
+
+	// Cancelling sessCtx kills the session; the deferred call does so on
+	// every early return. After a clean Close it is a no-op.
+	sessCtx, kill := context.WithCancel(ctx)
+	defer kill()
+	sess, err := r.claude.Start(sessCtx, sb, agent.Request{
+		Dir:                repoDir,
+		AppendSystemPrompt: buildSystemPrompt(r.opts.BotUsername),
+		AllowedTools:       allowedTools,
+		MCPConfig:          buildMCPConfig(r.opts.GitLabMCPURL),
+		Env: makeGitEnv(map[string]string{
+			"ANTHROPIC_API_KEY": r.opts.AnthropicAPIKey,
+			"GITLAB_TOKEN":      r.opts.GitLabToken,
+			"GITLAB_MCP_TOKEN":  r.opts.GitLabMCPToken,
+		}, j.CloneURL, r.opts.BotUsername),
+	})
+	if err != nil {
+		return job.Outcome{}, fmt.Errorf("runner: %w", err)
+	}
+
+	text := buildPrompt(j, msgs)
+	for {
+		if err := sess.Send(ctx, text); err != nil {
+			return job.Outcome{}, fmt.Errorf("runner: send: %w", preferCause(ctx, err))
+		}
+		res, err := sess.AwaitTurn(ctx)
+		if err != nil {
+			return job.Outcome{}, fmt.Errorf("runner: await turn: %w", preferCause(ctx, err))
+		}
+		msgs, closed, err := r.inbox.NextMessages(ctx, j.ID)
+		if err != nil {
+			return job.Outcome{}, fmt.Errorf("runner: next messages: %w", err)
+		}
+		if closed {
+			// The last turn already finished (and replied on GitLab), so a
+			// Close failure is logged, not allowed to discard its outcome.
+			cctx, cancel := context.WithTimeout(ctx, closeTimeout)
+			if err := sess.Close(cctx); err != nil {
+				slog.Error("runner: close session", "job", j.ID, "err", err)
+			}
+			cancel()
+			return makeOutcome(res, r.opts.AnthropicAPIKey, r.opts.GitLabToken, r.opts.GitLabMCPToken), nil
+		}
+		if len(msgs) == 0 {
+			return job.Outcome{}, errors.New("runner: next messages: none and not closed")
+		}
+		text = buildFollowUp(msgs)
+	}
+}
+
+// preferCause puts ctx's cancellation cause first if ctx is done, else
+// returns err. A cancelled session can fail in Send or AwaitTurn in several
+// ways depending on timing; leading with the cause makes the error
+// deterministic, and err is still wrapped (for example a crash just before
+// the cancellation), so errors.Is matches either.
+func preferCause(ctx context.Context, err error) error {
+	if cause := context.Cause(ctx); cause != nil {
+		return fmt.Errorf("%w: %w", cause, err)
+	}
+	return err
+}
+
+// minSecretLen is the shortest secret value redacted from summaries. Shorter
+// values would redact ordinary words.
+const minSecretLen = 8
+
+// makeOutcome builds the Outcome from the last turn's result. CostUSD is
+// cumulative for the session, so the last value is the total. Every secret
+// of at least minSecretLen bytes is redacted from the Summary, which is
+// stored in the database.
+func makeOutcome(res agent.Result, secrets ...string) job.Outcome {
+	status := job.StatusDone
+	if res.IsError {
+		status = job.StatusFailed
+	}
+	secrets = slices.DeleteFunc(slices.Clone(secrets), func(s string) bool { return len(s) < minSecretLen })
+	// Longest first, so a secret containing another is replaced whole.
+	slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
+	summary := res.Text
+	for _, s := range secrets {
+		summary = strings.ReplaceAll(summary, s, "[REDACTED]")
+	}
+	return job.Outcome{
+		Status:    status,
+		Summary:   summary,
+		SessionID: res.SessionID,
+		CostUSD:   res.CostUSD,
+	}
 }
 
 // cloneRepo clones j.CloneURL, then fetches and checks out j.Ref. For MRs it
@@ -70,8 +213,174 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 // helper (username oauth2, password read from $GITLAB_TOKEN at call time;
 // nothing written to .git/config), so the agent can push (to j.SourceBranch
 // for MRs).
+//
+// The repo goes into repoDir, never the sandbox workdir itself. The helper
+// is passed as GIT_CONFIG_* env vars (see makeGitEnv), which the agent gets
+// too. For MRs the checkout is a local branch named j.SourceBranch (with no
+// upstream) at the MR head, or a detached HEAD if SourceBranch is empty; for
+// issues it is the default branch tracking origin.
 func cloneRepo(ctx context.Context, sb sandbox.Sandbox, j job.Job, env map[string]string) error {
-	panic("TODO: git clone, fetch, checkout with credential helper")
+	if j.CloneURL == "" || j.Ref == "" {
+		return errors.New("runner: clone: job has no clone URL or ref")
+	}
+	for _, v := range []string{j.CloneURL, j.Ref, j.SourceBranch, j.TargetBranch} {
+		if strings.HasPrefix(v, "-") {
+			return fmt.Errorf("runner: clone: refusing git argument %q", v)
+		}
+	}
+	if _, err := parseCloneProtocol(j.CloneURL); err != nil {
+		return fmt.Errorf("runner: clone: %w", err)
+	}
+	env = makeGitEnv(env, j.CloneURL, "")
+	token := env["GITLAB_TOKEN"]
+	git := func(dir string, args ...string) error {
+		res, err := sandbox.Run(ctx, sb, sandbox.ExecRequest{
+			Args: append([]string{"git"}, args...),
+			Dir:  dir,
+			Env:  env,
+		})
+		if err == nil && res.ExitCode == 0 {
+			return nil
+		}
+		stderr := strings.TrimSpace(string(res.Stderr))
+		if token != "" {
+			stderr = strings.ReplaceAll(stderr, token, "[REDACTED]")
+		}
+		if err != nil {
+			return fmt.Errorf("runner: git %s: %w (stderr: %q)", args[0], err, stderr)
+		}
+		return fmt.Errorf("runner: git %s: exit code %d (stderr: %q)", args[0], res.ExitCode, stderr)
+	}
+
+	// Validate every ref before use, as full refs so "@{-1}"-style branch
+	// shorthands are rejected too.
+	branch := strings.TrimPrefix(j.Ref, "refs/heads/")
+	refs := []string{"refs/heads/" + branch}
+	if j.Target.Kind == job.TargetMergeRequest {
+		refs = []string{j.Ref}
+		for _, b := range []string{j.SourceBranch, j.TargetBranch} {
+			if b != "" {
+				refs = append(refs, "refs/heads/"+b)
+			}
+		}
+	}
+	for _, ref := range refs {
+		if err := git("", "check-ref-format", ref); err != nil {
+			return fmt.Errorf("runner: clone: invalid ref %q: %w", ref, err)
+		}
+	}
+
+	if err := git("", "init", "-q", repoDir); err != nil {
+		return err
+	}
+	if err := git(repoDir, "remote", "add", "origin", j.CloneURL); err != nil {
+		return err
+	}
+	if j.Target.Kind == job.TargetMergeRequest {
+		refspecs := []string{"+" + j.Ref + ":" + mrHeadRef}
+		if j.TargetBranch != "" {
+			refspecs = append(refspecs, "+refs/heads/"+j.TargetBranch+":refs/remotes/origin/"+j.TargetBranch)
+		}
+		if err := git(repoDir, append([]string{"fetch", "-q", "origin"}, refspecs...)...); err != nil {
+			return err
+		}
+		if j.SourceBranch == "" {
+			return git(repoDir, "checkout", "-q", "--detach", mrHeadRef, "--")
+		}
+		return git(repoDir, "checkout", "-q", "--no-track", "-B", j.SourceBranch, mrHeadRef, "--")
+	}
+	remote := "refs/remotes/origin/" + branch
+	if err := git(repoDir, "fetch", "-q", "origin", "+refs/heads/"+branch+":"+remote); err != nil {
+		return err
+	}
+	return git(repoDir, "checkout", "-q", "--track", "-B", branch, remote, "--")
+}
+
+// credentialHelper answers git's "get" requests with username oauth2 and the
+// password from $GITLAB_TOKEN, read when git calls it. It ignores "store"
+// and "erase", so nothing is ever saved.
+const credentialHelper = `!f() { test "$1" = get || exit 0; echo username=oauth2; echo "password=$GITLAB_TOKEN"; }; f`
+
+// parseCloneProtocol returns the git transport cloneURL uses, from an
+// allowlist: https, http, ssh (also scp-style "git@host:path", which does
+// not parse as a URL) and file (also bare paths). Any other scheme, such as
+// ext (which runs commands) or fd, is an error: the scheme goes into
+// GIT_ALLOW_PROTOCOL and must never widen it beyond these.
+func parseCloneProtocol(cloneURL string) (string, error) {
+	u, err := url.Parse(cloneURL)
+	if err != nil {
+		return "ssh", nil
+	}
+	switch u.Scheme {
+	case "https", "http", "ssh", "file":
+		return u.Scheme, nil
+	case "":
+		return "file", nil
+	}
+	return "", fmt.Errorf("unsupported clone URL scheme %q", u.Scheme)
+}
+
+// makeGitEnv returns a copy of env plus the git settings shared by the clone
+// and the agent: no terminal prompts, no system gitconfig
+// (GIT_CONFIG_NOSYSTEM), transports limited by GIT_ALLOW_PROTOCOL to https
+// and the clone URL's own (scp-style URLs count as ssh, paths as file), and
+// credentialHelper configured through GIT_CONFIG_COUNT/KEY/VALUE, so neither
+// the token nor the helper is written to any file or argv. An empty helper entry first clears any inherited
+// helpers. The helper is added only for http(s) clone URLs with a host, and
+// scoped to that scheme and host, so the token is never offered to any other
+// host (for example one a prompt-injected agent clones from). Other URLs
+// (ssh, scp-style, file) never use a helper, so they get only the clearing
+// entry.
+//
+// Consequences: the agent's git can only use https and the clone URL's
+// transport, so for an https job git:// or ssh submodules and dependencies,
+// and local-path clones, fail. GIT_CONFIG_NOSYSTEM makes git ignore the
+// sandbox image's /etc/gitconfig, so image-level settings such as a private
+// CA (http.sslCAInfo) or a proxy must come via env (GIT_SSL_CAINFO,
+// HTTPS_PROXY, ...) or the global config under $HOME instead.
+//
+// Caveat: for a plain http:// clone URL (self-managed GitLab without TLS) the
+// helper is still added, so git sends the token in cleartext.
+//
+// If botUsername is non-empty (the agent's env), it also sets the commit
+// identity user.name=<botUsername> and
+// user.email=<botUsername>@noreply.<clone URL host> ("localhost" if the URL
+// has no host). The address is a placeholder until a config var overrides it.
+func makeGitEnv(env map[string]string, cloneURL, botUsername string) map[string]string {
+	cfg := [][2]string{{"credential.helper", ""}}
+	host := "localhost"
+	protocol, err := parseCloneProtocol(cloneURL)
+	if err != nil {
+		protocol = "https" // allow nothing extra; cloneRepo rejects such URLs
+	}
+	if u, err := url.Parse(cloneURL); err == nil {
+		if (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" {
+			cfg = append(cfg, [2]string{"credential." + u.Scheme + "://" + u.Host + ".helper", credentialHelper})
+		}
+		if u.Hostname() != "" {
+			host = u.Hostname()
+		}
+	}
+	if botUsername != "" {
+		cfg = append(cfg,
+			[2]string{"user.name", botUsername},
+			[2]string{"user.email", botUsername + "@noreply." + host},
+		)
+	}
+	out := make(map[string]string, len(env)+2+2*len(cfg))
+	maps.Copy(out, env)
+	out["GIT_TERMINAL_PROMPT"] = "0"
+	out["GIT_CONFIG_NOSYSTEM"] = "1"
+	out["GIT_ALLOW_PROTOCOL"] = "https"
+	if protocol != "https" {
+		out["GIT_ALLOW_PROTOCOL"] = "https:" + protocol
+	}
+	out["GIT_CONFIG_COUNT"] = strconv.Itoa(len(cfg))
+	for i, kv := range cfg {
+		out["GIT_CONFIG_KEY_"+strconv.Itoa(i)] = kv[0]
+		out["GIT_CONFIG_VALUE_"+strconv.Itoa(i)] = kv[1]
+	}
+	return out
 }
 
 // buildMCPConfig returns the --mcp-config JSON with exactly one server under
@@ -80,7 +389,27 @@ func cloneRepo(ctx context.Context, sb sandbox.Sandbox, j job.Job, env map[strin
 //	{"mcpServers":{"gitlab":{"type":"http","url":<mcpURL>,
 //	  "headers":{"Authorization":"Bearer ${GITLAB_MCP_TOKEN}"}}}}
 //
-// The key must match the mcp__gitlab__* entries in allowedTools.
+// The key must match the mcp__gitlab__* entries in allowedTools. Claude Code
+// expands ${GITLAB_MCP_TOKEN} from its env (verified for inline --mcp-config
+// with Claude Code 2.1.339), so the token never appears in argv.
 func buildMCPConfig(mcpURL string) string {
-	panic("TODO: marshal MCP config JSON")
+	type server struct {
+		Type    string            `json:"type"`
+		URL     string            `json:"url"`
+		Headers map[string]string `json:"headers"`
+	}
+	cfg := struct {
+		MCPServers map[string]server `json:"mcpServers"`
+	}{map[string]server{
+		"gitlab": {
+			Type:    "http",
+			URL:     mcpURL,
+			Headers: map[string]string{"Authorization": "Bearer ${GITLAB_MCP_TOKEN}"},
+		},
+	}}
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		panic("runner: marshal MCP config: " + err.Error()) // cannot happen: only strings
+	}
+	return string(b)
 }

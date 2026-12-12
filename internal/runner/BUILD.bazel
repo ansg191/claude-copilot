@@ -1,4 +1,4 @@
-load("@rules_go//go:def.bzl", "go_library")
+load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "runner",
@@ -12,5 +12,21 @@ go_library(
         "//internal/agent",
         "//internal/job",
         "//internal/sandbox",
+    ],
+)
+
+go_test(
+    name = "runner_test",
+    srcs = [
+        "integration_test.go",
+        "prompt_test.go",
+        "runner_test.go",
+    ],
+    embed = [":runner"],
+    deps = [
+        "//internal/agent",
+        "//internal/job",
+        "//internal/sandbox",
+        "//internal/sandbox/local",
     ],
 )
