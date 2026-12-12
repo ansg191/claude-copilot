@@ -1,4 +1,4 @@
-load("@rules_go//go:def.bzl", "go_library")
+load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "dispatch",
@@ -8,6 +8,16 @@ go_library(
     deps = [
         "//internal/job",
         "//internal/runner",
+        "//internal/storage",
+    ],
+)
+
+go_test(
+    name = "dispatch_test",
+    srcs = ["dispatch_test.go"],
+    embed = [":dispatch"],
+    deps = [
+        "//internal/job",
         "//internal/storage",
     ],
 )

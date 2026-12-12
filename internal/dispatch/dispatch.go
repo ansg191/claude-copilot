@@ -17,10 +17,15 @@ import (
 // is cancelled so the outcome is still recorded.
 const finishTimeout = 10 * time.Second
 
+// jobRunner runs one job to completion. *runner.Runner implements it.
+type jobRunner interface {
+	RunJob(ctx context.Context, j job.Job) (job.Outcome, error)
+}
+
 // Dispatcher claims queued jobs from storage and runs them.
 type Dispatcher struct {
 	store          storage.Store
-	runner         *runner.Runner
+	runner         jobRunner
 	workers        int
 	pollInterval   time.Duration
 	leaseTimeout   time.Duration
