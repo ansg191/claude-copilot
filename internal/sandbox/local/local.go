@@ -24,8 +24,8 @@ var (
 )
 
 // waitDelay bounds how long Wait blocks on Stdout/Stderr copying after the
-// process itself has exited or been killed, so a grandchild that inherited
-// the pipes cannot hang Wait forever.
+// process group has been killed, so a descendant that escaped the group (for
+// example via setsid) while holding the pipes cannot hang Wait forever.
 const waitDelay = 5 * time.Second
 
 // Config holds settings for the local provider.
@@ -47,8 +47,8 @@ func LoadConfig() (Config, error) {
 // StartRequest.Env plus the host PATH, with HOME set to the sandbox dir;
 // HOME is always the sandbox dir, even if StartRequest.Env sets it; PATH may
 // be overridden by StartRequest.Env. Each process runs in its own process
-// group, and Kill and ctx cancellation signal the whole group, so
-// subprocesses it spawned do not outlive it (Unix only).
+// group; Kill, ctx cancellation and Wait (once the process has exited) signal
+// the whole group, so subprocesses it spawned never outlive it (Unix only).
 type Provider struct{ cfg Config }
 
 // NewProvider returns a Provider using cfg.
@@ -88,20 +88,58 @@ func (s *localSandbox) Start(ctx context.Context, req sandbox.StartRequest) (san
 	cmd := exec.CommandContext(ctx, req.Args[0], req.Args[1:]...)
 	cmd.Dir = dir
 	cmd.Env = makeEnv(s.dir, req.Env)
-	cmd.Stdout = req.Stdout // nil => /dev/null
-	cmd.Stderr = req.Stderr
-	cmd.WaitDelay = waitDelay
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return killGroup(cmd.Process) }
 
+	// Output goes through our own pipes and copy goroutines (rather than
+	// exec's) so Wait can kill the process group before joining the copiers.
+	// A nil writer leaves the stream at /dev/null.
+	p := &process{ctx: ctx, cmd: cmd}
+	var childEnds []*os.File
+	closeAll := func() {
+		for _, f := range childEnds {
+			_ = f.Close()
+		}
+		for _, f := range p.readers {
+			_ = f.Close()
+		}
+	}
+	for _, o := range []struct {
+		dst io.Writer
+		set *io.Writer
+	}{{req.Stdout, &cmd.Stdout}, {req.Stderr, &cmd.Stderr}} {
+		if o.dst == nil {
+			continue
+		}
+		pr, pw, err := os.Pipe()
+		if err != nil {
+			closeAll()
+			return nil, fmt.Errorf("start: output pipe: %w", err)
+		}
+		*o.set = pw
+		childEnds = append(childEnds, pw)
+		p.readers = append(p.readers, pr)
+		p.copiers.Go(func() { _, _ = io.Copy(o.dst, pr) })
+	}
+
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		closeAll()
 		return nil, fmt.Errorf("start: stdin pipe: %w", err)
 	}
-	if err := cmd.Start(); err != nil {
+	p.stdin = stdin
+	err = cmd.Start()
+	for _, f := range childEnds { // the child holds its own copies now
+		_ = f.Close()
+	}
+	if err != nil {
+		for _, f := range p.readers {
+			_ = f.Close()
+		}
+		p.copiers.Wait()
 		return nil, fmt.Errorf("start %q: %w", req.Args[0], err)
 	}
-	return &process{ctx: ctx, cmd: cmd, stdin: stdin}, nil
+	return p, nil
 }
 
 // Destroy removes the sandbox dir. It is safe to call more than once.
@@ -144,6 +182,9 @@ type process struct {
 	cmd   *exec.Cmd
 	stdin io.WriteCloser
 
+	readers []*os.File // read ends of the output pipes
+	copiers sync.WaitGroup
+
 	writeMu sync.Mutex // serializes Write so concurrent writes do not interleave
 
 	waitOnce sync.Once
@@ -169,25 +210,56 @@ func (p *process) CloseStdin() error {
 }
 
 // Wait blocks until the process exits and Stdout/Stderr are fully written.
+// As soon as the process exits, Wait kills its process group, so lingering
+// background children neither keep the output open nor outlive the process.
 // It returns the exit code; a non-zero code is not an error. If the process
 // was terminated by a signal (for example by Kill) the code is -1 and err is
-// nil, unless the start ctx was cancelled, in which case err is ctx.Err().
+// nil, unless the process was killed because the start ctx was cancelled, in
+// which case err is ctx.Err(). A process that exits on its own before ctx is
+// cancelled reports its real exit code and a nil error.
 // Wait may be called more than once; later calls return the same result.
 func (p *process) Wait() (int, error) {
 	p.waitOnce.Do(func() {
 		err := p.cmd.Wait()
 		p.exitCode = p.cmd.ProcessState.ExitCode()
+		_ = killGroup(p.cmd.Process) // reap stragglers; ESRCH means none
+		p.joinCopiers()
 		var exitErr *exec.ExitError
 		switch {
+		case p.cmd.ProcessState.Exited():
+			// Real exit: the code says it all. exec reports ctx.Err() here
+			// if ctx was cancelled after the process had already finished.
+			if err != nil && !errors.As(err, &exitErr) && !errors.Is(err, p.ctx.Err()) {
+				p.waitErr = err
+			}
 		case p.ctx.Err() != nil:
-			p.waitErr = p.ctx.Err()
-		case errors.As(err, &exitErr):
-			// Non-zero exit or signal: reported through the code.
-		default:
+			p.waitErr = p.ctx.Err() // killed because ctx was cancelled
+		case err != nil && !errors.As(err, &exitErr):
 			p.waitErr = err
 		}
 	})
 	return p.exitCode, p.waitErr
+}
+
+// joinCopiers waits for the output copiers, closing the pipes if a
+// descendant outside the process group keeps them open past waitDelay.
+func (p *process) joinCopiers() {
+	done := make(chan struct{})
+	go func() {
+		p.copiers.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(waitDelay):
+		for _, f := range p.readers {
+			_ = f.Close()
+		}
+		<-done
+	}
+	for _, f := range p.readers {
+		_ = f.Close()
+	}
 }
 
 // Kill terminates the process and its whole process group. Killing an
@@ -203,7 +275,9 @@ func (p *process) Kill() error {
 // killGroup sends SIGKILL to the process group led by proc.
 func killGroup(proc *os.Process) error {
 	err := syscall.Kill(-proc.Pid, syscall.SIGKILL)
-	if errors.Is(err, syscall.ESRCH) {
+	// ESRCH: no such group. EPERM: macOS reports this for a group whose only
+	// member is an unreaped zombie. Both mean the process is already gone.
+	if errors.Is(err, syscall.ESRCH) || errors.Is(err, syscall.EPERM) {
 		return os.ErrProcessDone
 	}
 	return err

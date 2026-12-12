@@ -343,6 +343,54 @@ func TestGroupKill(t *testing.T) {
 	}
 }
 
+func TestWaitReapsBackgroundChildren(t *testing.T) {
+	sb, _ := createSandbox(t)
+	var out syncBuffer
+	proc, err := sb.Start(t.Context(), sandbox.StartRequest{
+		Args:   []string{"sh", "-c", "sleep 30 & echo $!"},
+		Stdout: &out,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = proc.CloseStdin()
+	start := time.Now()
+	code, err := waitWithTimeout(t, proc)
+	if code != 0 || err != nil {
+		t.Errorf("Wait = (%d, %v), want (0, nil)", code, err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("Wait took %v; should not wait for the background child", d)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(out.String()))
+	if err != nil {
+		t.Fatalf("pid %q: %v", out.String(), err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for syscall.Kill(pid, 0) == nil {
+		if time.Now().After(deadline) {
+			t.Fatalf("background child %d still alive", pid)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestCancelAfterExit(t *testing.T) {
+	sb, _ := createSandbox(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	proc, err := sb.Start(ctx, sandbox.StartRequest{Args: []string{"true"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = proc.CloseStdin()
+	time.Sleep(200 * time.Millisecond) // let it exit on its own
+	cancel()
+	if code, err := proc.Wait(); code != 0 || err != nil {
+		t.Errorf("Wait = (%d, %v), want (0, nil)", code, err)
+	}
+}
+
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
