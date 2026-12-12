@@ -1,9 +1,23 @@
-load("@rules_go//go:def.bzl", "go_library")
+load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "trigger",
     srcs = ["trigger.go"],
     importpath = "github.com/ansg191/claude-copilot/internal/trigger",
     visibility = ["//:__subpackages__"],
-    deps = ["//internal/job"],
+    deps = [
+        "//internal/job",
+        "@com_gitlab_gitlab_org_api_client_go//:client-go",
+    ],
+)
+
+go_test(
+    name = "trigger_test",
+    srcs = ["trigger_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":trigger"],
+    deps = [
+        "//internal/job",
+        "@com_gitlab_gitlab_org_api_client_go//:client-go",
+    ],
 )
