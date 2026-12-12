@@ -6,8 +6,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -168,17 +170,17 @@ func TestEnvIsolation(t *testing.T) {
 	}
 }
 
-func TestEnvOverridesDefaults(t *testing.T) {
-	sb, _ := createSandbox(t)
+func TestEnvPrecedence(t *testing.T) {
+	sb, root := createSandbox(t)
 	out, _, _, err := runCmd(t, sb, sandbox.StartRequest{
-		Args: []string{"sh", "-c", "echo $HOME"},
-		Env:  map[string]string{"HOME": "/custom"},
+		Args: []string{"sh", "-c", "echo $HOME $PATH"},
+		Env:  map[string]string{"HOME": "/custom", "PATH": "/bin:/usr/bin"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.TrimSpace(out) != "/custom" {
-		t.Errorf("HOME = %q, want /custom", out)
+	if want := root + " /bin:/usr/bin"; strings.TrimSpace(out) != want {
+		t.Errorf("HOME/PATH = %q, want %q (HOME is not overridable, PATH is)", strings.TrimSpace(out), want)
 	}
 }
 
@@ -297,6 +299,67 @@ func TestContextCancel(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || code != -1 {
 		t.Errorf("Wait = (%d, %v), want (-1, context.Canceled)", code, err)
 	}
+}
+
+func TestGroupKill(t *testing.T) {
+	tests := []struct {
+		name string
+		stop func(cancel context.CancelFunc, proc sandbox.Process)
+	}{
+		{"ctx cancel", func(cancel context.CancelFunc, _ sandbox.Process) { cancel() }},
+		{"kill", func(_ context.CancelFunc, proc sandbox.Process) { _ = proc.Kill() }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sb, _ := createSandbox(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var out syncBuffer
+			proc, err := sb.Start(ctx, sandbox.StartRequest{
+				Args:   []string{"sh", "-c", "sleep 30 & echo $!; wait"},
+				Stdout: &out,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var pid int
+			deadline := time.Now().Add(10 * time.Second)
+			for pid == 0 {
+				if n, err := strconv.Atoi(strings.TrimSpace(out.String())); err == nil {
+					pid = n
+				} else if time.Now().After(deadline) {
+					t.Fatal("grandchild pid not reported")
+				} else {
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			tt.stop(cancel, proc)
+			waitWithTimeout(t, proc)
+			for syscall.Kill(pid, 0) == nil {
+				if time.Now().After(deadline) {
+					t.Fatalf("grandchild %d still alive", pid)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		})
+	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func TestDestroy(t *testing.T) {

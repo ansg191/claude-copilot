@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/ansg191/claude-copilot/internal/sandbox"
@@ -43,7 +44,10 @@ func LoadConfig() (Config, error) {
 // Provider runs processes on the host in a fresh temp dir under Root.
 // It does not isolate and is for development only. The child env is
 // StartRequest.Env plus the host PATH, with HOME set to the sandbox dir;
-// entries in StartRequest.Env take precedence over those two defaults.
+// HOME is always the sandbox dir, even if StartRequest.Env sets it; PATH may
+// be overridden by StartRequest.Env. Each process runs in its own process
+// group, and Kill and ctx cancellation signal the whole group, so
+// subprocesses it spawned do not outlive it (Unix only).
 type Provider struct{ cfg Config }
 
 // NewProvider returns a Provider using cfg.
@@ -70,7 +74,7 @@ type localSandbox struct{ dir string }
 // working directory. Args[0] is resolved against the host PATH. Dir must be
 // a local relative path: absolute paths and ".." escapes are rejected.
 // Symlinks inside the sandbox are not checked. A nil Stdout/Stderr discards
-// that stream. ctx cancellation kills the process.
+// that stream. ctx cancellation kills the process and its process group.
 func (s *localSandbox) Start(ctx context.Context, req sandbox.StartRequest) (sandbox.Process, error) {
 	if len(req.Args) == 0 {
 		return nil, errors.New("start: empty Args")
@@ -86,6 +90,8 @@ func (s *localSandbox) Start(ctx context.Context, req sandbox.StartRequest) (san
 	cmd.Stdout = req.Stdout // nil => /dev/null
 	cmd.Stderr = req.Stderr
 	cmd.WaitDelay = waitDelay
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return killGroup(cmd.Process) }
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -114,16 +120,18 @@ func resolveDir(root, rel string) (string, error) {
 	return filepath.Join(root, rel), nil
 }
 
-// makeEnv builds the child env: host PATH and HOME=home as defaults,
-// overridden by extra. The rest of the host env is never passed through.
+// makeEnv builds the child env: the host PATH as a default that extra may
+// override, and HOME=home which extra cannot override. The rest of the host
+// env is never passed through.
 func makeEnv(home string, extra map[string]string) []string {
-	env := map[string]string{"HOME": home}
+	env := map[string]string{}
 	if path, ok := os.LookupEnv("PATH"); ok {
 		env["PATH"] = path
 	}
 	for k, v := range extra {
 		env[k] = v
 	}
+	env["HOME"] = home
 	out := make([]string, 0, len(env))
 	for k, v := range env {
 		out = append(out, k+"="+v)
@@ -183,12 +191,21 @@ func (p *process) Wait() (int, error) {
 	return p.exitCode, p.waitErr
 }
 
-// Kill terminates the process. Killing an already-exited process is not an
-// error.
+// Kill terminates the process and its whole process group. Killing an
+// already-exited process is not an error.
 func (p *process) Kill() error {
-	err := p.cmd.Process.Kill()
+	err := killGroup(p.cmd.Process)
 	if errors.Is(err, os.ErrProcessDone) {
 		return nil
+	}
+	return err
+}
+
+// killGroup sends SIGKILL to the process group led by proc.
+func killGroup(proc *os.Process) error {
+	err := syscall.Kill(-proc.Pid, syscall.SIGKILL)
+	if errors.Is(err, syscall.ESRCH) {
+		return os.ErrProcessDone
 	}
 	return err
 }
