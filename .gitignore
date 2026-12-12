@@ -1,3 +1,7 @@
+/user.bazelrc
+.omc/
+.bazelbsp/
+
 # Created by https://www.toptal.com/developers/gitignore/api/linux,macos,windows,intellij+all,visualstudiocode,bazel,go
 # Edit at https://www.toptal.com/developers/gitignore?templates=linux,macos,windows,intellij+all,visualstudiocode,bazel,go
 
