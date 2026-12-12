@@ -39,7 +39,11 @@ var migrations embed.FS
 var _ storage.Store = (*Store)(nil)
 
 // errRetry asks SubmitMessage to restart its transaction: a concurrent
-// transaction changed the target's active job between two statements.
+// transaction changed the target's active job between two statements. The
+// window is narrow (another job for the target is created and then moved to
+// finishing between InsertActiveJob and the fallback LockActiveJob), so the
+// retry is defensive; a second failure surfaces as an error and GitLab
+// redelivers the webhook.
 var errRetry = errors.New("postgres: concurrent update, retry")
 
 // Store wraps a pgx pool and the sqlc-generated queries. Each method is a
@@ -55,6 +59,9 @@ type Store struct {
 // heartbeat is older than leaseTimeout is treated as dead. Call Close when
 // done.
 func Open(ctx context.Context, dsn string, leaseTimeout time.Duration) (*Store, error) {
+	if leaseTimeout <= 0 {
+		return nil, fmt.Errorf("postgres: lease timeout must be positive, got %v", leaseTimeout)
+	}
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: create pool: %w", err)
@@ -170,6 +177,9 @@ func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, d
 			case err == nil:
 				res.JobID, res.CreatedJob = id, true
 			case errors.Is(err, pgx.ErrNoRows):
+				// A concurrent creator won. Its job may be running with a
+				// stale lease; we append anyway, and the next ClaimJob sweep
+				// moves the undelivered message to a replacement.
 				active, err := q.LockActiveJob(ctx, lockParams)
 				if errors.Is(err, pgx.ErrNoRows) {
 					return errRetry
@@ -310,9 +320,13 @@ func (s *Store) NextMessages(ctx context.Context, jobID int64) ([]job.Message, b
 	return msgs, len(msgs) == 0, nil
 }
 
-// FinishJob, in one transaction: the sqlc FinishJob query (0 rows:
-// ErrLeaseLost), then ConsumeUndelivered.
+// FinishJob rejects any status other than done or failed, so a job never
+// returns to the queue or looks alive. Then, in one transaction: the sqlc
+// FinishJob query (0 rows: ErrLeaseLost), then ConsumeUndelivered.
 func (s *Store) FinishJob(ctx context.Context, id int64, o job.Outcome) error {
+	if o.Status != job.StatusDone && o.Status != job.StatusFailed {
+		return fmt.Errorf("postgres: finish job: invalid status %q", o.Status)
+	}
 	err := s.runTx(ctx, func(q *sqlcdb.Queries) error {
 		n, err := q.FinishJob(ctx, sqlcdb.FinishJobParams{
 			ID:        id,

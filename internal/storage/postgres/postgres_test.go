@@ -110,7 +110,7 @@ func claimJob(t *testing.T, s *Store) job.Job {
 	return j
 }
 
-func nextMessages(t *testing.T, s *Store, jobID int64) ([]string, bool) {
+func takeMessages(t *testing.T, s *Store, jobID int64) ([]string, bool) {
 	t.Helper()
 	msgs, closed, err := s.NextMessages(context.Background(), jobID)
 	if err != nil {
@@ -350,7 +350,7 @@ func TestStaleLeaseHandsOffUndelivered(t *testing.T) {
 
 	submitMessage(t, s, 1, "m1", "")
 	old := claimJob(t, s)
-	if bodies, _ := nextMessages(t, s, old.ID); !slices.Equal(bodies, []string{"m1"}) {
+	if bodies, _ := takeMessages(t, s, old.ID); !slices.Equal(bodies, []string{"m1"}) {
 		t.Fatalf("first turn = %v; want [m1]", bodies)
 	}
 	if r := submitMessage(t, s, 1, "m2", ""); r.JobID != old.ID {
@@ -365,7 +365,7 @@ func TestStaleLeaseHandsOffUndelivered(t *testing.T) {
 	if st := queryJobStatus(t, s, old.ID); st != "failed" {
 		t.Errorf("expired job status = %q; want failed", st)
 	}
-	if bodies, _ := nextMessages(t, s, repl.ID); !slices.Equal(bodies, []string{"m2"}) {
+	if bodies, _ := takeMessages(t, s, repl.ID); !slices.Equal(bodies, []string{"m2"}) {
 		t.Errorf("replacement messages = %v; want [m2] (delivered m1 is not requeued)", bodies)
 	}
 
@@ -392,7 +392,7 @@ func TestStaleLeaseNoEmptyReplacement(t *testing.T) {
 
 	submitMessage(t, s, 1, "m1", "")
 	j := claimJob(t, s)
-	nextMessages(t, s, j.ID)
+	takeMessages(t, s, j.ID)
 	backdateHeartbeat(t, s, j.ID)
 
 	if _, ok, err := s.ClaimJob(context.Background()); ok || err != nil {
@@ -412,7 +412,7 @@ func TestSubmitMessageExpiresStaleJob(t *testing.T) {
 	// Stale job with nothing undelivered: the mention starts a fresh job.
 	submitMessage(t, s, 1, "m1", "")
 	a := claimJob(t, s)
-	nextMessages(t, s, a.ID)
+	takeMessages(t, s, a.ID)
 	backdateHeartbeat(t, s, a.ID)
 	r := submitMessage(t, s, 1, "m2", "")
 	if !r.CreatedJob || r.JobID == a.ID {
@@ -463,8 +463,8 @@ func TestHeartbeat(t *testing.T) {
 		t.Fatalf("status after heartbeat and sweep = %q; want running", st)
 	}
 
-	nextMessages(t, s, j.ID)
-	if _, closed := nextMessages(t, s, j.ID); !closed {
+	takeMessages(t, s, j.ID)
+	if _, closed := takeMessages(t, s, j.ID); !closed {
 		t.Fatal("NextMessages did not close")
 	}
 	if err := s.Heartbeat(ctx, j.ID); err != nil {
@@ -495,17 +495,17 @@ func TestNextMessages(t *testing.T) {
 	}
 
 	j := claimJob(t, s)
-	bodies, closed := nextMessages(t, s, j.ID)
+	bodies, closed := takeMessages(t, s, j.ID)
 	if closed || !slices.Equal(bodies, want) {
 		t.Fatalf("NextMessages = %v, closed %v; want %v oldest first", bodies, closed, want)
 	}
 
 	submitMessage(t, s, 1, "follow-up", "")
-	if bodies, closed := nextMessages(t, s, j.ID); closed || !slices.Equal(bodies, []string{"follow-up"}) {
+	if bodies, closed := takeMessages(t, s, j.ID); closed || !slices.Equal(bodies, []string{"follow-up"}) {
 		t.Fatalf("NextMessages = %v, closed %v; want [follow-up]", bodies, closed)
 	}
 
-	if bodies, closed := nextMessages(t, s, j.ID); !closed || len(bodies) != 0 {
+	if bodies, closed := takeMessages(t, s, j.ID); !closed || len(bodies) != 0 {
 		t.Fatalf("NextMessages = %v, closed %v; want closed", bodies, closed)
 	}
 	if st := queryJobStatus(t, s, j.ID); st != "finishing" {
@@ -524,7 +524,7 @@ func TestNextMessages(t *testing.T) {
 		t.Fatalf("FinishJob(finishing): %v", err)
 	}
 	next := claimJob(t, s)
-	if bodies, _ := nextMessages(t, s, next.ID); next.ID != r.JobID || !slices.Equal(bodies, []string{"late"}) {
+	if bodies, _ := takeMessages(t, s, next.ID); next.ID != r.JobID || !slices.Equal(bodies, []string{"late"}) {
 		t.Errorf("new job %d messages = %v; want job %d with [late]", next.ID, bodies, r.JobID)
 	}
 }
@@ -581,7 +581,174 @@ func TestFinishJob(t *testing.T) {
 	// Consumed messages are not requeued: the next mention starts clean.
 	r := submitMessage(t, s, 1, "m3", "")
 	next := claimJob(t, s)
-	if bodies, _ := nextMessages(t, s, next.ID); !r.CreatedJob || next.ID != r.JobID || !slices.Equal(bodies, []string{"m3"}) {
+	if bodies, _ := takeMessages(t, s, next.ID); !r.CreatedJob || next.ID != r.JobID || !slices.Equal(bodies, []string{"m3"}) {
 		t.Errorf("next job %d messages = %v (submit %+v); want only [m3]", next.ID, bodies, r)
+	}
+}
+
+func TestFinishJobInvalidStatus(t *testing.T) {
+	s := openTestStore(t)
+	submitMessage(t, s, 1, "m1", "")
+	j := claimJob(t, s)
+	for _, st := range []job.Status{"", job.StatusQueued, job.StatusRunning, job.StatusFinishing} {
+		if err := s.FinishJob(context.Background(), j.ID, job.Outcome{Status: st}); err == nil {
+			t.Errorf("FinishJob(status %q) = nil; want error", st)
+		}
+	}
+	if st := queryJobStatus(t, s, j.ID); st != "running" {
+		t.Errorf("status = %q; want running (unchanged)", st)
+	}
+}
+
+func TestOpenRejectsNonPositiveLease(t *testing.T) {
+	if _, err := Open(context.Background(), "postgres://unused", 0); err == nil {
+		t.Error("Open(lease 0) = nil error; want error")
+	}
+}
+
+// lockJob begins a transaction holding jobID's row lock, as SubmitMessage and
+// NextMessages do, so tests can force an interleaving.
+func lockJob(t *testing.T, s *Store, jobID int64) pgx.Tx {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if _, err := tx.Exec(ctx, "SELECT id FROM jobs WHERE id = $1 FOR UPDATE", jobID); err != nil {
+		t.Fatal(err)
+	}
+	return tx
+}
+
+// waitForLockWaiters blocks until n backends in the test database are waiting
+// on a lock.
+func waitForLockWaiters(t *testing.T, s *Store, n int64) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		got := queryInt(t, s, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+		if got >= n {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %d lock waiters", n)
+}
+
+// Interleaving (d): NextMessages closes the job while SubmitMessage waits on
+// its lock. The mention must start a new job, not attach to the finishing one.
+func TestSubmitMessageRacesClose(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	submitMessage(t, s, 1, "m1", "")
+	j := claimJob(t, s)
+	takeMessages(t, s, j.ID)
+
+	tx := lockJob(t, s, j.ID)
+	type result struct {
+		r   storage.SubmitResult
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		r, err := s.SubmitMessage(ctx, makeJob(1), makeMention("m2"), "")
+		done <- result{r, err}
+	}()
+	waitForLockWaiters(t, s, 1)
+	if _, err := tx.Exec(ctx, "UPDATE jobs SET status = 'finishing' WHERE id = $1", j.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	res := <-done
+	if res.err != nil || !res.r.CreatedJob || res.r.JobID == j.ID {
+		t.Fatalf("SubmitMessage = %+v, %v; want a new job", res.r, res.err)
+	}
+	if got := queryInt(t, s, "SELECT count(*) FROM job_messages WHERE job_id = $1 AND delivered_at IS NULL", j.ID); got != 0 {
+		t.Errorf("undelivered on finishing job = %d; want 0", got)
+	}
+}
+
+// Interleaving (c): a submit holds the lock with its message pending while
+// NextMessages waits. NextMessages must then deliver that message.
+func TestNextMessagesWaitsForSubmit(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	submitMessage(t, s, 1, "m1", "")
+	j := claimJob(t, s)
+	takeMessages(t, s, j.ID)
+
+	tx := lockJob(t, s, j.ID)
+	if _, err := tx.Exec(ctx, "INSERT INTO job_messages (job_id, reason, author, body) VALUES ($1, 'mention', 'bob', 'm2')", j.ID); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		msgs   []job.Message
+		closed bool
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		msgs, closed, err := s.NextMessages(ctx, j.ID)
+		done <- result{msgs, closed, err}
+	}()
+	waitForLockWaiters(t, s, 1)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	res := <-done
+	if res.err != nil || res.closed || len(res.msgs) != 1 || res.msgs[0].Body != "m2" {
+		t.Fatalf("NextMessages = %+v, closed %v, %v; want [m2]", res.msgs, res.closed, res.err)
+	}
+}
+
+// SubmitMessage and a ClaimJob sweep race to expire the same stale job. Either
+// order must leave one active job holding every undelivered message.
+func TestSubmitMessageRacesSweep(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	submitMessage(t, s, 1, "m0", "")
+	j := claimJob(t, s)
+	takeMessages(t, s, j.ID)
+	submitMessage(t, s, 1, "m1", "") // undelivered on the stale job
+	backdateHeartbeat(t, s, j.ID)
+
+	tx := lockJob(t, s, j.ID)
+	errs := make(chan error, 2)
+	go func() {
+		_, err := s.SubmitMessage(ctx, makeJob(1), makeMention("m2"), "")
+		errs <- err
+	}()
+	go func() {
+		_, _, err := s.ClaimJob(ctx)
+		errs <- err
+	}()
+	waitForLockWaiters(t, s, 2)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if st := queryJobStatus(t, s, j.ID); st != "failed" {
+		t.Errorf("stale job status = %q; want failed", st)
+	}
+	if got := queryInt(t, s, "SELECT count(*) FROM jobs WHERE status IN ('queued', 'running')"); got != 1 {
+		t.Fatalf("active jobs = %d; want 1", got)
+	}
+	active := queryInt(t, s, "SELECT id FROM jobs WHERE status IN ('queued', 'running')")
+	if got := queryInt(t, s, "SELECT count(*) FROM job_messages WHERE job_id = $1 AND delivered_at IS NULL", active); got != 2 {
+		t.Errorf("undelivered on active job = %d; want 2 (m1, m2)", got)
+	}
+	if got := queryInt(t, s, "SELECT count(*) FROM job_messages WHERE delivered_at IS NULL"); got != 2 {
+		t.Errorf("undelivered overall = %d; want 2", got)
 	}
 }
