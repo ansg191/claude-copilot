@@ -1,8 +1,17 @@
-load("@rules_go//go:def.bzl", "go_library")
+load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "sandbox",
     srcs = ["sandbox.go"],
     importpath = "github.com/ansg191/claude-copilot/internal/sandbox",
     visibility = ["//:__subpackages__"],
+)
+
+go_test(
+    name = "sandbox_test",
+    srcs = ["sandbox_test.go"],
+    deps = [
+        ":sandbox",
+        "//internal/sandbox/local",
+    ],
 )

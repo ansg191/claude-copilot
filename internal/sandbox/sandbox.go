@@ -3,8 +3,12 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
+	"syscall"
 )
 
 // Provider creates sandboxes. Implementations: local (dev, no isolation);
@@ -34,15 +38,19 @@ type StartRequest struct {
 	Args   []string          // argv; Args[0] resolved inside the sandbox
 	Dir    string            // relative to the sandbox workdir; "" = workdir
 	Env    map[string]string // env for this process; providers add only a minimal PATH/HOME, never the host env
-	Stdout io.Writer         // nil = discard
-	Stderr io.Writer         // nil = discard
+	Stdout io.Writer         // nil = discard; must not block forever, see Process
+	Stderr io.Writer         // nil = discard; must not block forever, see Process
 }
 
 // Process is a process running in a sandbox. Write sends bytes to its stdin
 // and CloseStdin signals EOF; the caller owns closing stdin. Wait returns
-// after the process exits AND Stdout/Stderr have been fully written, so a
-// reader of Stdout sees EOF no later than Wait returns. Remote providers map
-// this onto their exec stream.
+// after the process exits AND every write to Stdout/Stderr has returned.
+// Providers never close those writers: the caller owns closing them (for an
+// io.Pipe, close the write end after Wait returns). Stdout/Stderr writers
+// must not block indefinitely: Kill and ctx cancellation stop the process
+// but cannot interrupt a Write stuck in the caller's code, so a caller that
+// stops reading must unblock its writer (for example PipeReader.CloseWithError)
+// before relying on Wait. Remote providers map this onto their exec stream.
 type Process interface {
 	io.Writer
 	CloseStdin() error
@@ -67,6 +75,42 @@ type ExecResult struct {
 // Run runs one short command to completion: Start with buffered
 // Stdout/Stderr, Write req.Stdin, CloseStdin, Wait. It is a helper over any
 // Sandbox, not part of the provider interface.
+//
+// A non-zero exit code is not an error: it is returned in ExitCode with a
+// nil error. The error is non-nil only when the command could not be run to
+// completion: Start failed (zero ExecResult), writing stdin failed, or Wait
+// failed (for example ctx was cancelled). In the last two cases the result
+// holds whatever output was captured. A child that exits without reading all
+// of Stdin (a broken pipe) is not an error.
 func Run(ctx context.Context, sb Sandbox, req ExecRequest) (ExecResult, error) {
-	panic("TODO: start, feed stdin, close stdin, wait, return buffered output")
+	var stdout, stderr bytes.Buffer
+	proc, err := sb.Start(ctx, StartRequest{
+		Args:   req.Args,
+		Dir:    req.Dir,
+		Env:    req.Env,
+		Stdout: &stdout,
+		Stderr: &stderr,
+	})
+	if err != nil {
+		return ExecResult{}, err
+	}
+
+	var writeErr error
+	if len(req.Stdin) > 0 {
+		if _, err := proc.Write(req.Stdin); err != nil && !errors.Is(err, syscall.EPIPE) {
+			writeErr = fmt.Errorf("write stdin: %w", err)
+			_ = proc.Kill()
+		}
+	}
+	if err := proc.CloseStdin(); err != nil && writeErr == nil && !errors.Is(err, syscall.EPIPE) {
+		writeErr = fmt.Errorf("close stdin: %w", err)
+		_ = proc.Kill()
+	}
+
+	code, err := proc.Wait()
+	res := ExecResult{Stdout: stdout.Bytes(), Stderr: stderr.Bytes(), ExitCode: code}
+	if writeErr != nil {
+		return res, writeErr
+	}
+	return res, err
 }
