@@ -52,7 +52,8 @@ func main() {
 		BotUsername:     cfg.BotUsername,
 	})
 
-	dispatch.NewDispatcher(store, run, cfg.Workers, cfg.PollInterval, cfg.LeaseTimeout, cfg.MaxJobDuration).Start(ctx)
+	dispatcher := dispatch.NewDispatcher(store, run, cfg.Workers, cfg.PollInterval, cfg.LeaseTimeout, cfg.MaxJobDuration)
+	dispatcher.Start(ctx)
 
 	srv := &http.Server{
 		Addr:    cfg.ListenAddr,
@@ -62,6 +63,7 @@ func main() {
 	// workers observe the same ctx.
 	go func() {
 		<-ctx.Done()
+		stop() // a second signal force-exits while workers drain
 		_ = srv.Shutdown(context.Background())
 	}()
 
@@ -69,6 +71,8 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
+	// Let in-flight jobs record their outcome before exiting.
+	dispatcher.Wait()
 }
 
 // newSandboxProvider builds the sandbox provider named by kind. This is the

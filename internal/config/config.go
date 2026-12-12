@@ -15,7 +15,7 @@ type Config struct {
 	DatabaseURL     string        // DATABASE_URL
 	GitLabURL       string        // GITLAB_URL, e.g. "https://gitlab.com"
 	GitLabToken     string        // GITLAB_TOKEN: bot user's git-over-HTTPS credential (clone/push)
-	GitLabMCPURL    string        // GITLAB_MCP_URL, default GitLabURL + "/api/v4/mcp"
+	GitLabMCPURL    string        // GITLAB_MCP_URL, default GitLabURL + "/api/v4/mcp" (empty if GitLabURL is unset)
 	GitLabMCPToken  string        // GITLAB_MCP_TOKEN: fine-grained PAT, MCP tool resource + Execute
 	WebhookSecret   string        // WEBHOOK_SECRET
 	BotUsername     string        // BOT_USERNAME, without "@"
@@ -31,8 +31,9 @@ type Config struct {
 }
 
 // Load reads the configuration from environment variables and applies
-// defaults. It does no validation. Unparseable numeric or duration values
-// fall back to their defaults.
+// defaults. It does no validation. Unparseable or non-positive numeric and
+// duration values fall back to their defaults, and LeaseTimeout is raised to
+// at least one second.
 func Load() (Config, error) {
 	cfg := Config{
 		ListenAddr:      getEnvDefault("LISTEN_ADDR", ":8080"),
@@ -45,16 +46,35 @@ func Load() (Config, error) {
 		AnthropicAPIKey: os.Getenv("ANTHROPIC_API_KEY"),
 		Model:           os.Getenv("CLAUDE_MODEL"),
 		MaxTurns:        getEnvInt("CLAUDE_MAX_TURNS", 50),
-		ClaudeCommand:   strings.Fields(getEnvDefault("CLAUDE_COMMAND", "claude")),
+		ClaudeCommand:   claudeCommand(os.Getenv("CLAUDE_COMMAND")),
 		SandboxKind:     getEnvDefault("SANDBOX_KIND", "local"),
 		Workers:         getEnvInt("WORKERS", 2),
 		PollInterval:    getEnvDuration("POLL_INTERVAL", time.Second),
 		LeaseTimeout:    getEnvDuration("LEASE_TIMEOUT", 2*time.Minute),
 		MaxJobDuration:  getEnvDuration("MAX_JOB_DURATION", time.Hour),
 	}
-	cfg.GitLabMCPURL = getEnvDefault("GITLAB_MCP_URL", cfg.GitLabURL+"/api/v4/mcp")
+	mcpDefault := ""
+	if cfg.GitLabURL != "" {
+		mcpDefault = strings.TrimSuffix(cfg.GitLabURL, "/") + "/api/v4/mcp"
+	}
+	if cfg.LeaseTimeout < minLeaseTimeout {
+		cfg.LeaseTimeout = minLeaseTimeout
+	}
+	cfg.GitLabMCPURL = getEnvDefault("GITLAB_MCP_URL", mcpDefault)
 	return cfg, nil
 }
+
+// claudeCommand splits v on whitespace, defaulting to {"claude"} when empty.
+func claudeCommand(v string) []string {
+	if f := strings.Fields(v); len(f) > 0 {
+		return f
+	}
+	return []string{"claude"}
+}
+
+// minLeaseTimeout is the smallest LeaseTimeout; shorter values are raised to
+// it so the store and the dispatcher agree on the lease.
+const minLeaseTimeout = time.Second
 
 func getEnvDefault(key, def string) string {
 	if v := os.Getenv(key); v != "" {
@@ -69,7 +89,7 @@ func getEnvInt(key string, def int) int {
 		return def
 	}
 	n, err := strconv.Atoi(v)
-	if err != nil {
+	if err != nil || n <= 0 {
 		return def
 	}
 	return n
@@ -81,7 +101,7 @@ func getEnvDuration(key string, def time.Duration) time.Duration {
 		return def
 	}
 	d, err := time.ParseDuration(v)
-	if err != nil {
+	if err != nil || d <= 0 {
 		return def
 	}
 	return d
