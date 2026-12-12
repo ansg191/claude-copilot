@@ -372,6 +372,8 @@ func TestRunJobClosedBeforeStart(t *testing.T) {
 		wantEnv := map[string]string{
 			"GITLAB_TOKEN":        testGitLabToken,
 			"GIT_TERMINAL_PROMPT": "0",
+			"GIT_CONFIG_NOSYSTEM": "1",
+			"GIT_ALLOW_PROTOCOL":  "https",
 			"GIT_CONFIG_COUNT":    "2",
 			"GIT_CONFIG_KEY_0":    "credential.helper",
 			"GIT_CONFIG_VALUE_0":  "",
@@ -383,6 +385,7 @@ func TestRunJobClosedBeforeStart(t *testing.T) {
 		}
 	}
 	want := [][]string{
+		{"dir=", "git", "check-ref-format", "refs/heads/main"},
 		{"dir=", "git", "init", "-q", "repo"},
 		{"dir=repo", "git", "remote", "add", "origin", "https://gitlab.example.com/group/project.git"},
 		{"dir=repo", "git", "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"},
@@ -404,6 +407,9 @@ func TestRunJobCloneMR(t *testing.T) {
 		got = append(got, r.Args)
 	}
 	want := [][]string{
+		{"git", "check-ref-format", "refs/merge-requests/13/head"},
+		{"git", "check-ref-format", "refs/heads/feature/x"},
+		{"git", "check-ref-format", "refs/heads/main"},
 		{"git", "init", "-q", "repo"},
 		{"git", "remote", "add", "origin", "https://gitlab.example.com/group/project.git"},
 		{"git", "fetch", "-q", "origin", "+refs/merge-requests/13/head:" + mrHeadRef, "+refs/heads/main:refs/remotes/origin/main"},
@@ -604,8 +610,9 @@ func TestRunJobLeaseLostAtStart(t *testing.T) {
 }
 
 func TestRunJobCancelMidTurn(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, cancelCause := context.WithCancelCause(context.Background())
+	defer cancelCause(nil)
+	cancel := func() { cancelCause(errLeaseLost) }
 	script := func(int, string) ([]string, claudeAction) { return nil, actHang }
 	h := makeHarness(t, script, inboxStep{msgs: []job.Message{mention("a", "x")}})
 	go func() {
@@ -616,8 +623,9 @@ func TestRunJobCancelMidTurn(t *testing.T) {
 		cancel()
 	}()
 	_, err := h.runJob(t, ctx, makeIssueJob())
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("RunJob err = %v, want context.Canceled", err)
+	// The cause is reported deterministically, however the session fails.
+	if !errors.Is(err, errLeaseLost) {
+		t.Fatalf("RunJob err = %v, want the cancel cause", err)
 	}
 	select {
 	case <-h.sb.claudeProc.done:
@@ -715,5 +723,69 @@ func TestRunJobEmptyNotClosed(t *testing.T) {
 			}
 			h.sb.checkDestroyed(t)
 		})
+	}
+}
+
+func TestRunJobInvalidRef(t *testing.T) {
+	h := makeHarness(t, replyEach)
+	h.sb.gitExit = func(args []string) (int, string) {
+		if args[0] == "check-ref-format" && strings.Contains(args[1], "..") {
+			return 1, ""
+		}
+		return 0, ""
+	}
+	j := makeMRJob()
+	j.TargetBranch = "a..b"
+	_, err := h.runJob(t, context.Background(), j)
+	if err == nil || !strings.Contains(err.Error(), "invalid ref") {
+		t.Fatalf("RunJob err = %v, want invalid ref", err)
+	}
+	for _, r := range h.sb.gitReqs() {
+		if r.Args[1] != "check-ref-format" {
+			t.Errorf("git %v ran after an invalid ref", r.Args[1:])
+		}
+	}
+	h.sb.checkDestroyed(t)
+}
+
+func TestMakeGitEnvProtocol(t *testing.T) {
+	for cloneURL, want := range map[string]string{
+		"https://gitlab.example.com/g/p.git":   "https",
+		"http://gitlab.local/g/p.git":          "https:http",
+		"ssh://git@gitlab.example.com/g/p.git": "https:ssh",
+		"git@gitlab.example.com:g/p.git":       "https:ssh",
+		"file:///srv/repo.git":                 "https:file",
+		"/srv/repo.git":                        "https:file",
+	} {
+		env := makeGitEnv(nil, cloneURL, "bot")
+		if env["GIT_ALLOW_PROTOCOL"] != want {
+			t.Errorf("%s: GIT_ALLOW_PROTOCOL = %q, want %q", cloneURL, env["GIT_ALLOW_PROTOCOL"], want)
+		}
+		if env["GIT_CONFIG_NOSYSTEM"] != "1" {
+			t.Errorf("%s: GIT_CONFIG_NOSYSTEM not set", cloneURL)
+		}
+	}
+}
+
+func TestMakeOutcomeRedacts(t *testing.T) {
+	res := agent.Result{Text: "token glpat-clone-secret-123 and sk-ant-secret-789xyz, short abc", SessionID: "s"}
+	o := makeOutcome(res, testGitLabToken, "sk-ant-secret-789", "sk-ant-secret-789xyz", "abc", "")
+	want := "token [REDACTED] and [REDACTED], short abc"
+	if o.Summary != want {
+		t.Errorf("Summary = %q, want %q", o.Summary, want)
+	}
+}
+
+func TestRunJobRedactsSummary(t *testing.T) {
+	script := func(int, string) ([]string, claudeAction) {
+		return []string{makeResultLine("leaked "+testAPIKey+" "+testGitLabToken+" "+testMCPToken, 1, false)}, actReply
+	}
+	h := makeHarness(t, script, inboxStep{msgs: []job.Message{mention("a", "x")}}, inboxStep{closed: true})
+	o, err := h.runJob(t, context.Background(), makeIssueJob())
+	if err != nil {
+		t.Fatalf("RunJob: %v", err)
+	}
+	if want := "leaked [REDACTED] [REDACTED] [REDACTED]"; o.Summary != want {
+		t.Errorf("Summary = %q, want %q", o.Summary, want)
 	}
 }

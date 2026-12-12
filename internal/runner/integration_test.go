@@ -176,3 +176,46 @@ func TestCredentialHelperScope(t *testing.T) {
 		t.Errorf("fill for other host = %q, %v; want failure without the token", out, err)
 	}
 }
+
+// TestRunJobRejectsBadRefs runs real git check-ref-format in the local
+// sandbox: malformed branch names fail before anything is fetched.
+func TestRunJobRejectsBadRefs(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	for _, name := range []string{"a..b", "x:y", "has space", "star*", "@{-1}", "a~1", "q?", "end.lock", "ctl\x01"} {
+		t.Run(name, func(t *testing.T) {
+			inbox := &fakeInbox{t: t}
+			r := NewRunner(local.NewProvider(local.Config{Root: t.TempDir()}), agent.NewClaudeCode([]string{"claude"}, "", 0), inbox, testOpts)
+			j := job.Job{Target: job.Target{Kind: job.TargetMergeRequest, IID: 1}, CloneURL: "file:///nonexistent",
+				Ref: "refs/merge-requests/1/head", SourceBranch: name, TargetBranch: "main"}
+			_, err := r.RunJob(context.Background(), j)
+			if err == nil || !strings.Contains(err.Error(), "invalid ref") {
+				t.Fatalf("RunJob err = %v, want invalid ref", err)
+			}
+		})
+	}
+}
+
+// TestAllowProtocol runs real git with makeGitEnv's env: a job cloned over
+// https cannot reach a file:// remote, while a file:// job can.
+func TestAllowProtocol(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	bare, _ := makeOrigin(t)
+	lsRemote := func(cloneURL string) ([]byte, error) {
+		cmd := exec.Command("git", "ls-remote", "file://"+bare)
+		cmd.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH")}
+		for k, v := range makeGitEnv(nil, cloneURL, "") {
+			cmd.Env = append(cmd.Env, k+"="+v)
+		}
+		return cmd.CombinedOutput()
+	}
+	if out, err := lsRemote("https://gitlab.example.com/g/p.git"); err == nil || !strings.Contains(string(out), "not allowed") {
+		t.Errorf("file:// remote reachable from an https job: %v\n%s", err, out)
+	}
+	if out, err := lsRemote("file://" + bare); err != nil {
+		t.Errorf("file:// remote unreachable from a file:// job: %v\n%s", err, out)
+	}
+}

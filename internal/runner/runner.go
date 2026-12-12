@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -140,11 +141,11 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 	text := buildPrompt(j, msgs)
 	for {
 		if err := sess.Send(ctx, text); err != nil {
-			return job.Outcome{}, fmt.Errorf("runner: %w", err)
+			return job.Outcome{}, fmt.Errorf("runner: send: %w", preferCause(ctx, err))
 		}
 		res, err := sess.AwaitTurn(ctx)
 		if err != nil {
-			return job.Outcome{}, fmt.Errorf("runner: await turn: %w", err)
+			return job.Outcome{}, fmt.Errorf("runner: await turn: %w", preferCause(ctx, err))
 		}
 		msgs, closed, err := r.inbox.NextMessages(ctx, j.ID)
 		if err != nil {
@@ -158,7 +159,7 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 				slog.Error("runner: close session", "job", j.ID, "err", err)
 			}
 			cancel()
-			return makeOutcome(res), nil
+			return makeOutcome(res, r.opts.AnthropicAPIKey, r.opts.GitLabToken, r.opts.GitLabMCPToken), nil
 		}
 		if len(msgs) == 0 {
 			return job.Outcome{}, errors.New("runner: next messages: none and not closed")
@@ -167,16 +168,39 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 	}
 }
 
+// preferCause returns ctx's cancellation cause if ctx is done, else err. A
+// cancelled session can fail in Send or AwaitTurn in several ways depending
+// on timing; reporting the cause makes the error deterministic.
+func preferCause(ctx context.Context, err error) error {
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
+	}
+	return err
+}
+
+// minSecretLen is the shortest secret value redacted from summaries. Shorter
+// values would redact ordinary words.
+const minSecretLen = 8
+
 // makeOutcome builds the Outcome from the last turn's result. CostUSD is
-// cumulative for the session, so the last value is the total.
-func makeOutcome(res agent.Result) job.Outcome {
+// cumulative for the session, so the last value is the total. Every secret
+// of at least minSecretLen bytes is redacted from the Summary, which is
+// stored in the database.
+func makeOutcome(res agent.Result, secrets ...string) job.Outcome {
 	status := job.StatusDone
 	if res.IsError {
 		status = job.StatusFailed
 	}
+	secrets = slices.DeleteFunc(slices.Clone(secrets), func(s string) bool { return len(s) < minSecretLen })
+	// Longest first, so a secret containing another is replaced whole.
+	slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
+	summary := res.Text
+	for _, s := range secrets {
+		summary = strings.ReplaceAll(summary, s, "[REDACTED]")
+	}
 	return job.Outcome{
 		Status:    status,
-		Summary:   res.Text,
+		Summary:   summary,
 		SessionID: res.SessionID,
 		CostUSD:   res.CostUSD,
 	}
@@ -223,6 +247,24 @@ func cloneRepo(ctx context.Context, sb sandbox.Sandbox, j job.Job, env map[strin
 		return fmt.Errorf("runner: git %s: exit code %d (stderr: %q)", args[0], res.ExitCode, stderr)
 	}
 
+	// Validate every ref before use, as full refs so "@{-1}"-style branch
+	// shorthands are rejected too.
+	branch := strings.TrimPrefix(j.Ref, "refs/heads/")
+	refs := []string{"refs/heads/" + branch}
+	if j.Target.Kind == job.TargetMergeRequest {
+		refs = []string{j.Ref}
+		for _, b := range []string{j.SourceBranch, j.TargetBranch} {
+			if b != "" {
+				refs = append(refs, "refs/heads/"+b)
+			}
+		}
+	}
+	for _, ref := range refs {
+		if err := git("", "check-ref-format", ref); err != nil {
+			return fmt.Errorf("runner: clone: invalid ref %q: %w", ref, err)
+		}
+	}
+
 	if err := git("", "init", "-q", repoDir); err != nil {
 		return err
 	}
@@ -242,7 +284,6 @@ func cloneRepo(ctx context.Context, sb sandbox.Sandbox, j job.Job, env map[strin
 		}
 		return git(repoDir, "checkout", "-q", "--no-track", "-B", j.SourceBranch, mrHeadRef, "--")
 	}
-	branch := strings.TrimPrefix(j.Ref, "refs/heads/")
 	remote := "refs/remotes/origin/" + branch
 	if err := git(repoDir, "fetch", "-q", "origin", "+refs/heads/"+branch+":"+remote); err != nil {
 		return err
@@ -256,14 +297,19 @@ func cloneRepo(ctx context.Context, sb sandbox.Sandbox, j job.Job, env map[strin
 const credentialHelper = `!f() { test "$1" = get || exit 0; echo username=oauth2; echo "password=$GITLAB_TOKEN"; }; f`
 
 // makeGitEnv returns a copy of env plus the git settings shared by the clone
-// and the agent: no terminal prompts, and credentialHelper configured through
-// GIT_CONFIG_COUNT/KEY/VALUE, so neither the token nor the helper is written
-// to any file or argv. An empty helper entry first clears any inherited
+// and the agent: no terminal prompts, no system gitconfig
+// (GIT_CONFIG_NOSYSTEM), transports limited by GIT_ALLOW_PROTOCOL to https
+// and the clone URL's own (scp-style URLs count as ssh, paths as file), and
+// credentialHelper configured through GIT_CONFIG_COUNT/KEY/VALUE, so neither
+// the token nor the helper is written to any file or argv. An empty helper entry first clears any inherited
 // helpers. The helper is added only for http(s) clone URLs with a host, and
 // scoped to that scheme and host, so the token is never offered to any other
 // host (for example one a prompt-injected agent clones from). Other URLs
 // (ssh, scp-style, file) never use a helper, so they get only the clearing
 // entry.
+//
+// Caveat: for a plain http:// clone URL (self-managed GitLab without TLS) the
+// helper is still added, so git sends the token in cleartext.
 //
 // If botUsername is non-empty (the agent's env), it also sets the commit
 // identity user.name=<botUsername> and
@@ -272,7 +318,12 @@ const credentialHelper = `!f() { test "$1" = get || exit 0; echo username=oauth2
 func makeGitEnv(env map[string]string, cloneURL, botUsername string) map[string]string {
 	cfg := [][2]string{{"credential.helper", ""}}
 	host := "localhost"
+	protocol := "ssh" // scp-style "git@host:path" does not parse as a URL
 	if u, err := url.Parse(cloneURL); err == nil {
+		protocol = u.Scheme
+		if protocol == "" {
+			protocol = "file"
+		}
 		if (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" {
 			cfg = append(cfg, [2]string{"credential." + u.Scheme + "://" + u.Host + ".helper", credentialHelper})
 		}
@@ -289,6 +340,11 @@ func makeGitEnv(env map[string]string, cloneURL, botUsername string) map[string]
 	out := make(map[string]string, len(env)+2+2*len(cfg))
 	maps.Copy(out, env)
 	out["GIT_TERMINAL_PROMPT"] = "0"
+	out["GIT_CONFIG_NOSYSTEM"] = "1"
+	out["GIT_ALLOW_PROTOCOL"] = "https"
+	if protocol != "https" {
+		out["GIT_ALLOW_PROTOCOL"] = "https:" + protocol
+	}
 	out["GIT_CONFIG_COUNT"] = strconv.Itoa(len(cfg))
 	for i, kv := range cfg {
 		out["GIT_CONFIG_KEY_"+strconv.Itoa(i)] = kv[0]
