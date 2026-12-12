@@ -1,0 +1,13 @@
+load("@rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "dispatch",
+    srcs = ["dispatch.go"],
+    importpath = "github.com/ansg191/claude-copilot/internal/dispatch",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//internal/job",
+        "//internal/runner",
+        "//internal/storage",
+    ],
+)

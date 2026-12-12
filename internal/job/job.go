@@ -1,0 +1,81 @@
+// Package job defines the unit of work the orchestrator queues and runs.
+package job
+
+// TargetKind says what kind of GitLab object a Target refers to.
+type TargetKind int
+
+const (
+	// TargetIssue is a GitLab issue.
+	TargetIssue TargetKind = iota
+	// TargetMergeRequest is a GitLab merge request.
+	TargetMergeRequest
+)
+
+// Target identifies the issue or merge request a job is about. It is the key
+// for the one-active-job-per-target invariant.
+type Target struct {
+	ProjectID int64
+	Kind      TargetKind
+	IID       int64
+}
+
+// Reason records why the bot was addressed. It is context for the prompt
+// only, not routing.
+type Reason string
+
+const (
+	// ReasonMention means the bot was @mentioned in a note.
+	ReasonMention Reason = "mention"
+	// ReasonAssigned means an issue was assigned to the bot.
+	ReasonAssigned Reason = "assigned"
+	// ReasonReviewRequested means the bot was added as a merge request reviewer.
+	ReasonReviewRequested Reason = "review_requested"
+)
+
+// Status is the lifecycle state of a job.
+type Status string
+
+const (
+	// StatusQueued means the job is waiting to be claimed.
+	StatusQueued Status = "queued"
+	// StatusRunning means a worker has claimed the job and owns its lease.
+	StatusRunning Status = "running"
+	// StatusFinishing means the session has no pending messages and is
+	// closing. Mentions arriving now start a new job.
+	StatusFinishing Status = "finishing"
+	// StatusDone means the job finished successfully.
+	StatusDone Status = "done"
+	// StatusFailed means the job finished with an error.
+	StatusFailed Status = "failed"
+)
+
+// Job is one agent session on a target. At most one job per target is
+// queued or running at a time; per-request data lives in Message.
+type Job struct {
+	ID           int64 // assigned by storage
+	Target       Target
+	ProjectPath  string // "group/project"
+	CloneURL     string // target project's HTTPS clone URL
+	Ref          string // issues: default branch; MRs: refs/merge-requests/<iid>/head (works for forks)
+	SourceBranch string // MRs: branch to push fixes to (Ref is detached)
+	TargetBranch string // MRs: diff base for review
+}
+
+// Message is one request addressed to the bot: the trigger that created a
+// job, or a follow-up delivered into its running session.
+type Message struct {
+	ID           int64 // assigned by storage
+	Reason       Reason
+	Author       string
+	Body         string // text after the @mention; empty for assigned/review_requested
+	NoteID       int64  // mentions: the mentioning note
+	DiscussionID string // mentions: thread to answer in
+}
+
+// Outcome is the recorded result of running a Job.
+type Outcome struct {
+	Status    Status
+	Summary   string  // Claude "result"
+	SessionID string  // Claude "session_id"
+	CostUSD   float64 // Claude "total_cost_usd"
+}

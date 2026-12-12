@@ -1,0 +1,101 @@
+-- Per-statement queries. postgres.go composes them into transactions
+-- (Queries.WithTx); see storage.Store for each method's contract.
+
+-- name: DeliveryExists :one
+SELECT EXISTS (SELECT 1 FROM job_messages WHERE delivery_id = $1);
+
+-- name: InsertActiveJob :one
+-- Creates the target's active job unless one exists. No row means another
+-- active job exists: fall back to LockActiveJob.
+INSERT INTO jobs (
+    project_id, target_kind, target_iid, project_path,
+    clone_url, ref, source_branch, target_branch
+) VALUES (
+    $1, $2, $3, $4,
+    $5, $6, $7, $8
+)
+ON CONFLICT (project_id, target_kind, target_iid)
+    WHERE status IN ('queued', 'running')
+    DO NOTHING
+RETURNING id;
+
+-- name: LockActiveJob :one
+SELECT id, status, heartbeat_at FROM jobs
+WHERE project_id = $1 AND target_kind = $2 AND target_iid = $3
+  AND status IN ('queued', 'running')
+FOR UPDATE;
+
+-- name: InsertMessage :execrows
+INSERT INTO job_messages (
+    job_id, delivery_id, reason, author, body, note_id, discussion_id
+) VALUES (
+    $1, $2, $3, $4, $5, $6, $7
+)
+ON CONFLICT (delivery_id) DO NOTHING;
+
+-- name: ListStaleJobs :many
+SELECT id FROM jobs
+WHERE status = 'running'
+  AND heartbeat_at < now() - sqlc.arg(lease_timeout)::interval;
+
+-- name: ExpireJob :one
+-- Conditional, so concurrent sweeps never expire one job twice. No row means
+-- someone else expired it or it is alive.
+UPDATE jobs SET status = 'failed', summary = 'lease expired', finished_at = now()
+WHERE id = $1
+  AND status = 'running'
+  AND heartbeat_at < now() - sqlc.arg(lease_timeout)::interval
+RETURNING *;
+
+-- name: CountUndelivered :one
+SELECT count(*) FROM job_messages WHERE job_id = $1 AND delivered_at IS NULL;
+
+-- name: InsertQueuedJobFrom :one
+-- Replacement for an expired job that still has undelivered messages.
+INSERT INTO jobs (
+    project_id, target_kind, target_iid, project_path,
+    clone_url, ref, source_branch, target_branch
+)
+SELECT project_id, target_kind, target_iid, project_path,
+       clone_url, ref, source_branch, target_branch
+FROM jobs WHERE jobs.id = $1
+RETURNING id;
+
+-- name: MoveUndelivered :exec
+UPDATE job_messages SET job_id = sqlc.arg(to_job_id)
+WHERE job_id = sqlc.arg(from_job_id) AND delivered_at IS NULL;
+
+-- name: ClaimJob :one
+UPDATE jobs SET status = 'running', started_at = now(), heartbeat_at = now()
+WHERE id = (
+    SELECT id FROM jobs
+    WHERE status = 'queued'
+    ORDER BY created_at
+    LIMIT 1
+    FOR UPDATE SKIP LOCKED
+)
+RETURNING *;
+
+-- name: Heartbeat :execrows
+UPDATE jobs SET heartbeat_at = now()
+WHERE id = $1 AND status IN ('running', 'finishing');
+
+-- name: LockRunningJob :one
+SELECT id FROM jobs WHERE id = $1 AND status = 'running' FOR UPDATE;
+
+-- name: TakeUndelivered :many
+UPDATE job_messages SET delivered_at = now()
+WHERE job_id = $1 AND delivered_at IS NULL
+RETURNING *;
+
+-- name: SetFinishing :exec
+UPDATE jobs SET status = 'finishing' WHERE id = $1 AND status = 'running';
+
+-- name: FinishJob :execrows
+UPDATE jobs SET status = $2, summary = $3, session_id = $4,
+                cost_usd = $5, finished_at = now()
+WHERE id = $1 AND status IN ('running', 'finishing');
+
+-- name: ConsumeUndelivered :exec
+UPDATE job_messages SET delivered_at = now()
+WHERE job_id = $1 AND delivered_at IS NULL;

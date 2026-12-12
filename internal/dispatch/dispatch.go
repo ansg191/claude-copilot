@@ -1,0 +1,162 @@
+// Package dispatch runs worker goroutines that claim and execute queued jobs.
+package dispatch
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/ansg191/claude-copilot/internal/job"
+	"github.com/ansg191/claude-copilot/internal/runner"
+	"github.com/ansg191/claude-copilot/internal/storage"
+)
+
+// finishTimeout bounds FinishJob, which runs even after the job's context
+// is cancelled so the outcome is still recorded.
+const finishTimeout = 10 * time.Second
+
+// Dispatcher claims queued jobs from storage and runs them.
+type Dispatcher struct {
+	store          storage.Store
+	runner         *runner.Runner
+	workers        int
+	pollInterval   time.Duration
+	leaseTimeout   time.Duration
+	maxJobDuration time.Duration
+}
+
+// NewDispatcher returns a Dispatcher. poll is the idle wait between claims;
+// leaseTimeout is how long a job may go without a successful heartbeat;
+// maxJobDuration bounds one job end to end.
+func NewDispatcher(s storage.Store, r *runner.Runner, workers int, poll, leaseTimeout, maxJobDuration time.Duration) *Dispatcher {
+	return &Dispatcher{
+		store:          s,
+		runner:         r,
+		workers:        workers,
+		pollInterval:   poll,
+		leaseTimeout:   leaseTimeout,
+		maxJobDuration: maxJobDuration,
+	}
+}
+
+// Start launches the workers and returns immediately. Each worker:
+//   - loops ClaimJob -> RunJob -> FinishJob, heartbeating the job throughout
+//   - sleeps pollInterval when the queue is empty or on error
+//   - runs each iteration in a closure that defers a recover and logs the
+//     panic; the sleep after a panic happens outside that closure, so it is
+//     never a busy loop
+//
+// Until storage is implemented, each worker logs one recovered panic per
+// pollInterval. That is expected.
+func (d *Dispatcher) Start(ctx context.Context) {
+	for range d.workers {
+		go d.work(ctx)
+	}
+}
+
+// work loops until ctx is done, running one iteration at a time.
+func (d *Dispatcher) work(ctx context.Context) {
+	for ctx.Err() == nil {
+		if d.runIteration(ctx) {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(d.pollInterval):
+		}
+	}
+}
+
+// runIteration claims and runs at most one job. It reports whether a job was
+// processed without error or panic; false means the caller should sleep.
+//
+// The job runs under jobCtx, which is cancelled by the maxJobDuration
+// deadline, by ctx (shutdown), or by the heartbeat on lease loss. FinishJob
+// runs on a context detached from all three, so the outcome is still
+// recorded; the heartbeat keeps running until FinishJob returns.
+func (d *Dispatcher) runIteration(ctx context.Context) (busy bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("dispatch: worker panic", "panic", r)
+			busy = false
+		}
+	}()
+
+	j, ok, err := d.store.ClaimJob(ctx)
+	if err != nil {
+		slog.Error("dispatch: claim job", "err", err)
+		return false
+	}
+	if !ok {
+		return false
+	}
+
+	jobCtx, cancelJob := context.WithTimeout(ctx, d.maxJobDuration)
+	defer cancelJob()
+	stopHeartbeat := d.startHeartbeat(ctx, j.ID, cancelJob)
+	defer stopHeartbeat()
+
+	outcome, err := d.runner.RunJob(jobCtx, j)
+	if err != nil {
+		slog.Error("dispatch: run job", "job", j.ID, "err", err)
+		outcome = job.Outcome{Status: job.StatusFailed, Summary: err.Error()}
+	}
+
+	finishCtx, cancelFinish := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
+	defer cancelFinish()
+	if err := d.store.FinishJob(finishCtx, j.ID, outcome); err != nil {
+		// ErrLeaseLost: the job was expired and its messages handed on. Log
+		// it; never retry.
+		slog.Error("dispatch: finish job", "job", j.ID, "err", err)
+		return false
+	}
+	return true
+}
+
+// startHeartbeat refreshes job jobID's lease every leaseTimeout/4 until the
+// returned stop function is called. It calls cancelJob, and stops, when the
+// store reports ErrLeaseLost or when no heartbeat has succeeded for
+// leaseTimeout (for example during a database outage, where errors are not
+// ErrLeaseLost). Elapsed time uses the monotonic clock. Heartbeat calls are
+// detached from ctx cancellation so the lease is held until FinishJob.
+func (d *Dispatcher) startHeartbeat(ctx context.Context, jobID int64, cancelJob context.CancelFunc) (stop func()) {
+	hbCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		ticker := time.NewTicker(d.leaseTimeout / 4)
+		defer ticker.Stop()
+		lastOK := time.Now()
+		for {
+			select {
+			case <-hbCtx.Done():
+				return
+			case <-ticker.C:
+			}
+			err := d.store.Heartbeat(hbCtx, jobID)
+			switch {
+			case err == nil:
+				lastOK = time.Now()
+			case errors.Is(err, storage.ErrLeaseLost):
+				slog.Error("dispatch: lease lost", "job", jobID)
+				cancelJob()
+				return
+			case hbCtx.Err() != nil:
+				return
+			default:
+				slog.Error("dispatch: heartbeat", "job", jobID, "err", err)
+				if time.Since(lastOK) >= d.leaseTimeout {
+					slog.Error("dispatch: no heartbeat within lease timeout", "job", jobID)
+					cancelJob()
+					return
+				}
+			}
+		}
+	})
+	return func() {
+		cancel()
+		wg.Wait()
+	}
+}

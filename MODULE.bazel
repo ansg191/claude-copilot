@@ -1,15 +1,23 @@
 module(
-	name = "claude-copilot",
-	version = "0.1.0"
+    name = "claude-copilot",
+    version = "0.1.0",
 )
 
 bazel_dep(name = "bazelrc-preset.bzl", version = "1.10.0", dev_dependency = True)
+
 bazel_dep(name = "rules_go", version = "0.65.0")
 bazel_dep(name = "gazelle", version = "0.55.0")
+bazel_dep(name = "platforms", version = "1.1.0")
 
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.download(version = "1.27.5")
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_mod = "//:go.mod")
+use_repo(go_deps, "com_gitlab_gitlab_org_api_client_go")
 
+sqlc = use_extension("//tools/sqlc:extensions.bzl", "sqlc")
+sqlc.toolchain(version = "1.31.1")
+use_repo(sqlc, "sqlc_darwin_arm64", "sqlc_linux_amd64", "sqlc_linux_arm64")
+
+register_toolchains("//tools/sqlc:all")

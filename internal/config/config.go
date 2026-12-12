@@ -1,0 +1,88 @@
+// Package config loads the orchestrator's configuration from environment
+// variables.
+package config
+
+import (
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Config holds all orchestrator settings. Each field names its env var.
+type Config struct {
+	ListenAddr      string        // LISTEN_ADDR, default ":8080"
+	DatabaseURL     string        // DATABASE_URL
+	GitLabURL       string        // GITLAB_URL, e.g. "https://gitlab.com"
+	GitLabToken     string        // GITLAB_TOKEN: bot user's git-over-HTTPS credential (clone/push)
+	GitLabMCPURL    string        // GITLAB_MCP_URL, default GitLabURL + "/api/v4/mcp"
+	GitLabMCPToken  string        // GITLAB_MCP_TOKEN: fine-grained PAT, MCP tool resource + Execute
+	WebhookSecret   string        // WEBHOOK_SECRET
+	BotUsername     string        // BOT_USERNAME, without "@"
+	AnthropicAPIKey string        // ANTHROPIC_API_KEY
+	Model           string        // CLAUDE_MODEL
+	MaxTurns        int           // CLAUDE_MAX_TURNS, default 50
+	ClaudeCommand   []string      // CLAUDE_COMMAND, default {"claude"}
+	SandboxKind     string        // SANDBOX_KIND, default "local"
+	Workers         int           // WORKERS, default 2
+	PollInterval    time.Duration // POLL_INTERVAL, default 1s: idle wait between job claims
+	LeaseTimeout    time.Duration // LEASE_TIMEOUT, default 2m: a running job with no heartbeat this long is dead
+	MaxJobDuration  time.Duration // MAX_JOB_DURATION, default 1h: hard limit on one job
+}
+
+// Load reads the configuration from environment variables and applies
+// defaults. It does no validation. Unparseable numeric or duration values
+// fall back to their defaults.
+func Load() (Config, error) {
+	cfg := Config{
+		ListenAddr:      getEnvDefault("LISTEN_ADDR", ":8080"),
+		DatabaseURL:     os.Getenv("DATABASE_URL"),
+		GitLabURL:       os.Getenv("GITLAB_URL"),
+		GitLabToken:     os.Getenv("GITLAB_TOKEN"),
+		GitLabMCPToken:  os.Getenv("GITLAB_MCP_TOKEN"),
+		WebhookSecret:   os.Getenv("WEBHOOK_SECRET"),
+		BotUsername:     os.Getenv("BOT_USERNAME"),
+		AnthropicAPIKey: os.Getenv("ANTHROPIC_API_KEY"),
+		Model:           os.Getenv("CLAUDE_MODEL"),
+		MaxTurns:        getEnvInt("CLAUDE_MAX_TURNS", 50),
+		ClaudeCommand:   strings.Fields(getEnvDefault("CLAUDE_COMMAND", "claude")),
+		SandboxKind:     getEnvDefault("SANDBOX_KIND", "local"),
+		Workers:         getEnvInt("WORKERS", 2),
+		PollInterval:    getEnvDuration("POLL_INTERVAL", time.Second),
+		LeaseTimeout:    getEnvDuration("LEASE_TIMEOUT", 2*time.Minute),
+		MaxJobDuration:  getEnvDuration("MAX_JOB_DURATION", time.Hour),
+	}
+	cfg.GitLabMCPURL = getEnvDefault("GITLAB_MCP_URL", cfg.GitLabURL+"/api/v4/mcp")
+	return cfg, nil
+}
+
+func getEnvDefault(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func getEnvInt(key string, def int) int {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return def
+	}
+	return n
+}
+
+func getEnvDuration(key string, def time.Duration) time.Duration {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return def
+	}
+	return d
+}

@@ -1,0 +1,29 @@
+load("@rules_go//go:def.bzl", "go_library")
+load("//tools/sqlc:defs.bzl", "sqlc_generate")
+
+# gazelle:exclude sqlcdb/**
+
+sqlc_generate(
+    name = "sqlcdb_gen",
+    srcs = ["queries.sql"] + glob(["migrations/*.sql"]),
+    # Declared under sqlcdb/ (the generated package's import path) so gazelle
+    # doesn't treat them as sources of the postgres package.
+    outs = [
+        "sqlcdb/db.go",
+        "sqlcdb/models.go",
+        "sqlcdb/queries.sql.go",
+    ],
+    config = "sqlc.yaml",
+)  # keep
+
+go_library(
+    name = "postgres",
+    srcs = ["postgres.go"],
+    embedsrcs = ["migrations/00001_create_jobs.sql"],
+    importpath = "github.com/ansg191/claude-copilot/internal/storage/postgres",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//internal/job",
+        "//internal/storage",
+    ],
+)

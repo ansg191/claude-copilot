@@ -510,7 +510,49 @@
   },
   "facts": {
     "@@gazelle+//:extensions.bzl%go_deps": {
+      "module_sums_v1": [
+        {
+          "importpath": "google.golang.org/genproto/googleapis/rpc",
+          "sum": "h1:tPE/Kp+x9dMSwUm/uM0JKK0IfdiJkwAbSMSeZBXXJXc=",
+          "version": "v0.0.0-20250811230008-5f3141c8851a"
+        },
+        {
+          "importpath": "google.golang.org/protobuf",
+          "sum": "h1:fV6ZwhNocDyBLK0dj+fg8ektcVegBBuEolpbTQyBNVE=",
+          "version": "v1.36.11"
+        }
+      ],
       "required_mod_files_v1": [
+        {
+          "importpath": "gitlab.com/gitlab-org/api/client-go",
+          "sha256": "f07fb85c95d1aca87661a6b54362cb968a1ce03fc3b93df50d78e4f58913b0b7",
+          "version": "v1.46.0"
+        },
+        {
+          "importpath": "github.com/google/go-querystring",
+          "sha256": "13dacd2a2f20dc65fbf9f795ce21fb1d09ccb68920034dd99ba6f72f9e3e77d7",
+          "version": "v1.2.0"
+        },
+        {
+          "importpath": "github.com/hashicorp/go-cleanhttp",
+          "sha256": "5f02d28672d1bc0c8ea1fc95699582c7595495b4f8606bd551591cebe3daa011",
+          "version": "v0.5.2"
+        },
+        {
+          "importpath": "github.com/hashicorp/go-retryablehttp",
+          "sha256": "099ff2b88e2ed64f7222f84a8d7cbf7e727261d4d181338a68184fe9f60dc49c",
+          "version": "v0.7.8"
+        },
+        {
+          "importpath": "golang.org/x/oauth2",
+          "sha256": "3704da25b65c267c1ca6cc527fdaf1f95ea6e15332e12ab5ff3b2c92f258cb46",
+          "version": "v0.34.0"
+        },
+        {
+          "importpath": "golang.org/x/time",
+          "sha256": "aa3637dd0ff835535d1f78e9430f121038d363b4a36967c26fa3502302d90d11",
+          "version": "v0.14.0"
+        },
         {
           "importpath": "github.com/aymanbagabas/go-udiff",
           "sha256": "c03ad1d34f81476b00ebc5b3b31ab7535b64631e3b24331ad33945182e77492d",
@@ -1282,6 +1324,16 @@
           "version": "v2.3.0"
         },
         {
+          "importpath": "github.com/davecgh/go-spew",
+          "sha256": "bcb29393251237b79a17b6c19bf29134f43e8f438c3198988fcd461a1cdf05cc",
+          "version": "v1.1.1"
+        },
+        {
+          "importpath": "github.com/fatih/color",
+          "sha256": "e2bb2026821cef969e078de5fe75b8cba28341ae1d4ed9c378c3b77e3d9c7c15",
+          "version": "v1.16.0"
+        },
+        {
           "importpath": "github.com/go-logr/logr",
           "sha256": "c496f30d700f02b49a1b50bc2486a27c2f74df3dce75d9db6d2d43975b381727",
           "version": "v1.4.2"
@@ -1302,6 +1354,16 @@
           "version": "v1.6.0"
         },
         {
+          "importpath": "github.com/graph-gophers/graphql-go",
+          "sha256": "d9467e68528d33ce1bd4e0fe63db04a8e9859e9f1b51c780c79d9533132ff436",
+          "version": "v1.9.0"
+        },
+        {
+          "importpath": "github.com/hashicorp/go-hclog",
+          "sha256": "ad842f365a0834bf8aabb8ce10985deb7991daf45cc6c5ac0705f4b0eae4fb05",
+          "version": "v1.6.3"
+        },
+        {
           "importpath": "github.com/kisielk/errcheck",
           "sha256": "107d26460d41b5322b6911c9b5eb233117421943b3a1453ba99f01c4fdf2f8e8",
           "version": "v1.5.0"
@@ -1312,9 +1374,24 @@
           "version": "v1.0.0"
         },
         {
+          "importpath": "github.com/mattn/go-colorable",
+          "sha256": "d6743ae2eae65716122f12b42c9f3f83a805c0ae32bd3c553d4a6f1bcb9243a5",
+          "version": "v0.1.13"
+        },
+        {
+          "importpath": "github.com/mattn/go-isatty",
+          "sha256": "1eeabef1b4d98db73c6c2073289163649bc9a044552aca86b9d592fe84eaa1c8",
+          "version": "v0.0.20"
+        },
+        {
           "importpath": "github.com/planetscale/vtprotobuf",
           "sha256": "e94bb181f3ef78dec16609d3c2d276c75c5668694bdc97b72bac22c84528debb",
           "version": "v0.6.1-0.20240319094008-0393e58bdf10"
+        },
+        {
+          "importpath": "github.com/stretchr/testify",
+          "sha256": "5846af204043f29df285026109bf32db6519c3d7e1d5c3a65fefb174f9d81d33",
+          "version": "v1.11.1"
         },
         {
           "importpath": "github.com/yuin/goldmark",
@@ -1362,9 +1439,9 @@
           "version": "v0.0.0-20200804184101-5ec99f83aff1"
         },
         {
-          "importpath": "google.golang.org/genproto/googleapis/api",
-          "sha256": "a262a40f9ed88853aaa3daab0f12c77f3eda1b19638173685ab08d1dc18416b8",
-          "version": "v0.0.0-20250106144421-5f5ef82da422"
+          "importpath": "gopkg.in/yaml.v3",
+          "sha256": "21579860a20306fcf43b1bd234d1fba319499c77611b71c05f9bf3ba90dab939",
+          "version": "v3.0.1"
         }
       ]
     },

@@ -1,0 +1,9 @@
+load("@rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "agent",
+    srcs = ["claudecode.go"],
+    importpath = "github.com/ansg191/claude-copilot/internal/agent",
+    visibility = ["//:__subpackages__"],
+    deps = ["//internal/sandbox"],
+)

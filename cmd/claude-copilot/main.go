@@ -1,7 +1,88 @@
+// Command claude-copilot runs the GitLab bot service. It receives GitLab
+// webhooks, queues the jobs that address the bot in Postgres, and runs each
+// job as a Claude Code headless session inside a sandbox.
 package main
 
-import "fmt"
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/ansg191/claude-copilot/internal/agent"
+	"github.com/ansg191/claude-copilot/internal/config"
+	"github.com/ansg191/claude-copilot/internal/dispatch"
+	"github.com/ansg191/claude-copilot/internal/runner"
+	"github.com/ansg191/claude-copilot/internal/sandbox"
+	"github.com/ansg191/claude-copilot/internal/sandbox/local"
+	"github.com/ansg191/claude-copilot/internal/storage/postgres"
+	"github.com/ansg191/claude-copilot/internal/webhook"
+)
 
 func main() {
-	fmt.Println("Hello, Claude Copilot!")
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+
+	store, err := postgres.Open(ctx, cfg.DatabaseURL, cfg.LeaseTimeout)
+	if err != nil {
+		log.Fatalf("open database: %v", err)
+	}
+	// TODO: store.Migrate(ctx) once the goose-backed body exists; the stub panics.
+
+	sandboxes, err := newSandboxProvider(cfg.SandboxKind)
+	if err != nil {
+		log.Fatalf("create sandbox provider: %v", err)
+	}
+
+	claude := agent.NewClaudeCode(cfg.ClaudeCommand, cfg.Model, cfg.MaxTurns)
+	run := runner.NewRunner(sandboxes, claude, store, runner.Options{
+		GitLabToken:     cfg.GitLabToken,
+		GitLabMCPURL:    cfg.GitLabMCPURL,
+		GitLabMCPToken:  cfg.GitLabMCPToken,
+		AnthropicAPIKey: cfg.AnthropicAPIKey,
+		BotUsername:     cfg.BotUsername,
+	})
+
+	dispatch.NewDispatcher(store, run, cfg.Workers, cfg.PollInterval, cfg.LeaseTimeout, cfg.MaxJobDuration).Start(ctx)
+
+	srv := &http.Server{
+		Addr:    cfg.ListenAddr,
+		Handler: webhook.NewHandler(cfg.WebhookSecret, cfg.BotUsername, store),
+	}
+	// Stop accepting webhooks once SIGINT/SIGTERM cancels ctx; the dispatcher
+	// workers observe the same ctx.
+	go func() {
+		<-ctx.Done()
+		_ = srv.Shutdown(context.Background())
+	}()
+
+	log.Printf("listening on %s", cfg.ListenAddr)
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+}
+
+// newSandboxProvider builds the sandbox provider named by kind. This is the
+// only place sandbox implementations are registered: adding a provider means
+// a new internal/sandbox/<name> package plus one case here.
+func newSandboxProvider(kind string) (sandbox.Provider, error) {
+	switch kind {
+	case "local":
+		cfg, err := local.LoadConfig()
+		if err != nil {
+			return nil, fmt.Errorf("load local sandbox config: %w", err)
+		}
+		return local.NewProvider(cfg), nil
+	default:
+		return nil, fmt.Errorf("unknown sandbox kind %q", kind)
+	}
 }

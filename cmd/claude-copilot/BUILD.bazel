@@ -5,6 +5,16 @@ go_library(
     srcs = ["main.go"],
     importpath = "github.com/ansg191/claude-copilot/cmd/claude-copilot",
     visibility = ["//visibility:private"],
+    deps = [
+        "//internal/agent",
+        "//internal/config",
+        "//internal/dispatch",
+        "//internal/runner",
+        "//internal/sandbox",
+        "//internal/sandbox/local",
+        "//internal/storage/postgres",
+        "//internal/webhook",
+    ],
 )
 
 go_binary(
