@@ -5,11 +5,11 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -333,12 +333,7 @@ func TestGroupKill(t *testing.T) {
 			}
 			tt.stop(cancel, proc)
 			waitWithTimeout(t, proc)
-			for syscall.Kill(pid, 0) == nil {
-				if time.Now().After(deadline) {
-					t.Fatalf("grandchild %d still alive", pid)
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
+			waitDead(t, pid)
 		})
 	}
 }
@@ -366,13 +361,7 @@ func TestWaitReapsBackgroundChildren(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pid %q: %v", out.String(), err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for syscall.Kill(pid, 0) == nil {
-		if time.Now().After(deadline) {
-			t.Fatalf("background child %d still alive", pid)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitDead(t, pid)
 }
 
 func TestCancelAfterExit(t *testing.T) {
@@ -406,6 +395,84 @@ func (b *syncBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+// waitDead fails the test unless pid is gone within a deadline. A zombie
+// (state Z) counts as dead: an init that does not reap orphans leaves them.
+func waitDead(t *testing.T, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		out, _ := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+		if stat := strings.TrimSpace(string(out)); stat == "" || strings.HasPrefix(stat, "Z") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("process %d still alive", pid)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestDestroyKillsLiveProcesses(t *testing.T) {
+	sb, _ := createSandbox(t)
+	var out syncBuffer
+	proc, err := sb.Start(t.Context(), sandbox.StartRequest{
+		Args:   []string{"sh", "-c", "sleep 30 & echo $!; wait"},
+		Stdout: &out,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pid int
+	for deadline := time.Now().Add(10 * time.Second); pid == 0; time.Sleep(10 * time.Millisecond) {
+		pid, _ = strconv.Atoi(strings.TrimSpace(out.String()))
+		if time.Now().After(deadline) {
+			t.Fatal("pid not reported")
+		}
+	}
+	if err := sb.Destroy(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := waitWithTimeout(t, proc); code != -1 || err != nil {
+		t.Errorf("Wait = (%d, %v), want (-1, nil)", code, err)
+	}
+	waitDead(t, pid)
+	if _, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"true"}}); err == nil {
+		t.Error("Start after Destroy should fail")
+	}
+}
+
+func TestRelativeRoot(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("sbx", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sb, err := local.NewProvider(local.Config{Root: "sbx"}).Create(t.Context(), sandbox.Spec{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sb.Destroy(t.Context())
+	out, _, _, err := runCmd(t, sb, sandbox.StartRequest{Args: []string{"sh", "-c", "echo $HOME"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if home := strings.TrimSpace(out); !filepath.IsAbs(home) {
+		t.Errorf("HOME = %q, want absolute", home)
+	}
+}
+
+func TestInvalidEnv(t *testing.T) {
+	sb, _ := createSandbox(t)
+	for _, key := range []string{"", "A=B", "A\x00B"} {
+		_, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"true"}, Env: map[string]string{key: "v"}})
+		if err == nil {
+			t.Errorf("key %q: expected error", key)
+		}
+	}
+	if _, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"true"}, Env: map[string]string{"A": "x\x00"}}); err == nil {
+		t.Error("NUL value: expected error")
+	}
 }
 
 func TestDestroy(t *testing.T) {

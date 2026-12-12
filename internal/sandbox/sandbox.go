@@ -38,15 +38,19 @@ type StartRequest struct {
 	Args   []string          // argv; Args[0] resolved inside the sandbox
 	Dir    string            // relative to the sandbox workdir; "" = workdir
 	Env    map[string]string // env for this process; providers add only a minimal PATH/HOME, never the host env
-	Stdout io.Writer         // nil = discard
-	Stderr io.Writer         // nil = discard
+	Stdout io.Writer         // nil = discard; must not block forever, see Process
+	Stderr io.Writer         // nil = discard; must not block forever, see Process
 }
 
 // Process is a process running in a sandbox. Write sends bytes to its stdin
 // and CloseStdin signals EOF; the caller owns closing stdin. Wait returns
-// after the process exits AND Stdout/Stderr have been fully written, so a
-// reader of Stdout sees EOF no later than Wait returns. Remote providers map
-// this onto their exec stream.
+// after the process exits AND every write to Stdout/Stderr has returned.
+// Providers never close those writers: the caller owns closing them (for an
+// io.Pipe, close the write end after Wait returns). Stdout/Stderr writers
+// must not block indefinitely: Kill and ctx cancellation stop the process
+// but cannot interrupt a Write stuck in the caller's code, so a caller that
+// stops reading must unblock its writer (for example PipeReader.CloseWithError)
+// before relying on Wait. Remote providers map this onto their exec stream.
 type Process interface {
 	io.Writer
 	CloseStdin() error

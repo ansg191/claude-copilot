@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -65,14 +67,29 @@ func (p *Provider) Create(ctx context.Context, _ sandbox.Spec) (sandbox.Sandbox,
 	if err != nil {
 		return nil, fmt.Errorf("create sandbox dir: %w", err)
 	}
-	return &localSandbox{dir: dir}, nil
+	// HOME and Dir are derived from this path, so it must not depend on the
+	// child's working directory.
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return nil, fmt.Errorf("create sandbox dir: %w", err)
+	}
+	return &localSandbox{dir: abs, procs: map[*process]struct{}{}}, nil
 }
 
 // localSandbox is a sandbox backed by a directory on the host.
-type localSandbox struct{ dir string }
+type localSandbox struct {
+	dir string
+
+	mu        sync.Mutex
+	destroyed bool
+	procs     map[*process]struct{} // live processes, killed by Destroy
+}
 
 // Start launches req.Args[0] with the sandbox dir (or req.Dir inside it) as
-// working directory. Args[0] is resolved against the host PATH. Dir must be
+// working directory. Args[0] is resolved against the host PATH; a PATH in
+// req.Env does not affect that lookup. Start fails after Destroy, and for
+// env keys that are empty or contain '=' or NUL. Dir must be
 // a local relative path: absolute paths and ".." escapes are rejected.
 // Symlinks inside the sandbox are not checked. A nil Stdout/Stderr discards
 // that stream. ctx cancellation kills the process and its process group.
@@ -87,14 +104,22 @@ func (s *localSandbox) Start(ctx context.Context, req sandbox.StartRequest) (san
 
 	cmd := exec.CommandContext(ctx, req.Args[0], req.Args[1:]...)
 	cmd.Dir = dir
-	cmd.Env = makeEnv(s.dir, req.Env)
+	env, err := makeEnv(s.dir, req.Env)
+	if err != nil {
+		return nil, err
+	}
+	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return killGroup(cmd.Process) }
 
 	// Output goes through our own pipes and copy goroutines (rather than
 	// exec's) so Wait can kill the process group before joining the copiers.
 	// A nil writer leaves the stream at /dev/null.
-	p := &process{ctx: ctx, cmd: cmd}
+	p := &process{ctx: ctx, cmd: cmd, release: func(p *process) {
+		s.mu.Lock()
+		delete(s.procs, p)
+		s.mu.Unlock()
+	}}
 	var childEnds []*os.File
 	closeAll := func() {
 		for _, f := range childEnds {
@@ -128,7 +153,18 @@ func (s *localSandbox) Start(ctx context.Context, req sandbox.StartRequest) (san
 		return nil, fmt.Errorf("start: stdin pipe: %w", err)
 	}
 	p.stdin = stdin
+	s.mu.Lock() // held across Start so Destroy cannot miss the new process
+	if s.destroyed {
+		s.mu.Unlock()
+		closeAll()
+		p.copiers.Wait()
+		return nil, errors.New("start: sandbox destroyed")
+	}
 	err = cmd.Start()
+	if err == nil {
+		s.procs[p] = struct{}{}
+	}
+	s.mu.Unlock()
 	for _, f := range childEnds { // the child holds its own copies now
 		_ = f.Close()
 	}
@@ -142,8 +178,17 @@ func (s *localSandbox) Start(ctx context.Context, req sandbox.StartRequest) (san
 	return p, nil
 }
 
-// Destroy removes the sandbox dir. It is safe to call more than once.
+// Destroy kills the process groups of all processes still running, then
+// removes the sandbox dir. It is safe to call more than once; Start fails
+// after the first call.
 func (s *localSandbox) Destroy(context.Context) error {
+	s.mu.Lock()
+	s.destroyed = true
+	live := slices.Collect(maps.Keys(s.procs))
+	s.mu.Unlock()
+	for _, p := range live {
+		_ = p.Kill()
+	}
 	return os.RemoveAll(s.dir)
 }
 
@@ -161,8 +206,14 @@ func resolveDir(root, rel string) (string, error) {
 
 // makeEnv builds the child env: the host PATH as a default that extra may
 // override, and HOME=home which extra cannot override. The rest of the host
-// env is never passed through.
-func makeEnv(home string, extra map[string]string) []string {
+// env is never passed through. Keys that are empty or contain '=' or NUL, and
+// values containing NUL, are rejected. Entries are sorted by key.
+func makeEnv(home string, extra map[string]string) ([]string, error) {
+	for k, v := range extra {
+		if k == "" || strings.ContainsAny(k, "=\x00") || strings.Contains(v, "\x00") {
+			return nil, fmt.Errorf("start: invalid env entry %q", k)
+		}
+	}
 	env := map[string]string{}
 	if path, ok := os.LookupEnv("PATH"); ok {
 		env["PATH"] = path
@@ -170,10 +221,10 @@ func makeEnv(home string, extra map[string]string) []string {
 	maps.Copy(env, extra)
 	env["HOME"] = home
 	out := make([]string, 0, len(env))
-	for k, v := range env {
-		out = append(out, k+"="+v)
+	for _, k := range slices.Sorted(maps.Keys(env)) {
+		out = append(out, k+"="+env[k])
 	}
-	return out
+	return out, nil
 }
 
 // process is a running local process.
@@ -184,6 +235,10 @@ type process struct {
 
 	readers []*os.File // read ends of the output pipes
 	copiers sync.WaitGroup
+	release func(*process) // unregisters from the sandbox once reaped
+
+	reapMu sync.Mutex
+	reaped bool // leader reaped and group swept: never signal the pgid again
 
 	writeMu sync.Mutex // serializes Write so concurrent writes do not interleave
 
@@ -222,7 +277,11 @@ func (p *process) Wait() (int, error) {
 	p.waitOnce.Do(func() {
 		err := p.cmd.Wait()
 		p.exitCode = p.cmd.ProcessState.ExitCode()
+		p.reapMu.Lock()
 		_ = killGroup(p.cmd.Process) // reap stragglers; ESRCH means none
+		p.reaped = true
+		p.reapMu.Unlock()
+		p.release(p)
 		p.joinCopiers()
 		var exitErr *exec.ExitError
 		switch {
@@ -263,8 +322,15 @@ func (p *process) joinCopiers() {
 }
 
 // Kill terminates the process and its whole process group. Killing an
-// already-exited process is not an error.
+// already-exited process is not an error. Kill does not unblock a Stdout or
+// Stderr writer that is stuck inside the caller's Write; see
+// sandbox.StartRequest.
 func (p *process) Kill() error {
+	p.reapMu.Lock()
+	defer p.reapMu.Unlock()
+	if p.reaped {
+		return nil
+	}
 	err := killGroup(p.cmd.Process)
 	if errors.Is(err, os.ErrProcessDone) {
 		return nil
