@@ -57,12 +57,20 @@ type Result struct {
 //	                         --allowedTools
 //	--permission-mode dontAsk denies anything not in --allowedTools
 //
+// Hazard: "user" settings are read from $HOME/.claude. If HOME pointed at
+// the cloned repo (or anywhere the repo controls), the repo could supply
+// those settings and undo the block. The runner clones into a subdirectory
+// of the sandbox workdir, so $HOME/.claude is never repo-controlled; keep it
+// that way.
+//
 // Each user message is one stdin line:
 //
 //	{"type":"user","message":{"role":"user","content":<text>},"parent_tool_use_id":null}
 //
 // and yields exactly one "result" event on stdout (fields result,
-// session_id, total_cost_usd, is_error); other event types are skipped. The
+// session_id, total_cost_usd, is_error); other event types, and results for
+// turns Claude Code injects itself (origin.kind "task-notification"), are
+// skipped. The
 // process exits after stdin EOF. Verified against Claude Code 2.1.339; see
 // the Amendment 1 spike in the plan.
 type ClaudeCode struct {
@@ -190,20 +198,38 @@ func (s *Session) decodeEvents(r io.Reader) {
 	}
 }
 
-// parseResult decodes line and reports whether it is a "result" event.
+// parseResult decodes line and reports whether it is a "result" event that
+// answers a message we sent. Lines that are not JSON objects, events of
+// other types, and results whose origin.kind is "task-notification" (turns
+// Claude Code injects itself, for example when a background task finishes)
+// are skipped. Only that kind is skipped, not everything but "human": an
+// unknown origin must not make AwaitTurn wait forever. A "result" event
+// whose fields fail to decode yields an IsError Result carrying the decode
+// error, so the turn still ends.
 func parseResult(line []byte) (Result, bool) {
 	line = bytes.TrimSpace(line)
 	if len(line) == 0 {
 		return Result{}, false
 	}
+	var head struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(line, &head); err != nil || head.Type != "result" {
+		return Result{}, false
+	}
 	var ev struct {
-		Type         string  `json:"type"`
 		Result       string  `json:"result"`
 		SessionID    string  `json:"session_id"`
 		TotalCostUSD float64 `json:"total_cost_usd"`
 		IsError      bool    `json:"is_error"`
+		Origin       *struct {
+			Kind string `json:"kind"`
+		} `json:"origin"`
 	}
-	if err := json.Unmarshal(line, &ev); err != nil || ev.Type != "result" {
+	if err := json.Unmarshal(line, &ev); err != nil {
+		return Result{Text: "agent: decode result event: " + err.Error(), IsError: true}, true
+	}
+	if ev.Origin != nil && ev.Origin.Kind == "task-notification" {
 		return Result{}, false
 	}
 	return Result{
@@ -226,9 +252,17 @@ func (s *Session) signal() {
 // while the session is idle: before the first AwaitTurn or after one
 // returns. ctx is checked before writing; the write itself is not
 // interruptible.
+//
+// Send rejects text whose first non-whitespace character is '/', which
+// Claude Code would run as a slash command. This is defense in depth: the
+// runner's prompt builders always start with framing text, so untrusted
+// content never comes first.
 func (s *Session) Send(ctx context.Context, text string) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if strings.HasPrefix(strings.TrimSpace(text), "/") {
+		return errors.New("agent: refusing to send text starting with '/' (would run a slash command)")
 	}
 	line, err := json.Marshal(userMessage{
 		Type:    "user",

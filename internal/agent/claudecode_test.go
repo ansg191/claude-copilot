@@ -25,6 +25,7 @@ type fakeSandbox struct {
 	respond  respondFunc
 	exitCode int    // exit code when the process ends normally
 	stderr   string // written to Stderr just before exiting
+	hangEOF  bool   // ignore stdin EOF and run until killed
 
 	mu   sync.Mutex
 	req  sandbox.StartRequest
@@ -33,11 +34,11 @@ type fakeSandbox struct {
 
 func (f *fakeSandbox) Start(ctx context.Context, req sandbox.StartRequest) (sandbox.Process, error) {
 	stdinR, stdinW := io.Pipe()
-	p := &fakeProc{stdinR: stdinR, stdinW: stdinW, done: make(chan struct{})}
+	p := &fakeProc{stdinR: stdinR, stdinW: stdinW, done: make(chan struct{}), killed: make(chan struct{})}
 	f.mu.Lock()
 	f.req, f.proc = req, p
 	f.mu.Unlock()
-	go p.runFake(req, f.respond, f.exitCode, f.stderr)
+	go p.runFake(req, f)
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -59,13 +60,15 @@ type fakeProc struct {
 	stdinW *io.PipeWriter
 	done   chan struct{}
 	code   int
+	killed chan struct{}
+	kill   sync.Once
 	waits  atomic.Int32 // Wait calls; the Session must make exactly one
 
 	mu    sync.Mutex
 	lines []string // raw stdin lines, including the trailing newline
 }
 
-func (p *fakeProc) runFake(req sandbox.StartRequest, respond respondFunc, exitCode int, stderr string) {
+func (p *fakeProc) runFake(req sandbox.StartRequest, f *fakeSandbox) {
 	defer close(p.done)
 	br := bufio.NewReader(p.stdinR)
 	for {
@@ -75,12 +78,17 @@ func (p *fakeProc) runFake(req sandbox.StartRequest, respond respondFunc, exitCo
 				p.code = -1
 				return
 			}
+			if f.hangEOF {
+				<-p.killed
+				p.code = -1
+				return
+			}
 			break // stdin EOF: exit normally
 		}
 		p.mu.Lock()
 		p.lines = append(p.lines, line)
 		p.mu.Unlock()
-		out, exit := respond(line)
+		out, exit := f.respond(line)
 		for _, o := range out {
 			io.WriteString(req.Stdout, o+"\n")
 		}
@@ -88,14 +96,17 @@ func (p *fakeProc) runFake(req sandbox.StartRequest, respond respondFunc, exitCo
 			break
 		}
 	}
-	io.WriteString(req.Stderr, stderr)
-	p.code = exitCode
+	io.WriteString(req.Stderr, f.stderr)
+	p.code = f.exitCode
 }
 
 func (p *fakeProc) Write(b []byte) (int, error) { return p.stdinW.Write(b) }
 func (p *fakeProc) CloseStdin() error           { return p.stdinW.Close() }
 func (p *fakeProc) Kill() error {
-	p.stdinW.CloseWithError(errKilled) // the reader sees errKilled
+	p.kill.Do(func() {
+		close(p.killed)
+		p.stdinW.CloseWithError(errKilled) // the reader sees errKilled
+	})
 	return nil
 }
 
@@ -111,6 +122,10 @@ func (p *fakeProc) stdinLines() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return append([]string(nil), p.lines...)
+}
+
+func resultLineWithOrigin(text, kind string) string {
+	return fmt.Sprintf(`{"type":"result","subtype":"success","result":%q,"session_id":"sess-1","total_cost_usd":0.25,"is_error":false,"origin":{"kind":%q}}`, text, kind)
 }
 
 func resultLine(text string, isError bool) string {
@@ -429,5 +444,144 @@ func TestTailBuffer(t *testing.T) {
 	io.WriteString(tb, "defgh")
 	if got := tb.String(); got != "defgh" {
 		t.Errorf("tail = %q, want defgh", got)
+	}
+}
+
+func TestTaskNotificationResultSkipped(t *testing.T) {
+	fs := &fakeSandbox{respond: func(string) ([]string, bool) {
+		return []string{
+			resultLineWithOrigin("", "task-notification"),
+			`{"type":"result","result":"bg done","origin":{"kind":"task-notification","subkind":"external-event"}}`,
+			resultLineWithOrigin("answer", "human"),
+		}, false
+	}}
+	s := startSession(t, context.Background(), fs, Request{})
+	if err := s.Send(context.Background(), "go"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	got, err := awaitTurn(t, s)
+	if err != nil {
+		t.Fatalf("AwaitTurn: %v", err)
+	}
+	if got.Text != "answer" {
+		t.Errorf("result text = %q, want answer", got.Text)
+	}
+	if err := s.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+func TestParseResult(t *testing.T) {
+	tests := []struct {
+		name   string
+		line   string
+		want   Result
+		wantOK bool
+		errSub string // when set, want an IsError result whose Text contains it
+	}{
+		{name: "no origin", line: resultLine("a", false), want: Result{Text: "a", SessionID: "sess-1", CostUSD: 0.25}, wantOK: true},
+		{name: "human origin", line: resultLineWithOrigin("b", "human"), want: Result{Text: "b", SessionID: "sess-1", CostUSD: 0.25}, wantOK: true},
+		{name: "unknown origin kept", line: resultLineWithOrigin("c", "something-new"), want: Result{Text: "c", SessionID: "sess-1", CostUSD: 0.25}, wantOK: true},
+		{name: "task notification skipped", line: resultLineWithOrigin("d", "task-notification")},
+		{name: "other type", line: `{"type":"assistant","result":"x"}`},
+		{name: "garbage", line: `not json`},
+		{name: "truncated", line: `{"type":"result"`},
+		{name: "blank", line: "  \n"},
+		{name: "mistyped cost", line: `{"type":"result","result":"e","total_cost_usd":"0.25"}`, wantOK: true, errSub: "total_cost_usd"},
+		{name: "mistyped result", line: `{"type":"result","result":42}`, wantOK: true, errSub: "decode result event"},
+		{name: "mistyped origin", line: `{"type":"result","result":"f","origin":"human"}`, wantOK: true, errSub: "decode result event"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := parseResult([]byte(tt.line))
+			if ok != tt.wantOK {
+				t.Fatalf("ok = %v, want %v (result %+v)", ok, tt.wantOK, got)
+			}
+			if tt.errSub != "" {
+				if !got.IsError || !strings.Contains(got.Text, tt.errSub) {
+					t.Errorf("result = %+v, want IsError with text containing %q", got, tt.errSub)
+				}
+				return
+			}
+			if got != tt.want {
+				t.Errorf("result = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestMistypedResultEndsTurn(t *testing.T) {
+	fs := &fakeSandbox{respond: func(string) ([]string, bool) {
+		return []string{`{"type":"result","result":"x","is_error":"no"}`}, false
+	}}
+	s := startSession(t, context.Background(), fs, Request{})
+	if err := s.Send(context.Background(), "go"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	got, err := awaitTurn(t, s)
+	if err != nil {
+		t.Fatalf("AwaitTurn: %v", err)
+	}
+	if !got.IsError || !strings.Contains(got.Text, "decode result event") {
+		t.Errorf("result = %+v, want IsError decode failure", got)
+	}
+	if err := s.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+func TestSendRejectsSlashCommand(t *testing.T) {
+	tests := []struct {
+		text    string
+		wantErr bool
+	}{
+		{text: "/clear", wantErr: true},
+		{text: "  \n\t/exit now", wantErr: true},
+		{text: "Event: note\n/clear", wantErr: false},
+		{text: "path a/b", wantErr: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.text, func(t *testing.T) {
+			fs := &fakeSandbox{respond: echoRespond()}
+			s := startSession(t, context.Background(), fs, Request{})
+			err := s.Send(context.Background(), tt.text)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Send(%q) err = %v, wantErr %v", tt.text, err, tt.wantErr)
+			}
+			if !tt.wantErr {
+				if _, err := awaitTurn(t, s); err != nil {
+					t.Fatalf("AwaitTurn: %v", err)
+				}
+			}
+			if err := s.Close(context.Background()); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			if tt.wantErr && len(fs.proc.stdinLines()) != 0 {
+				t.Errorf("rejected text reached stdin: %q", fs.proc.stdinLines())
+			}
+		})
+	}
+}
+
+func TestCloseTimeoutKillsAndWaitsOnce(t *testing.T) {
+	fs := &fakeSandbox{respond: echoRespond(), hangEOF: true}
+	s := startSession(t, context.Background(), fs, Request{})
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := s.Close(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Close err = %v, want DeadlineExceeded", err)
+	}
+	select {
+	case <-fs.proc.killed:
+	default:
+		t.Error("Close on timeout did not kill the process")
+	}
+	// The waiter goroutine still reaps the killed process, and AwaitTurn
+	// reports the end of stream without a second Wait.
+	if _, err := awaitTurn(t, s); err == nil || !strings.Contains(err.Error(), "exit code -1") {
+		t.Errorf("AwaitTurn err = %v, want stream end with exit code -1", err)
+	}
+	if n := fs.proc.waits.Load(); n != 1 {
+		t.Errorf("Wait called %d times, want 1", n)
 	}
 }
