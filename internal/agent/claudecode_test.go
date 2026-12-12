@@ -1,0 +1,419 @@
+package agent
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ansg191/claude-copilot/internal/sandbox"
+)
+
+// respondFunc is the fake agent's behavior: for each stdin line it returns
+// the stdout lines to emit and whether the process should then exit.
+type respondFunc func(line string) (out []string, exit bool)
+
+// fakeSandbox starts fakeProcs and records the last StartRequest.
+type fakeSandbox struct {
+	respond  respondFunc
+	exitCode int    // exit code when the process ends normally
+	stderr   string // written to Stderr just before exiting
+
+	mu   sync.Mutex
+	req  sandbox.StartRequest
+	proc *fakeProc
+}
+
+func (f *fakeSandbox) Start(ctx context.Context, req sandbox.StartRequest) (sandbox.Process, error) {
+	stdinR, stdinW := io.Pipe()
+	p := &fakeProc{stdinR: stdinR, stdinW: stdinW, done: make(chan struct{})}
+	f.mu.Lock()
+	f.req, f.proc = req, p
+	f.mu.Unlock()
+	go p.runFake(req, f.respond, f.exitCode, f.stderr)
+	go func() {
+		select {
+		case <-ctx.Done():
+			p.Kill()
+		case <-p.done:
+		}
+	}()
+	return p, nil
+}
+
+func (f *fakeSandbox) Destroy(context.Context) error { return nil }
+
+var errKilled = errors.New("killed")
+
+// fakeProc emulates the sandbox.Process contract: Wait returns only after
+// the process has exited and all of its output has been written.
+type fakeProc struct {
+	stdinR *io.PipeReader
+	stdinW *io.PipeWriter
+	done   chan struct{}
+	code   int
+
+	mu    sync.Mutex
+	lines []string // raw stdin lines, including the trailing newline
+}
+
+func (p *fakeProc) runFake(req sandbox.StartRequest, respond respondFunc, exitCode int, stderr string) {
+	defer close(p.done)
+	br := bufio.NewReader(p.stdinR)
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			if errors.Is(err, errKilled) {
+				p.code = -1
+				return
+			}
+			break // stdin EOF: exit normally
+		}
+		p.mu.Lock()
+		p.lines = append(p.lines, line)
+		p.mu.Unlock()
+		out, exit := respond(line)
+		for _, o := range out {
+			io.WriteString(req.Stdout, o+"\n")
+		}
+		if exit {
+			break
+		}
+	}
+	io.WriteString(req.Stderr, stderr)
+	p.code = exitCode
+}
+
+func (p *fakeProc) Write(b []byte) (int, error) { return p.stdinW.Write(b) }
+func (p *fakeProc) CloseStdin() error           { return p.stdinW.Close() }
+func (p *fakeProc) Kill() error {
+	p.stdinW.CloseWithError(errKilled) // the reader sees errKilled
+	return nil
+}
+
+func (p *fakeProc) Wait() (int, error) {
+	<-p.done
+	return p.code, nil
+}
+
+func (p *fakeProc) stdinLines() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.lines...)
+}
+
+func resultLine(text string, isError bool) string {
+	return fmt.Sprintf(`{"type":"result","subtype":"success","result":%q,"session_id":"sess-1","total_cost_usd":0.25,"is_error":%t}`, text, isError)
+}
+
+// echoRespond answers every user line with noise, then one result whose text
+// is the line's position (1-based).
+func echoRespond() respondFunc {
+	n := 0
+	return func(string) ([]string, bool) {
+		n++
+		return []string{
+			`{"type":"system","subtype":"init","session_id":"sess-1"}`,
+			`not json at all`,
+			``,
+			`{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}`,
+			`{"type":"result"`, // truncated JSON
+			resultLine(fmt.Sprintf("turn %d", n), n == 2),
+		}, false
+	}
+}
+
+func startSession(t *testing.T, ctx context.Context, fs *fakeSandbox, req Request) *Session {
+	t.Helper()
+	cc := NewClaudeCode([]string{"claude"}, "opus", 5)
+	s, err := cc.Start(ctx, fs, req)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	return s
+}
+
+func awaitTurn(t *testing.T, s *Session) (Result, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return s.AwaitTurn(ctx)
+}
+
+func TestBuildArgs(t *testing.T) {
+	tests := []struct {
+		name     string
+		command  []string
+		model    string
+		maxTurns int
+		req      Request
+		want     []string
+	}{
+		{
+			name:     "all set",
+			command:  []string{"npx", "claude"},
+			model:    "opus",
+			maxTurns: 30,
+			req: Request{
+				AppendSystemPrompt: "be careful",
+				AllowedTools:       []string{"Read", "Bash(git diff *)", "mcp__gitlab__*"},
+				MCPConfig:          `{"mcpServers":{}}`,
+			},
+			want: []string{
+				"npx", "claude", "-p",
+				"--input-format", "stream-json",
+				"--output-format", "stream-json",
+				"--verbose",
+				"--model", "opus",
+				"--max-turns", "30",
+				"--append-system-prompt", "be careful",
+				"--allowedTools", "Read,Bash(git diff *),mcp__gitlab__*",
+				"--permission-mode", "dontAsk",
+				"--mcp-config", `{"mcpServers":{}}`,
+				"--strict-mcp-config",
+				"--setting-sources", "user",
+			},
+		},
+		{
+			name:    "optional flags omitted",
+			command: []string{"claude"},
+			want: []string{
+				"claude", "-p",
+				"--input-format", "stream-json",
+				"--output-format", "stream-json",
+				"--verbose",
+				"--permission-mode", "dontAsk",
+				"--strict-mcp-config",
+				"--setting-sources", "user",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cc := NewClaudeCode(tt.command, tt.model, tt.maxTurns)
+			got := cc.buildArgs(tt.req)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("buildArgs =\n%q\nwant\n%q", got, tt.want)
+			}
+			// buildArgs must not alias the configured command.
+			got[0] = "mutated"
+			if cc.command[0] == "mutated" {
+				t.Error("buildArgs aliases c.command")
+			}
+		})
+	}
+}
+
+func TestStartPassesRequestAndNoPrompt(t *testing.T) {
+	fs := &fakeSandbox{respond: echoRespond()}
+	req := Request{Dir: "repo", Env: map[string]string{"ANTHROPIC_API_KEY": "k"}}
+	s := startSession(t, context.Background(), fs, req)
+	const prompt = "SECRET PROMPT TEXT"
+	if err := s.Send(context.Background(), prompt); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if _, err := awaitTurn(t, s); err != nil {
+		t.Fatalf("AwaitTurn: %v", err)
+	}
+	if err := s.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if fs.req.Dir != "repo" {
+		t.Errorf("Dir = %q, want repo", fs.req.Dir)
+	}
+	if !reflect.DeepEqual(fs.req.Env, req.Env) {
+		t.Errorf("Env = %v, want %v", fs.req.Env, req.Env)
+	}
+	for _, a := range fs.req.Args {
+		if strings.Contains(a, prompt) {
+			t.Errorf("argv contains prompt: %q", fs.req.Args)
+		}
+	}
+}
+
+func TestSendWritesExactLine(t *testing.T) {
+	fs := &fakeSandbox{respond: echoRespond()}
+	s := startSession(t, context.Background(), fs, Request{})
+	text := "fix \"this\"\nplease ü"
+	if err := s.Send(context.Background(), text); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if _, err := awaitTurn(t, s); err != nil {
+		t.Fatalf("AwaitTurn: %v", err)
+	}
+	if err := s.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	want := `{"type":"user","message":{"role":"user","content":"fix \"this\"\nplease ü"},"parent_tool_use_id":null}` + "\n"
+	got := fs.proc.stdinLines()
+	if len(got) != 1 || got[0] != want {
+		t.Errorf("stdin lines = %q, want [%q]", got, want)
+	}
+}
+
+func TestSendCancelledContext(t *testing.T) {
+	fs := &fakeSandbox{respond: echoRespond()}
+	s := startSession(t, context.Background(), fs, Request{})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := s.Send(ctx, "x"); !errors.Is(err, context.Canceled) {
+		t.Errorf("Send err = %v, want context.Canceled", err)
+	}
+	if err := s.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := fs.proc.stdinLines(); len(got) != 0 {
+		t.Errorf("stdin got %q, want nothing", got)
+	}
+}
+
+func TestMultiTurn(t *testing.T) {
+	fs := &fakeSandbox{respond: echoRespond()}
+	s := startSession(t, context.Background(), fs, Request{})
+	for i := 1; i <= 3; i++ {
+		if err := s.Send(context.Background(), fmt.Sprintf("msg %d", i)); err != nil {
+			t.Fatalf("Send %d: %v", i, err)
+		}
+		got, err := awaitTurn(t, s)
+		if err != nil {
+			t.Fatalf("AwaitTurn %d: %v", i, err)
+		}
+		want := Result{Text: fmt.Sprintf("turn %d", i), SessionID: "sess-1", CostUSD: 0.25, IsError: i == 2}
+		if got != want {
+			t.Errorf("turn %d = %+v, want %+v", i, got, want)
+		}
+	}
+	if err := s.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+func TestLargeLine(t *testing.T) {
+	big := strings.Repeat("x", 2<<20)
+	fs := &fakeSandbox{respond: func(string) ([]string, bool) {
+		return []string{
+			`{"type":"assistant","message":{"content":[{"type":"text","text":"` + big + `"}]}}`,
+			resultLine(big, false),
+		}, false
+	}}
+	s := startSession(t, context.Background(), fs, Request{})
+	if err := s.Send(context.Background(), "go"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	got, err := awaitTurn(t, s)
+	if err != nil {
+		t.Fatalf("AwaitTurn: %v", err)
+	}
+	if got.Text != big {
+		t.Errorf("result text length = %d, want %d", len(got.Text), len(big))
+	}
+	if err := s.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+func TestStreamEndsBeforeResult(t *testing.T) {
+	fs := &fakeSandbox{
+		respond: func(string) ([]string, bool) {
+			return []string{`{"type":"assistant"}`}, true
+		},
+		exitCode: 3,
+		stderr:   "boom: invalid api key",
+	}
+	s := startSession(t, context.Background(), fs, Request{})
+	if err := s.Send(context.Background(), "go"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	_, err := awaitTurn(t, s)
+	if err == nil {
+		t.Fatal("AwaitTurn: want error, got nil")
+	}
+	for _, want := range []string{"stdout ended", "exit code 3", "boom: invalid api key"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("AwaitTurn err = %q, want it to contain %q", err, want)
+		}
+	}
+}
+
+func TestAwaitTurnContextCancel(t *testing.T) {
+	hang := func(string) ([]string, bool) { return nil, false }
+
+	t.Run("await ctx", func(t *testing.T) {
+		fs := &fakeSandbox{respond: hang}
+		s := startSession(t, context.Background(), fs, Request{})
+		if err := s.Send(context.Background(), "go"); err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		if _, err := s.AwaitTurn(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("AwaitTurn err = %v, want DeadlineExceeded", err)
+		}
+		if err := s.Close(context.Background()); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	})
+
+	t.Run("start ctx", func(t *testing.T) {
+		fs := &fakeSandbox{respond: hang}
+		ctx, cancel := context.WithCancel(context.Background())
+		s := startSession(t, ctx, fs, Request{})
+		if err := s.Send(context.Background(), "go"); err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+		time.AfterFunc(20*time.Millisecond, cancel)
+		if _, err := awaitTurn(t, s); !errors.Is(err, context.Canceled) {
+			t.Errorf("AwaitTurn err = %v, want context.Canceled", err)
+		}
+		// Once the kill lands, Close reports the abnormal exit.
+		<-fs.proc.done
+		if err := s.Close(context.Background()); err == nil {
+			t.Error("Close after kill: want error, got nil")
+		}
+	})
+}
+
+func TestCloseExitStatus(t *testing.T) {
+	tests := []struct {
+		name     string
+		exitCode int
+		wantErr  string
+	}{
+		{name: "zero", exitCode: 0},
+		{name: "nonzero", exitCode: 2, wantErr: "exit code 2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fs := &fakeSandbox{respond: echoRespond(), exitCode: tt.exitCode, stderr: "bye"}
+			s := startSession(t, context.Background(), fs, Request{})
+			err := s.Close(context.Background())
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Close: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) || !strings.Contains(err.Error(), "bye") {
+				t.Errorf("Close err = %v, want it to contain %q and stderr", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestTailBuffer(t *testing.T) {
+	tb := &tailBuffer{max: 5}
+	io.WriteString(tb, "abc")
+	io.WriteString(tb, "defgh")
+	if got := tb.String(); got != "defgh" {
+		t.Errorf("tail = %q, want defgh", got)
+	}
+}

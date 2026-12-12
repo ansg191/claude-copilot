@@ -3,7 +3,16 @@
 package agent
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"sync"
 
 	"github.com/ansg191/claude-copilot/internal/sandbox"
 )
@@ -34,8 +43,13 @@ type Result struct {
 //	--append-system-prompt, --allowedTools, --permission-mode dontAsk,
 //	--mcp-config <inline JSON>, --strict-mcp-config, --setting-sources user
 //
+// --model is omitted when the model is empty (Claude Code's default model),
+// --max-turns when the limit is <= 0 (no limit), and --append-system-prompt,
+// --allowedTools and --mcp-config when the Request field is empty.
+// --allowedTools takes the rules comma-joined in one argument.
+//
 // These flags together are the Claude-side hardening block. Keep them
-// together in one place:
+// together in one place (buildArgs):
 //
 //	--strict-mcp-config      ignores the cloned repo's .mcp.json
 //	--setting-sources user   ignores the repo's .claude/settings*.json, so
@@ -63,34 +77,264 @@ func NewClaudeCode(command []string, model string, maxTurns int) *ClaudeCode {
 	return &ClaudeCode{command: command, model: model, maxTurns: maxTurns}
 }
 
+// stderrTailSize caps how much of the process's stderr is kept for errors.
+const stderrTailSize = 8 << 10
+
+// buildArgs returns the argv for one session. It never contains a prompt.
+func (c *ClaudeCode) buildArgs(req Request) []string {
+	args := append([]string(nil), c.command...)
+	args = append(args, "-p",
+		"--input-format", "stream-json",
+		"--output-format", "stream-json",
+		"--verbose",
+	)
+	if c.model != "" {
+		args = append(args, "--model", c.model)
+	}
+	if c.maxTurns > 0 {
+		args = append(args, "--max-turns", strconv.Itoa(c.maxTurns))
+	}
+	if req.AppendSystemPrompt != "" {
+		args = append(args, "--append-system-prompt", req.AppendSystemPrompt)
+	}
+
+	// Hardening block: keep these together.
+	if len(req.AllowedTools) > 0 {
+		args = append(args, "--allowedTools", strings.Join(req.AllowedTools, ","))
+	}
+	args = append(args, "--permission-mode", "dontAsk")
+	if req.MCPConfig != "" {
+		args = append(args, "--mcp-config", req.MCPConfig)
+	}
+	args = append(args, "--strict-mcp-config", "--setting-sources", "user")
+	return args
+}
+
 // Start launches the session in sb. No prompt goes in argv. A goroutine
-// drains stdout continuously into decoded events until the process exits.
+// drains stdout continuously into decoded events until the process exits;
+// it never blocks on the consumer, so unread results cannot stall the
+// process. Cancelling ctx kills the process (the sandbox's job) and makes
+// AwaitTurn return.
 func (c *ClaudeCode) Start(ctx context.Context, sb sandbox.Sandbox, req Request) (*Session, error) {
-	panic("TODO: build argv with hardening flags, sb.Start, begin decoding stdout")
+	pr, pw := io.Pipe()
+	s := &Session{
+		stderr:   &tailBuffer{max: stderrTailSize},
+		notify:   make(chan struct{}, 1),
+		exited:   make(chan struct{}),
+		startCtx: ctx,
+	}
+	proc, err := sb.Start(ctx, sandbox.StartRequest{
+		Args:   c.buildArgs(req),
+		Dir:    req.Dir,
+		Env:    req.Env,
+		Stdout: pw,
+		Stderr: s.stderr,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("agent: start claude code: %w", err)
+	}
+	s.proc = proc
+	go s.decodeEvents(pr)
+	go s.waitProcess(pw)
+	return s, nil
 }
 
 // Session is a live Claude Code process. It is driven turn by turn: Send
 // while idle, then AwaitTurn.
 type Session struct {
-	proc sandbox.Process
-	// later: decoded event channel, last result, exit status
+	proc     sandbox.Process
+	stderr   *tailBuffer
+	startCtx context.Context // Start's ctx; its cancellation ends the session
+
+	mu     sync.Mutex
+	queue  []Result // decoded results not yet returned by AwaitTurn
+	ended  bool     // stdout reached EOF
+	notify chan struct{}
+
+	exited   chan struct{} // closed after Wait returns
+	exitCode int
+	waitErr  error
+}
+
+// waitProcess calls Wait exactly once, records the exit status, then closes
+// stdout so decodeEvents sees EOF. Wait returns only after Stdout is fully
+// written, so no output is lost.
+func (s *Session) waitProcess(pw *io.PipeWriter) {
+	code, err := s.proc.Wait()
+	s.exitCode, s.waitErr = code, err
+	close(s.exited)
+	pw.Close()
+}
+
+// decodeEvents reads newline-delimited JSON events from r and queues the
+// "result" ones. Other event types and unparseable lines are skipped. Lines
+// have no size limit.
+func (s *Session) decodeEvents(r io.Reader) {
+	br := bufio.NewReaderSize(r, 64<<10)
+	for {
+		line, err := br.ReadBytes('\n')
+		if res, ok := parseResult(line); ok {
+			s.mu.Lock()
+			s.queue = append(s.queue, res)
+			s.mu.Unlock()
+			s.signal()
+		}
+		if err != nil {
+			// The pipe only ends with EOF from waitProcess.
+			s.mu.Lock()
+			s.ended = true
+			s.mu.Unlock()
+			s.signal()
+			return
+		}
+	}
+}
+
+// parseResult decodes line and reports whether it is a "result" event.
+func parseResult(line []byte) (Result, bool) {
+	line = bytes.TrimSpace(line)
+	if len(line) == 0 {
+		return Result{}, false
+	}
+	var ev struct {
+		Type         string  `json:"type"`
+		Result       string  `json:"result"`
+		SessionID    string  `json:"session_id"`
+		TotalCostUSD float64 `json:"total_cost_usd"`
+		IsError      bool    `json:"is_error"`
+	}
+	if err := json.Unmarshal(line, &ev); err != nil || ev.Type != "result" {
+		return Result{}, false
+	}
+	return Result{
+		Text:      ev.Result,
+		SessionID: ev.SessionID,
+		CostUSD:   ev.TotalCostUSD,
+		IsError:   ev.IsError,
+	}, true
+}
+
+// signal wakes a waiting AwaitTurn without blocking.
+func (s *Session) signal() {
+	select {
+	case s.notify <- struct{}{}:
+	default:
+	}
 }
 
 // Send writes one stream-json user message, starting a turn. Call it only
 // while the session is idle: before the first AwaitTurn or after one
-// returns.
+// returns. ctx is checked before writing; the write itself is not
+// interruptible.
 func (s *Session) Send(ctx context.Context, text string) error {
-	panic("TODO: marshal stream-json user message and write it to the process")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	line, err := json.Marshal(userMessage{
+		Type:    "user",
+		Message: userContent{Role: "user", Content: text},
+	})
+	if err != nil {
+		return fmt.Errorf("agent: marshal user message: %w", err)
+	}
+	line = append(line, '\n')
+	if _, err := s.proc.Write(line); err != nil {
+		return fmt.Errorf("agent: write user message: %w", err)
+	}
+	return nil
+}
+
+type userMessage struct {
+	Type            string      `json:"type"`
+	Message         userContent `json:"message"`
+	ParentToolUseID *string     `json:"parent_tool_use_id"`
+}
+
+type userContent struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
 }
 
 // AwaitTurn blocks until the next "result" event and returns it. It returns
-// an error if stdout ends or the process exits first.
+// an error if stdout ends or the process exits first (with the exit status
+// and stderr tail), or if ctx or Start's ctx is done.
 func (s *Session) AwaitTurn(ctx context.Context) (Result, error) {
-	panic("TODO: read decoded events until the next result")
+	for {
+		s.mu.Lock()
+		if len(s.queue) > 0 {
+			res := s.queue[0]
+			s.queue = s.queue[1:]
+			s.mu.Unlock()
+			return res, nil
+		}
+		ended := s.ended
+		s.mu.Unlock()
+		if ended {
+			// ended implies exited: stdout closes only after Wait.
+			return Result{}, fmt.Errorf("agent: stdout ended before result: %w", s.describeExit())
+		}
+		select {
+		case <-s.notify:
+		case <-ctx.Done():
+			return Result{}, ctx.Err()
+		case <-s.startCtx.Done():
+			return Result{}, fmt.Errorf("agent: session cancelled: %w", context.Cause(s.startCtx))
+		}
+	}
 }
 
 // Close closes stdin and waits for the process to exit. The session is idle
-// when Close is called, so the exit is prompt.
+// when Close is called, so the exit is prompt. It returns an error if the
+// process exits non-zero. If ctx is done first, the process is killed.
 func (s *Session) Close(ctx context.Context) error {
-	panic("TODO: CloseStdin, Wait, report exit error")
+	stdinErr := s.proc.CloseStdin()
+	select {
+	case <-s.exited:
+	case <-ctx.Done():
+		_ = s.proc.Kill()
+		return ctx.Err()
+	}
+	if s.waitErr != nil || s.exitCode != 0 {
+		return fmt.Errorf("agent: claude code exited: %w", s.describeExit())
+	}
+	if stdinErr != nil {
+		return fmt.Errorf("agent: close stdin: %w", stdinErr)
+	}
+	return nil
+}
+
+// describeExit formats the exit status and stderr tail. Call only after
+// s.exited is closed.
+func (s *Session) describeExit() error {
+	msg := "exit code " + strconv.Itoa(s.exitCode)
+	if tail := s.stderr.String(); tail != "" {
+		msg += "; stderr: " + strconv.Quote(tail)
+	}
+	if s.waitErr != nil {
+		return fmt.Errorf("%s: %w", msg, s.waitErr)
+	}
+	return errors.New(msg)
+}
+
+// tailBuffer is an io.Writer that keeps only the last max bytes written.
+type tailBuffer struct {
+	mu  sync.Mutex
+	max int
+	buf []byte
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf = append(t.buf, p...)
+	if over := len(t.buf) - t.max; over > 0 {
+		t.buf = append(t.buf[:0], t.buf[over:]...)
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return string(t.buf)
 }
