@@ -65,9 +65,10 @@ type Result struct {
 //
 // Hazard: "user" settings are read from $HOME/.claude. If HOME pointed at
 // the cloned repo (or anywhere the repo controls), the repo could supply
-// those settings and undo the block. The runner clones into a subdirectory
-// of the sandbox workdir, so $HOME/.claude is never repo-controlled; keep it
-// that way.
+// those settings and undo the block. Requirement on callers: the runner MUST
+// clone the repo into a subdirectory of the sandbox workdir (never the
+// workdir or $HOME itself), so that $HOME/.claude is never repo-controlled.
+// This package does not check it.
 //
 // Each user message is one stdin line:
 //
