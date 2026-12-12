@@ -475,6 +475,29 @@ func TestInvalidEnv(t *testing.T) {
 	}
 }
 
+type failingWriter struct{ n int }
+
+func (w *failingWriter) Write(b []byte) (int, error) {
+	if w.n++; w.n > 1 {
+		return 0, errors.New("writer closed")
+	}
+	return len(b), nil
+}
+
+func TestFailingOutputWriter(t *testing.T) {
+	sb, _ := createSandbox(t)
+	proc, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"yes"}, Stdout: &failingWriter{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = proc.CloseStdin()
+	// No Kill: the child must get EPIPE once the copier gives up.
+	_, err = waitWithTimeout(t, proc)
+	if err == nil || !strings.Contains(err.Error(), "writer closed") {
+		t.Errorf("Wait err = %v, want writer error", err)
+	}
+}
+
 func TestDestroy(t *testing.T) {
 	sb, dir := createSandbox(t)
 	if err := os.WriteFile(filepath.Join(dir, "f"), []byte("x"), 0o644); err != nil {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -144,7 +145,15 @@ func (s *localSandbox) Start(ctx context.Context, req sandbox.StartRequest) (san
 		*o.set = pw
 		childEnds = append(childEnds, pw)
 		p.readers = append(p.readers, pr)
-		p.copiers.Go(func() { _, _ = io.Copy(o.dst, pr) })
+		p.copiers.Go(func() {
+			_, err := io.Copy(o.dst, pr)
+			// Close now so a failing writer gives the child EPIPE instead of
+			// leaving it blocked on a full pipe.
+			_ = pr.Close()
+			if err != nil && !errors.Is(err, os.ErrClosed) {
+				p.copyErrOnce.Do(func() { p.copyErr = fmt.Errorf("copy output: %w", err) })
+			}
+		})
 	}
 
 	stdin, err := cmd.StdinPipe()
@@ -237,6 +246,9 @@ type process struct {
 	copiers sync.WaitGroup
 	release func(*process) // unregisters from the sandbox once reaped
 
+	copyErrOnce sync.Once
+	copyErr     error // first error from the caller's Stdout/Stderr writer
+
 	reapMu sync.Mutex
 	reaped bool // leader reaped and group swept: never signal the pgid again
 
@@ -272,20 +284,35 @@ func (p *process) CloseStdin() error {
 // nil, unless the process was killed because the start ctx was cancelled, in
 // which case err is ctx.Err(). A process that exits on its own before ctx is
 // cancelled reports its real exit code and a nil error.
+// If nothing else is reported, err is the first error returned by the
+// caller's Stdout/Stderr writer, or exec.ErrWaitDelay if output was cut off
+// because a descendant outside the process group held the pipes open.
 // Wait may be called more than once; later calls return the same result.
 func (p *process) Wait() (int, error) {
 	p.waitOnce.Do(func() {
 		err := p.cmd.Wait()
 		p.exitCode = p.cmd.ProcessState.ExitCode()
+		// The leader is already reaped here, so if no straggler remains its
+		// pgid is briefly free and could in theory have been reused; closing
+		// that window needs pidfd/waitid(WNOWAIT), beyond the standard library.
 		p.reapMu.Lock()
 		_ = killGroup(p.cmd.Process) // reap stragglers; ESRCH means none
 		p.reaped = true
 		p.reapMu.Unlock()
 		p.release(p)
-		p.joinCopiers()
+		joinErr := p.joinCopiers()
+		defer func() {
+			if p.waitErr == nil {
+				if joinErr != nil {
+					p.waitErr = joinErr
+				} else {
+					p.waitErr = p.copyErr
+				}
+			}
+		}()
 		var exitErr *exec.ExitError
 		switch {
-		case p.cmd.ProcessState.Exited():
+		case p.cmd.ProcessState != nil && p.cmd.ProcessState.Exited():
 			// Real exit: the code says it all. exec reports ctx.Err() here
 			// if ctx was cancelled after the process had already finished.
 			if err != nil && !errors.As(err, &exitErr) && !errors.Is(err, p.ctx.Err()) {
@@ -302,15 +329,17 @@ func (p *process) Wait() (int, error) {
 
 // joinCopiers waits for the output copiers, closing the pipes if a
 // descendant outside the process group keeps them open past waitDelay.
-func (p *process) joinCopiers() {
+func (p *process) joinCopiers() error {
 	done := make(chan struct{})
 	go func() {
 		p.copiers.Wait()
 		close(done)
 	}()
+	var err error
 	select {
 	case <-done:
 	case <-time.After(waitDelay):
+		err = exec.ErrWaitDelay // output may be truncated
 		for _, f := range p.readers {
 			_ = f.Close()
 		}
@@ -319,6 +348,7 @@ func (p *process) joinCopiers() {
 	for _, f := range p.readers {
 		_ = f.Close()
 	}
+	return err
 }
 
 // Kill terminates the process and its whole process group. Killing an
@@ -341,9 +371,10 @@ func (p *process) Kill() error {
 // killGroup sends SIGKILL to the process group led by proc.
 func killGroup(proc *os.Process) error {
 	err := syscall.Kill(-proc.Pid, syscall.SIGKILL)
-	// ESRCH: no such group. EPERM: macOS reports this for a group whose only
-	// member is an unreaped zombie. Both mean the process is already gone.
-	if errors.Is(err, syscall.ESRCH) || errors.Is(err, syscall.EPERM) {
+	// ESRCH: no such group. EPERM on macOS: reported for a group whose only
+	// member is an unreaped zombie. Both mean the process is already gone. On
+	// other systems EPERM is a real permission failure and is returned.
+	if errors.Is(err, syscall.ESRCH) || (runtime.GOOS == "darwin" && errors.Is(err, syscall.EPERM)) {
 		return os.ErrProcessDone
 	}
 	return err
