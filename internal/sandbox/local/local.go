@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -128,9 +129,7 @@ func makeEnv(home string, extra map[string]string) []string {
 	if path, ok := os.LookupEnv("PATH"); ok {
 		env["PATH"] = path
 	}
-	for k, v := range extra {
-		env[k] = v
-	}
+	maps.Copy(env, extra)
 	env["HOME"] = home
 	out := make([]string, 0, len(env))
 	for k, v := range env {

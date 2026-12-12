@@ -151,7 +151,7 @@ func TestEnvIsolation(t *testing.T) {
 		t.Fatalf("code %d err %v", code, err)
 	}
 	got := map[string]string{}
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
 		if k, v, ok := strings.Cut(line, "="); ok {
 			got[k] = v
 		}
@@ -225,16 +225,14 @@ func TestConcurrentWrite(t *testing.T) {
 	line := strings.Repeat("x", 100) + "\n"
 	var wg sync.WaitGroup
 	for range writers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range perWriter {
 				if _, err := proc.Write([]byte(line)); err != nil {
 					t.Errorf("Write: %v", err)
 					return
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	_ = proc.CloseStdin()
