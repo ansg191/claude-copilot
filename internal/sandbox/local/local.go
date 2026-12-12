@@ -3,12 +3,28 @@ package local
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"time"
 
 	"github.com/ansg191/claude-copilot/internal/sandbox"
 )
 
-var _ sandbox.Provider = (*Provider)(nil)
+var (
+	_ sandbox.Provider = (*Provider)(nil)
+	_ sandbox.Sandbox  = (*localSandbox)(nil)
+	_ sandbox.Process  = (*process)(nil)
+)
+
+// waitDelay bounds how long Wait blocks on Stdout/Stderr copying after the
+// process itself has exited or been killed, so a grandchild that inherited
+// the pipes cannot hang Wait forever.
+const waitDelay = 5 * time.Second
 
 // Config holds settings for the local provider.
 type Config struct {
@@ -26,7 +42,8 @@ func LoadConfig() (Config, error) {
 
 // Provider runs processes on the host in a fresh temp dir under Root.
 // It does not isolate and is for development only. The child env is
-// StartRequest.Env plus the host PATH, with HOME set to the sandbox dir.
+// StartRequest.Env plus the host PATH, with HOME set to the sandbox dir;
+// entries in StartRequest.Env take precedence over those two defaults.
 type Provider struct{ cfg Config }
 
 // NewProvider returns a Provider using cfg.
@@ -35,6 +52,143 @@ func NewProvider(cfg Config) *Provider {
 }
 
 // Create makes a fresh temp dir under Root and returns a sandbox rooted there.
-func (p *Provider) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox, error) {
-	panic("TODO: create temp dir under Root and return a local sandbox (Start via exec.Cmd with StdinPipe)")
+func (p *Provider) Create(ctx context.Context, _ sandbox.Spec) (sandbox.Sandbox, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp(p.cfg.Root, "sandbox-")
+	if err != nil {
+		return nil, fmt.Errorf("create sandbox dir: %w", err)
+	}
+	return &localSandbox{dir: dir}, nil
+}
+
+// localSandbox is a sandbox backed by a directory on the host.
+type localSandbox struct{ dir string }
+
+// Start launches req.Args[0] with the sandbox dir (or req.Dir inside it) as
+// working directory. Args[0] is resolved against the host PATH. Dir must be
+// a local relative path: absolute paths and ".." escapes are rejected.
+// Symlinks inside the sandbox are not checked. A nil Stdout/Stderr discards
+// that stream. ctx cancellation kills the process.
+func (s *localSandbox) Start(ctx context.Context, req sandbox.StartRequest) (sandbox.Process, error) {
+	if len(req.Args) == 0 {
+		return nil, errors.New("start: empty Args")
+	}
+	dir, err := resolveDir(s.dir, req.Dir)
+	if err != nil {
+		return nil, err
+	}
+
+	cmd := exec.CommandContext(ctx, req.Args[0], req.Args[1:]...)
+	cmd.Dir = dir
+	cmd.Env = makeEnv(s.dir, req.Env)
+	cmd.Stdout = req.Stdout // nil => /dev/null
+	cmd.Stderr = req.Stderr
+	cmd.WaitDelay = waitDelay
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, fmt.Errorf("start: stdin pipe: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start %q: %w", req.Args[0], err)
+	}
+	return &process{ctx: ctx, cmd: cmd, stdin: stdin}, nil
+}
+
+// Destroy removes the sandbox dir. It is safe to call more than once.
+func (s *localSandbox) Destroy(context.Context) error {
+	return os.RemoveAll(s.dir)
+}
+
+// resolveDir joins rel onto root, rejecting absolute paths and any path that
+// escapes root lexically.
+func resolveDir(root, rel string) (string, error) {
+	if rel == "" {
+		return root, nil
+	}
+	if !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("start: dir %q escapes the sandbox", rel)
+	}
+	return filepath.Join(root, rel), nil
+}
+
+// makeEnv builds the child env: host PATH and HOME=home as defaults,
+// overridden by extra. The rest of the host env is never passed through.
+func makeEnv(home string, extra map[string]string) []string {
+	env := map[string]string{"HOME": home}
+	if path, ok := os.LookupEnv("PATH"); ok {
+		env["PATH"] = path
+	}
+	for k, v := range extra {
+		env[k] = v
+	}
+	out := make([]string, 0, len(env))
+	for k, v := range env {
+		out = append(out, k+"="+v)
+	}
+	return out
+}
+
+// process is a running local process.
+type process struct {
+	ctx   context.Context
+	cmd   *exec.Cmd
+	stdin io.WriteCloser
+
+	writeMu sync.Mutex // serializes Write so concurrent writes do not interleave
+
+	waitOnce sync.Once
+	exitCode int
+	waitErr  error
+}
+
+// Write sends p to the process's stdin. It is safe for concurrent use; each
+// call's bytes are written contiguously.
+func (p *process) Write(b []byte) (int, error) {
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+	return p.stdin.Write(b)
+}
+
+// CloseStdin signals EOF to the process. Calling it again is a no-op.
+func (p *process) CloseStdin() error {
+	err := p.stdin.Close()
+	if errors.Is(err, os.ErrClosed) {
+		return nil
+	}
+	return err
+}
+
+// Wait blocks until the process exits and Stdout/Stderr are fully written.
+// It returns the exit code; a non-zero code is not an error. If the process
+// was terminated by a signal (for example by Kill) the code is -1 and err is
+// nil, unless the start ctx was cancelled, in which case err is ctx.Err().
+// Wait may be called more than once; later calls return the same result.
+func (p *process) Wait() (int, error) {
+	p.waitOnce.Do(func() {
+		err := p.cmd.Wait()
+		p.exitCode = p.cmd.ProcessState.ExitCode()
+		var exitErr *exec.ExitError
+		switch {
+		case p.ctx.Err() != nil:
+			p.waitErr = p.ctx.Err()
+		case errors.As(err, &exitErr):
+			// Non-zero exit or signal: reported through the code.
+		default:
+			p.waitErr = err
+		}
+	})
+	return p.exitCode, p.waitErr
+}
+
+// Kill terminates the process. Killing an already-exited process is not an
+// error.
+func (p *process) Kill() error {
+	err := p.cmd.Process.Kill()
+	if errors.Is(err, os.ErrProcessDone) {
+		return nil
+	}
+	return err
 }

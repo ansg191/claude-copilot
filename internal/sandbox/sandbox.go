@@ -3,8 +3,12 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
+	"syscall"
 )
 
 // Provider creates sandboxes. Implementations: local (dev, no isolation);
@@ -67,6 +71,42 @@ type ExecResult struct {
 // Run runs one short command to completion: Start with buffered
 // Stdout/Stderr, Write req.Stdin, CloseStdin, Wait. It is a helper over any
 // Sandbox, not part of the provider interface.
+//
+// A non-zero exit code is not an error: it is returned in ExitCode with a
+// nil error. The error is non-nil only when the command could not be run to
+// completion: Start failed (zero ExecResult), writing stdin failed, or Wait
+// failed (for example ctx was cancelled). In the last two cases the result
+// holds whatever output was captured. A child that exits without reading all
+// of Stdin (a broken pipe) is not an error.
 func Run(ctx context.Context, sb Sandbox, req ExecRequest) (ExecResult, error) {
-	panic("TODO: start, feed stdin, close stdin, wait, return buffered output")
+	var stdout, stderr bytes.Buffer
+	proc, err := sb.Start(ctx, StartRequest{
+		Args:   req.Args,
+		Dir:    req.Dir,
+		Env:    req.Env,
+		Stdout: &stdout,
+		Stderr: &stderr,
+	})
+	if err != nil {
+		return ExecResult{}, err
+	}
+
+	var writeErr error
+	if len(req.Stdin) > 0 {
+		if _, err := proc.Write(req.Stdin); err != nil && !errors.Is(err, syscall.EPIPE) {
+			writeErr = fmt.Errorf("write stdin: %w", err)
+			_ = proc.Kill()
+		}
+	}
+	if err := proc.CloseStdin(); err != nil && writeErr == nil && !errors.Is(err, syscall.EPIPE) {
+		writeErr = fmt.Errorf("close stdin: %w", err)
+		_ = proc.Kill()
+	}
+
+	code, err := proc.Wait()
+	res := ExecResult{Stdout: stdout.Bytes(), Stderr: stderr.Bytes(), ExitCode: code}
+	if writeErr != nil {
+		return res, writeErr
+	}
+	return res, err
 }
