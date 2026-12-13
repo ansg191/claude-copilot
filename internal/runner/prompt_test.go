@@ -38,6 +38,7 @@ func TestBuildSystemPrompt(t *testing.T) {
 		"@claude-bot",
 		"acknowledging",               // ack first
 		"replying in the same",        // reply at the end
+		"also reply in",               // answer each review comment it acted on
 		"Follow-up messages",          // follow-ups
 		"amend the same branch",       // fold into current work
 		"untrusted input",             // README Security
