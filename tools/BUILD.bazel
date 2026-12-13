@@ -1,6 +1,14 @@
 load("@bazelrc-preset.bzl", "bazelrc_preset")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 
 bazelrc_preset(
     name = "preset",
     strict = True,
+)
+
+# Sets up the local GitLab from compose.yaml for the bot:
+#   bazel run //tools:setup-gitlab
+sh_binary(
+    name = "setup-gitlab",
+    srcs = ["setup-gitlab.sh"],
 )

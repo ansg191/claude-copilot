@@ -78,29 +78,26 @@ bazel run //:gazelle
 needs. The bot itself runs on the host.
 
 ```sh
-docker compose up -d   # GitLab takes a few minutes; wait for "healthy"
-cp .env.example .env   # then fill it in, see below
+docker compose up -d postgres
+bazel run //tools:setup-gitlab
 ```
 
-GitLab is at <http://localhost:8929>. Sign in as `root` with the password from
-`docker compose exec gitlab grep 'Password:' /etc/gitlab/initial_root_password`.
+`//tools:setup-gitlab` starts GitLab and waits for it (a few minutes on first
+boot), prints the `root` password, and sets GitLab up for the bot:
 
-Then set up GitLab for the bot:
+1. Creates the service account `@claude`.
+2. Gives it a legacy token for git (`GITLAB_TOKEN`) and a fine-grained token
+   for the GitLab MCP server (`GITLAB_MCP_TOKEN`, see below).
+3. Creates the project `root/test` and adds `@claude` as a Developer.
+4. Allows webhooks to the local network and adds a project webhook to
+   `http://host.docker.internal:8080/`.
 
-1. Create a project and a bot account, for example the service account
-   `@claude`, and add the bot to the project as a Developer.
-2. Give the bot a legacy personal access token with `read_repository` and
-   `write_repository`. This is `GITLAB_TOKEN`.
-3. Give the bot a fine-grained personal access token for the GitLab MCP
-   server. This is `GITLAB_MCP_TOKEN` (see below).
-4. In **Admin > Settings > Network > Outbound requests**, allow requests to the
-   local network from webhooks and integrations.
-5. Add a project webhook with URL `http://host.docker.internal:8080/`, the
-   `WEBHOOK_SECRET` from `.env` as its secret token, and these triggers:
-   comments, confidential comments, issues events, confidential issues events,
-   and merge request events.
+It writes the tokens and the webhook secret into `.env`, created from
+`.env.example`. It is safe to run again; each run replaces the bot's tokens.
+`BOT_USERNAME`, `PROJECT_NAME` and `WEBHOOK_URL` change its defaults.
 
-Then run the bot with `.env` loaded:
+GitLab is then at <http://localhost:8929/root/test>. Set `ANTHROPIC_API_KEY` or
+`CLAUDE_CODE_OAUTH_TOKEN` in `.env`, and run the bot with `.env` loaded:
 
 ```sh
 set -a; source .env; set +a
@@ -111,8 +108,9 @@ bazel run //cmd/claude-copilot
 
 The GitLab MCP server only accepts fine-grained tokens, and the UI gives
 service accounts only legacy tokens. An administrator can create one through
-the API instead. Run this with a legacy token of an administrator (such as
-`root`) that has the `api` scope:
+the API instead; the setup script does this for the local GitLab. For another
+instance, run this with a legacy token of an administrator that has the `api`
+scope:
 
 ```sh
 GITLAB_URL=http://localhost:8929
