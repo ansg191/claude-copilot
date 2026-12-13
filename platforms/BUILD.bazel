@@ -1,0 +1,26 @@
+package(default_visibility = ["//visibility:public"])
+
+# Target platforms for container images. The rules_go parents disable cgo,
+# so the Go binary cross-compiles without a C toolchain.
+
+platform(
+    name = "linux_amd64",
+    parents = ["@rules_go//go/toolchain:linux_amd64"],
+)
+
+platform(
+    name = "linux_arm64",
+    parents = ["@rules_go//go/toolchain:linux_arm64"],
+)
+
+# Linux on the host's CPU, for loading into a local Docker daemon on macOS
+# (Docker runs containers in a Linux VM). cgo_off keeps the Go build pure,
+# like the rules_go parents above.
+platform(
+    name = "host_docker",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@rules_go//go/toolchain:cgo_off",
+    ],
+    parents = ["@platforms//host"],
+)
