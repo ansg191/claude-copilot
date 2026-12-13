@@ -16,7 +16,7 @@ go_sdk.download(version = "1.27.5")
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_mod = "//:go.mod")
-use_repo(go_deps, "com_github_containerd_errdefs", "com_github_go_logr_logr", "com_github_jackc_pgx_v5", "com_github_moby_moby_api", "com_github_moby_moby_client", "com_github_pressly_goose_v3", "com_github_testcontainers_testcontainers_go", "com_github_testcontainers_testcontainers_go_modules_dind", "com_github_testcontainers_testcontainers_go_modules_postgres", "com_gitlab_gitlab_org_api_client_go_v3", "io_k8s_api", "io_k8s_apimachinery", "io_k8s_client_go", "io_k8s_sigs_agent_sandbox", "io_k8s_sigs_kind", "org_golang_google_grpc")
+use_repo(go_deps, "com_github_ai_openshell_sdk_go", "com_github_containerd_errdefs", "com_github_go_logr_logr", "com_github_jackc_pgx_v5", "com_github_moby_moby_api", "com_github_moby_moby_client", "com_github_pressly_goose_v3", "com_github_testcontainers_testcontainers_go", "com_github_testcontainers_testcontainers_go_modules_dind", "com_github_testcontainers_testcontainers_go_modules_postgres", "com_gitlab_gitlab_org_api_client_go_v3", "io_k8s_api", "io_k8s_apimachinery", "io_k8s_client_go", "io_k8s_sigs_agent_sandbox", "io_k8s_sigs_kind", "org_golang_google_grpc")
 
 sqlc = use_extension("//tools/sqlc:extensions.bzl", "sqlc")
 sqlc.toolchain(version = "1.31.1")

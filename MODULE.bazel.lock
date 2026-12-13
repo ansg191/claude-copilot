@@ -536,6 +536,11 @@
       ],
       "required_mod_files_v1": [
         {
+          "importpath": "github.com/ai-openshell/sdk-go",
+          "sha256": "19e1eb68b65beed6e4a122b31221887979d5dbfe487f6f15ad5ffd817ece1846",
+          "version": "v0.1.12"
+        },
+        {
           "importpath": "github.com/containerd/errdefs",
           "sha256": "a353bfe4f6beb16b6df0cd2245735c0ec94a92fc40e4846dd9191f9e166c9ce7",
           "version": "v1.0.0"

@@ -3,6 +3,7 @@ module github.com/ansg191/claude-copilot
 go 1.27.4
 
 require (
+	github.com/ai-openshell/sdk-go v0.1.12
 	github.com/containerd/errdefs v1.0.0
 	github.com/go-logr/logr v1.4.4
 	github.com/jackc/pgx/v5 v5.13.0

@@ -311,6 +311,86 @@ The in-cluster modes don't need the `pods/portforward` rule. For
 `router-port-forward`, it needs `list` on `endpointslices.discovery.k8s.io`
 and `create` on `pods/portforward` in the router's namespace instead.
 
+### OpenShell sandbox
+
+With `SANDBOX_KIND=openshell`, each job runs in a sandbox of its own on an
+[OpenShell](https://github.com/NVIDIA/OpenShell) gateway, version 0.1.12.
+For each job, claude-copilot creates a sandbox from the workload template
+named by `SANDBOX_OPENSHELL_TEMPLATE`, in `SANDBOX_OPENSHELL_WORKSPACE`
+(default `default`), runs git and Claude Code in it over the gateway's exec
+API, and deletes it when the job ends. Sandboxes are labelled
+`claude-copilot.sandbox`; after a crash, find leftovers with
+`openshell sandbox list --label-selector claude-copilot.sandbox`.
+
+You decide what a sandbox is. The template holds the image, its
+environment and its resources:
+
+```sh
+openshell sandbox template create claude-copilot \
+  --image ghcr.io/you/claude-sandbox:1.2.3 --cpu 1 --memory 4Gi
+```
+
+The image needs `sh`, git and Claude Code. On the Docker and Podman
+drivers it must not run as root: an image with no `USER` runs as UID 1000.
+The repo is cloned under the sandbox's working directory, `/sandbox`.
+
+The template sets no policy, so a sandbox gets the gateway's global policy,
+else a policy built into the image, else OpenShell's default, which denies
+all outbound traffic. With that default, git cannot reach GitLab and Claude
+Code cannot reach the Anthropic API. Apply a global policy
+(`openshell policy set --global --policy ./policy.yaml`) or build one into
+the image. OpenShell matches each rule to the binaries that make the
+connection, so list the paths of git's HTTPS helper and of Claude Code in
+your image. A sketch of the network part:
+
+```yaml
+network_policies:
+  gitlab:
+    endpoints:
+      - host: gitlab.example.com
+        port: 443
+    binaries:
+      - path: /usr/lib/git-core/git-remote-https
+  anthropic:
+    endpoints:
+      - host: api.anthropic.com
+        port: 443
+    binaries:
+      - path: /usr/local/bin/claude
+```
+
+See [Policies](https://github.com/NVIDIA/OpenShell/tree/main/docs/how-it-works/policies)
+for the rest of a policy file.
+
+claude-copilot reaches the gateway at `SANDBOX_OPENSHELL_GATEWAY`:
+`host:port` or `https://host:port` for TLS, verified against
+`SANDBOX_OPENSHELL_CA_FILE` (default: the system's roots), or
+`http://host:port` for a plaintext gateway on loopback. It authenticates
+in one of two ways:
+
+- OIDC client credentials: `SANDBOX_OPENSHELL_OIDC_ISSUER`,
+  `SANDBOX_OPENSHELL_OIDC_CLIENT_ID` and `SANDBOX_OPENSHELL_OIDC_CLIENT_SECRET`,
+  and optionally `SANDBOX_OPENSHELL_OIDC_AUDIENCE` and
+  `SANDBOX_OPENSHELL_OIDC_SCOPES` (space-separated). claude-copilot gets
+  and renews its tokens itself.
+- A bearer token in `SANDBOX_OPENSHELL_TOKEN`, sent as is. Someone else
+  has to renew it.
+
+Set one or the other; with neither, claude-copilot sends no credentials,
+which only a gateway with `allow_unauthenticated_users` accepts. Both need
+TLS. mTLS client certificates are not supported. The identity needs to
+create, read and delete sandboxes in the workspace.
+
+The job's secrets (its GitLab token and the Anthropic key) go to each
+process over its stdin, never into the template, the sandbox, or the
+command the gateway runs: the gateway logs the start of every command.
+
+Kill and a cancelled job close the process's exec stream, and the gateway
+then kills the process and everything it started, a moment later.
+
+Only the TLS listener with OIDC and with a token is covered by the tests,
+on the Docker driver.
+
 ### Job tokens
 
 The bot has no long-lived token. For each job, claude-copilot creates a
@@ -382,8 +462,8 @@ with the permissions of its bot account. Before deploying it:
 - Give the bot account the least access it needs. Don't make it an
   owner or admin. Each job's token can change only the job's project, but
   inside it the bot can do whatever its role allows.
-- Keep `GITLAB_ADMIN_TOKEN` to claude-copilot itself. The docker and k8s
-  sandboxes never see it; the local sandbox (`SANDBOX_KIND=local`) is not isolated from the
+- Keep `GITLAB_ADMIN_TOKEN` to claude-copilot itself. The docker, k8s and
+  openshell sandboxes never see it; the local sandbox (`SANDBOX_KIND=local`) is not isolated from the
   host, so use it only for development.
 - Run agent workspaces in a sandbox, isolated from the host and from each
   other.

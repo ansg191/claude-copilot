@@ -1,0 +1,42 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "openshell",
+    srcs = [
+        "openshell.go",
+        "process.go",
+    ],
+    importpath = "github.com/ansg191/claude-copilot/internal/sandbox/openshell",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//internal/sandbox",
+        "@com_github_ai_openshell_sdk_go//openshell/v1:openshell",
+        "@com_github_ai_openshell_sdk_go//openshell/v1/oidc",
+        "@com_github_ai_openshell_sdk_go//proto/datamodelv1",
+        "@com_github_ai_openshell_sdk_go//proto/openshellv1",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//credentials",
+        "@org_golang_google_grpc//credentials/insecure",
+        "@org_golang_google_grpc//keepalive",
+    ],
+)
+
+go_test(
+    name = "openshell_test",
+    # Starts an OpenShell gateway and a mock OIDC issuer on the host's
+    # Docker, with host networking, and each sandbox as two containers; the
+    # first run also pulls the OpenShell images, the issuer and alpine.
+    size = "large",
+    srcs = ["openshell_test.go"],
+    embed = [":openshell"],
+    # For pulling images.
+    tags = ["requires-network"],
+    deps = [
+        "//internal/sandbox",
+        "@com_github_ai_openshell_sdk_go//openshell/v1:openshell",
+        "@com_github_moby_moby_api//types/container",
+        "@com_github_moby_moby_client//:client",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//wait",
+    ],
+)
