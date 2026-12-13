@@ -87,104 +87,104 @@ type localSandbox struct {
 	procs     map[*process]struct{} // live processes, killed by Destroy
 }
 
-// Start launches req.Args[0] with the sandbox dir (or req.Dir inside it) as
-// working directory. Args[0] is resolved against the host PATH; a PATH in
-// req.Env does not affect that lookup. Start fails after Destroy, and for
-// env keys that are empty or contain '=' or NUL. Dir must be
-// a local relative path: absolute paths and ".." escapes are rejected.
-// Symlinks inside the sandbox are not checked. A nil Stdout/Stderr discards
-// that stream. ctx cancellation kills the process and its process group.
+// Start runs a process in the sandbox. Rules for this provider:
+//
+//   - Args[0] is looked up on the host PATH, not on a PATH in req.Env.
+//   - req.Dir must be a relative path inside the sandbox. Absolute paths and
+//     ".." escapes are rejected. Symlinks inside the sandbox are not checked.
+//   - req.Env keys must not be empty or contain '=' or NUL.
+//   - A nil Stdout or Stderr throws that output away.
+//   - Cancelling ctx kills the process and every process it started.
+//   - Start fails after Destroy.
 func (s *localSandbox) Start(ctx context.Context, req sandbox.StartRequest) (sandbox.Process, error) {
+	cmd, err := s.makeCmd(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	p := &process{ctx: ctx, cmd: cmd, release: s.forget}
+
+	// We connect the output with our own pipes, not exec's, so that Wait can
+	// kill the process group before waiting for the output (see Wait).
+	cmd.Stdout, err = p.pipeOutput(req.Stdout)
+	if err != nil {
+		p.abort()
+		return nil, err
+	}
+
+	cmd.Stderr, err = p.pipeOutput(req.Stderr)
+	if err != nil {
+		p.abort()
+		return nil, err
+	}
+
+	p.stdin, err = cmd.StdinPipe()
+	if err != nil {
+		p.abort()
+		return nil, fmt.Errorf("start: stdin pipe: %w", err)
+	}
+
+	if err := s.startTracked(p); err != nil {
+		p.abort()
+		return nil, err
+	}
+
+	// The child has its own copies of the pipe ends now.
+	p.closeChildEnds()
+	return p, nil
+}
+
+// makeCmd checks req and builds the command for it, without starting it.
+func (s *localSandbox) makeCmd(ctx context.Context, req sandbox.StartRequest) (*exec.Cmd, error) {
 	if len(req.Args) == 0 {
 		return nil, errors.New("start: empty Args")
 	}
+
 	dir, err := resolveDir(s.dir, req.Dir)
+	if err != nil {
+		return nil, err
+	}
+
+	env, err := makeEnv(s.dir, req.Env)
 	if err != nil {
 		return nil, err
 	}
 
 	cmd := exec.CommandContext(ctx, req.Args[0], req.Args[1:]...)
 	cmd.Dir = dir
-	env, err := makeEnv(s.dir, req.Env)
-	if err != nil {
-		return nil, err
-	}
 	cmd.Env = env
+
+	// Run the child in its own process group, and kill the whole group when
+	// ctx is cancelled, so processes it starts do not outlive it.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return killGroup(cmd.Process) }
 
-	// Output goes through our own pipes and copy goroutines (rather than
-	// exec's) so Wait can kill the process group before joining the copiers.
-	// A nil writer leaves the stream at /dev/null.
-	p := &process{ctx: ctx, cmd: cmd, release: func(p *process) {
-		s.mu.Lock()
-		delete(s.procs, p)
-		s.mu.Unlock()
-	}}
-	var childEnds []*os.File
-	closeAll := func() {
-		for _, f := range childEnds {
-			_ = f.Close()
-		}
-		for _, f := range p.readers {
-			_ = f.Close()
-		}
-	}
-	for _, o := range []struct {
-		dst io.Writer
-		set *io.Writer
-	}{{req.Stdout, &cmd.Stdout}, {req.Stderr, &cmd.Stderr}} {
-		if o.dst == nil {
-			continue
-		}
-		pr, pw, err := os.Pipe()
-		if err != nil {
-			closeAll()
-			return nil, fmt.Errorf("start: output pipe: %w", err)
-		}
-		*o.set = pw
-		childEnds = append(childEnds, pw)
-		p.readers = append(p.readers, pr)
-		p.copiers.Go(func() {
-			_, err := io.Copy(o.dst, pr)
-			// Close now so a failing writer gives the child EPIPE instead of
-			// leaving it blocked on a full pipe.
-			_ = pr.Close()
-			if err != nil && !errors.Is(err, os.ErrClosed) {
-				p.copyErrOnce.Do(func() { p.copyErr = fmt.Errorf("copy output: %w", err) })
-			}
-		})
+	return cmd, nil
+}
+
+// startTracked starts p and records it, so Destroy can kill it. The lock is
+// held while starting, so Destroy cannot miss the new process.
+func (s *localSandbox) startTracked(p *process) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.destroyed {
+		return errors.New("start: sandbox destroyed")
 	}
 
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		closeAll()
-		return nil, fmt.Errorf("start: stdin pipe: %w", err)
+	if err := p.cmd.Start(); err != nil {
+		return fmt.Errorf("start %q: %w", p.cmd.Args[0], err)
 	}
-	p.stdin = stdin
-	s.mu.Lock() // held across Start so Destroy cannot miss the new process
-	if s.destroyed {
-		s.mu.Unlock()
-		closeAll()
-		p.copiers.Wait()
-		return nil, errors.New("start: sandbox destroyed")
-	}
-	err = cmd.Start()
-	if err == nil {
-		s.procs[p] = struct{}{}
-	}
-	s.mu.Unlock()
-	for _, f := range childEnds { // the child holds its own copies now
-		_ = f.Close()
-	}
-	if err != nil {
-		for _, f := range p.readers {
-			_ = f.Close()
-		}
-		p.copiers.Wait()
-		return nil, fmt.Errorf("start %q: %w", req.Args[0], err)
-	}
-	return p, nil
+
+	s.procs[p] = struct{}{}
+	return nil
+}
+
+// forget stops tracking p. process.Wait calls it once p has exited.
+func (s *localSandbox) forget(p *process) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.procs, p)
 }
 
 // Destroy kills the process groups of all processes still running, then
@@ -242,9 +242,10 @@ type process struct {
 	cmd   *exec.Cmd
 	stdin io.WriteCloser
 
-	readers []*os.File // read ends of the output pipes
-	copiers sync.WaitGroup
-	release func(*process) // unregisters from the sandbox once reaped
+	readers   []*os.File // our ends of the output pipes
+	childEnds []*os.File // the child's ends, closed once the child starts
+	copiers   sync.WaitGroup
+	release   func(*process) // unregisters from the sandbox once reaped
 
 	copyErrOnce sync.Once
 	copyErr     error // first error from the caller's Stdout/Stderr writer
@@ -257,6 +258,57 @@ type process struct {
 	waitOnce sync.Once
 	exitCode int
 	waitErr  error
+}
+
+// pipeOutput makes a pipe for one output stream of the child and starts
+// copying it to dst. It returns the end to give the child. For a nil dst it
+// returns nil, which sends the output to /dev/null.
+func (p *process) pipeOutput(dst io.Writer) (io.Writer, error) {
+	if dst == nil {
+		return nil, nil
+	}
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, fmt.Errorf("start: output pipe: %w", err)
+	}
+
+	p.readers = append(p.readers, r)
+	p.childEnds = append(p.childEnds, w)
+	p.copiers.Go(func() { p.copyOutput(dst, r) })
+	return w, nil
+}
+
+// copyOutput copies the child's output from r to dst until the output ends.
+func (p *process) copyOutput(dst io.Writer, r *os.File) {
+	_, err := io.Copy(dst, r)
+
+	// Close now, so if dst fails the child gets EPIPE instead of blocking on
+	// a full pipe.
+	_ = r.Close()
+
+	if err != nil && !errors.Is(err, os.ErrClosed) {
+		p.copyErrOnce.Do(func() { p.copyErr = fmt.Errorf("copy output: %w", err) })
+	}
+}
+
+// closeChildEnds closes our copies of the child's pipe ends.
+func (p *process) closeChildEnds() {
+	for _, f := range p.childEnds {
+		_ = f.Close()
+	}
+}
+
+// abort cleans up after a process that failed to start.
+func (p *process) abort() {
+	p.closeChildEnds()
+	for _, f := range p.readers {
+		_ = f.Close()
+	}
+	if p.stdin != nil {
+		_ = p.stdin.Close()
+	}
+	p.copiers.Wait()
 }
 
 // Write sends p to the process's stdin. It is safe for concurrent use; each
