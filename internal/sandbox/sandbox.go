@@ -25,6 +25,13 @@ type Spec struct{}
 
 // Sandbox is an isolated working directory where processes run. The agent
 // session is one long-lived process; git commands are short ones (see Run).
+//
+// Files in the working directory persist across Start calls until Destroy:
+// the runner clones the repo with several git commands, then starts the
+// agent in that clone. Nothing else needs to persist (processes, env, HOME,
+// files outside the working directory). For a container provider, that
+// means one container per sandbox with Start as an exec into it, or at
+// least a volume per sandbox mounted at the working directory.
 type Sandbox interface {
 	// Start launches a process inside the sandbox. It runs until it exits,
 	// ctx is cancelled, or Process.Kill is called.
