@@ -41,15 +41,20 @@ func NewHandler(secret, botUsername string, s storage.Store) *Handler {
 	return &Handler{secret: secret, botUsername: botUsername, store: s}
 }
 
-// ServeHTTP handles one webhook delivery. It accepts only POST (405
-// otherwise), caps the body at maxBodyBytes (413), and rejects requests with a missing
-// or wrong X-Gitlab-Token (always, if no secret is configured), ignores event
-// kinds not in handledEvents, parses the rest with client-go's
-// gitlab.ParseWebhook (an unparseable body from an authenticated sender is
-// logged and acknowledged with 202), and submits a message when trigger.DetectJob matches. Storage joins
-// it to the target's active job or starts a new one. The message's dedup key
-// is the webhook-id header, else Idempotency-Key, else "". It responds 202 on
-// success.
+// ServeHTTP handles one webhook delivery, in this order:
+//
+//  1. Only POST is accepted (else 405).
+//  2. X-Gitlab-Token must match the secret (else 401). With no secret
+//     configured, every delivery is rejected.
+//  3. The body may be at most maxBodyBytes (else 413).
+//  4. Event kinds not in handledEvents are ignored.
+//  5. The event is parsed. A body we cannot parse is logged and ignored.
+//  6. If the event addresses the bot (trigger.DetectJob), the message goes to
+//     storage, which adds it to the target's active job or starts a new one.
+//     Its dedup key is the webhook-id header, else Idempotency-Key.
+//
+// A delivery that passes steps 1-3 gets 202, ignored or not, unless storing
+// its message fails (500).
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
