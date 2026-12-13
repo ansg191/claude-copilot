@@ -20,7 +20,7 @@ import (
 func createSandbox(t *testing.T) (sandbox.Sandbox, string) {
 	t.Helper()
 	root := t.TempDir()
-	sb, err := local.NewProvider(local.Config{Root: root}).Create(t.Context(), sandbox.Spec{})
+	sb, err := local.NewProvider(t.Context(), local.Config{Root: root}).Create(t.Context(), sandbox.Spec{})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -448,7 +448,7 @@ func TestRelativeRoot(t *testing.T) {
 	if err := os.Mkdir("sbx", 0o755); err != nil {
 		t.Fatal(err)
 	}
-	sb, err := local.NewProvider(local.Config{Root: "sbx"}).Create(t.Context(), sandbox.Spec{})
+	sb, err := local.NewProvider(t.Context(), local.Config{Root: "sbx"}).Create(t.Context(), sandbox.Spec{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,7 +515,7 @@ func TestDestroy(t *testing.T) {
 
 func TestCreateFreshDirs(t *testing.T) {
 	root := t.TempDir()
-	p := local.NewProvider(local.Config{Root: root})
+	p := local.NewProvider(t.Context(), local.Config{Root: root})
 	a, err := p.Create(t.Context(), sandbox.Spec{})
 	if err != nil {
 		t.Fatal(err)
@@ -533,7 +533,7 @@ func TestCreateFreshDirs(t *testing.T) {
 }
 
 func TestCreateBadRoot(t *testing.T) {
-	p := local.NewProvider(local.Config{Root: filepath.Join(t.TempDir(), "missing")})
+	p := local.NewProvider(t.Context(), local.Config{Root: filepath.Join(t.TempDir(), "missing")})
 	if _, err := p.Create(t.Context(), sandbox.Spec{}); err == nil {
 		t.Error("expected error for nonexistent root")
 	}

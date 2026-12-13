@@ -12,7 +12,7 @@ import (
 
 func newSandbox(t *testing.T) sandbox.Sandbox {
 	t.Helper()
-	sb, err := local.NewProvider(local.Config{Root: t.TempDir()}).Create(t.Context(), sandbox.Spec{})
+	sb, err := local.NewProvider(t.Context(), local.Config{Root: t.TempDir()}).Create(t.Context(), sandbox.Spec{})
 	if err != nil {
 		t.Fatal(err)
 	}

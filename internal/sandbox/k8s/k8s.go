@@ -84,7 +84,7 @@ type Provider struct {
 
 // NewProvider loads the kubeconfig and returns a Provider using cfg. It
 // does not contact the cluster yet.
-func NewProvider(cfg Config) (*Provider, error) {
+func NewProvider(ctx context.Context, cfg Config) (*Provider, error) {
 	if cfg.WarmPool == "" {
 		return nil, errors.New("k8s sandbox: empty warm pool")
 	}
@@ -127,7 +127,7 @@ func NewProvider(cfg Config) (*Provider, error) {
 	}
 	// New checks the options without contacting the cluster, so a bad
 	// setting fails here rather than at the first job.
-	if _, err := agentsandbox.New(context.Background(), opts); err != nil {
+	if _, err := agentsandbox.New(ctx, opts); err != nil {
 		return nil, fmt.Errorf("k8s sandbox: %w", err)
 	}
 	return &Provider{opts: opts}, nil

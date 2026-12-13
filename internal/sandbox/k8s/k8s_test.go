@@ -374,7 +374,7 @@ func makeProvider(t *testing.T) *Provider {
 	// NewProvider finds the cluster through KUBECONFIG, like kubectl, and
 	// the namespace through the kubeconfig's context.
 	t.Setenv("KUBECONFIG", providerKubeconfigPath)
-	p, err := NewProvider(Config{WarmPool: testWarmPool, SandboxdToken: testToken})
+	p, err := NewProvider(t.Context(), Config{WarmPool: testWarmPool, SandboxdToken: testToken})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -589,7 +589,7 @@ func TestKillAfterExitKeepsExitCode(t *testing.T) {
 
 func TestWrongTokenIsRejected(t *testing.T) {
 	t.Setenv("KUBECONFIG", providerKubeconfigPath)
-	p, err := NewProvider(Config{WarmPool: testWarmPool, SandboxdToken: "wrong"})
+	p, err := NewProvider(t.Context(), Config{WarmPool: testWarmPool, SandboxdToken: "wrong"})
 	if err != nil {
 		t.Fatal(err)
 	}

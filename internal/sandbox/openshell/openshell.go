@@ -105,7 +105,7 @@ type Provider struct {
 
 // NewProvider connects to the gateway and returns a Provider using cfg. It
 // does not call the gateway yet.
-func NewProvider(cfg Config) (*Provider, error) {
+func NewProvider(_ context.Context, cfg Config) (*Provider, error) {
 	if cfg.Gateway == "" {
 		return nil, errors.New("openshell sandbox: empty gateway")
 	}

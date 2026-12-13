@@ -340,7 +340,7 @@ func waitForHTTP(ctx context.Context, url string) error {
 
 // createTemplate creates testTemplate, like an operator would.
 func createTemplate(ctx context.Context) error {
-	p, err := NewProvider(makeConfig())
+	p, err := NewProvider(ctx, makeConfig())
 	if err != nil {
 		return err
 	}
@@ -427,7 +427,7 @@ func makeConfig() Config {
 
 func makeProvider(t *testing.T, cfg Config) *Provider {
 	t.Helper()
-	p, err := NewProvider(cfg)
+	p, err := NewProvider(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -898,7 +898,7 @@ func TestNewProviderConfigErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := NewProvider(tt.cfg); err == nil {
+			if _, err := NewProvider(t.Context(), tt.cfg); err == nil {
 				t.Error("NewProvider succeeded")
 			}
 		})

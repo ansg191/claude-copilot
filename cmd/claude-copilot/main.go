@@ -45,7 +45,7 @@ func main() {
 		log.Fatalf("migrate database: %v", err)
 	}
 
-	sandboxes, err := newSandboxProvider(cfg.SandboxKind)
+	sandboxes, err := newSandboxProvider(ctx, cfg.SandboxKind)
 	if err != nil {
 		log.Fatalf("create sandbox provider: %v", err)
 	}
@@ -89,32 +89,32 @@ func main() {
 // newSandboxProvider builds the sandbox provider named by kind. This is the
 // only place sandbox implementations are registered: adding a provider means
 // a new internal/sandbox/<name> package plus one case here.
-func newSandboxProvider(kind string) (sandbox.Provider, error) {
+func newSandboxProvider(ctx context.Context, kind string) (sandbox.Provider, error) {
 	switch kind {
 	case "local":
 		cfg, err := local.LoadConfig()
 		if err != nil {
 			return nil, fmt.Errorf("load local sandbox config: %w", err)
 		}
-		return local.NewProvider(cfg), nil
+		return local.NewProvider(ctx, cfg), nil
 	case "docker":
 		cfg, err := docker.LoadConfig()
 		if err != nil {
 			return nil, fmt.Errorf("load docker sandbox config: %w", err)
 		}
-		return docker.NewProvider(cfg)
+		return docker.NewProvider(ctx, cfg)
 	case "k8s":
 		cfg, err := k8s.LoadConfig()
 		if err != nil {
 			return nil, fmt.Errorf("load k8s sandbox config: %w", err)
 		}
-		return k8s.NewProvider(cfg)
+		return k8s.NewProvider(ctx, cfg)
 	case "openshell":
 		cfg, err := openshell.LoadConfig()
 		if err != nil {
 			return nil, fmt.Errorf("load openshell sandbox config: %w", err)
 		}
-		return openshell.NewProvider(cfg)
+		return openshell.NewProvider(ctx, cfg)
 	default:
 		return nil, fmt.Errorf("unknown sandbox kind %q", kind)
 	}

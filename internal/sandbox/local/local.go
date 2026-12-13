@@ -55,7 +55,7 @@ func LoadConfig() (Config, error) {
 type Provider struct{ cfg Config }
 
 // NewProvider returns a Provider using cfg.
-func NewProvider(cfg Config) *Provider {
+func NewProvider(_ context.Context, cfg Config) *Provider {
 	return &Provider{cfg: cfg}
 }
 

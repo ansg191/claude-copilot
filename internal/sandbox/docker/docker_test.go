@@ -78,7 +78,7 @@ func makeProvider(t *testing.T) *Provider {
 	// after the test, so testcontainers still reaches the host daemon in
 	// TestMain.
 	t.Setenv("DOCKER_HOST", dockerHost)
-	p, err := NewProvider(Config{Image: testImage, Workdir: "/workspace"})
+	p, err := NewProvider(t.Context(), Config{Image: testImage, Workdir: "/workspace"})
 	if err != nil {
 		t.Fatal(err)
 	}

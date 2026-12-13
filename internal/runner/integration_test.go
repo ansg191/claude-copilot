@@ -108,7 +108,7 @@ func TestRunJobLocalSandbox(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			sandboxRoot := t.TempDir()
 			inbox := &fakeInbox{t: t, steps: []inboxStep{{msgs: []job.Message{mention("alice", "go")}}, {closed: true}}}
-			r := NewRunner(local.NewProvider(local.Config{Root: sandboxRoot}), agent.NewClaudeCode([]string{script}, "", 0), inbox, &fakeTokens{}, testOpts)
+			r := NewRunner(local.NewProvider(t.Context(), local.Config{Root: sandboxRoot}), agent.NewClaudeCode([]string{script}, "", 0), inbox, &fakeTokens{}, testOpts)
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			o, err := r.RunJob(ctx, tc.j)
@@ -195,7 +195,7 @@ func TestRunJobRejectsBadRefs(t *testing.T) {
 	for _, name := range []string{"a..b", "x:y", "has space", "star*", "@{-1}", "a~1", "q?", "end.lock", "ctl\x01"} {
 		t.Run(name, func(t *testing.T) {
 			inbox := &fakeInbox{t: t}
-			r := NewRunner(local.NewProvider(local.Config{Root: t.TempDir()}), agent.NewClaudeCode([]string{"claude"}, "", 0), inbox, &fakeTokens{}, testOpts)
+			r := NewRunner(local.NewProvider(t.Context(), local.Config{Root: t.TempDir()}), agent.NewClaudeCode([]string{"claude"}, "", 0), inbox, &fakeTokens{}, testOpts)
 			j := job.Job{Target: job.Target{Kind: job.TargetMergeRequest, IID: 1}, CloneURL: "file:///nonexistent",
 				Ref: "refs/merge-requests/1/head", SourceBranch: name, TargetBranch: "main"}
 			_, err := r.RunJob(context.Background(), j)

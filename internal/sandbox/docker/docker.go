@@ -87,7 +87,7 @@ type Provider struct {
 
 // NewProvider connects to the Docker daemon named by the Docker env vars and
 // returns a Provider using cfg. It does not contact the daemon yet.
-func NewProvider(cfg Config) (*Provider, error) {
+func NewProvider(_ context.Context, cfg Config) (*Provider, error) {
 	if cfg.Image == "" {
 		return nil, errors.New("docker sandbox: empty image")
 	}
