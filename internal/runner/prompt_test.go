@@ -226,7 +226,7 @@ func TestBuildMCPConfig(t *testing.T) {
 }
 
 func TestAllowedTools(t *testing.T) {
-	want := []string{"Read", "Edit", "Write", "Glob", "Grep", "Bash", "mcp__gitlab__*"}
+	want := []string{"Read", "Edit", "Write", "Glob", "Grep", "Bash", "WebSearch", "WebFetch", "mcp__gitlab__*"}
 	if !reflect.DeepEqual(allowedTools, want) {
 		t.Errorf("allowedTools = %q, want %q", allowedTools, want)
 	}

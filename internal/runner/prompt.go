@@ -121,6 +121,15 @@ func makeFence(body string) string {
 	return strings.Repeat("`", max(3, longest+1))
 }
 
-// allowedTools is the one tool set for every job: file read/edit tools, Bash,
-// and mcp__gitlab__*.
-var allowedTools = []string{"Read", "Edit", "Write", "Glob", "Grep", "Bash", "mcp__gitlab__*"}
+// allowedTools is the one tool set for every job: file tools, Bash, web
+// search and fetch, and the GitLab MCP tools.
+//
+// This list is not the security boundary. Bash alone can read the env
+// (which holds the tokens) and reach the network, so keeping secrets in
+// is the sandbox's job (network limits), not this list's.
+var allowedTools = []string{
+	"Read", "Edit", "Write", "Glob", "Grep",
+	"Bash",
+	"WebSearch", "WebFetch",
+	"mcp__gitlab__*",
+}
