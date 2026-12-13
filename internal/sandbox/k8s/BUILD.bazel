@@ -1,0 +1,56 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "k8s",
+    srcs = [
+        "k8s.go",
+        "process.go",
+    ],
+    importpath = "github.com/ansg191/claude-copilot/internal/sandbox/k8s",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//internal/sandbox",
+        "@io_k8s_api//core/v1:core",
+        "@io_k8s_apimachinery//pkg/api/errors",
+        "@io_k8s_apimachinery//pkg/api/meta",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_client_go//kubernetes",
+        "@io_k8s_client_go//kubernetes/scheme",
+        "@io_k8s_client_go//rest",
+        "@io_k8s_client_go//tools/clientcmd",
+        "@io_k8s_client_go//tools/remotecommand",
+        "@io_k8s_client_go//util/exec",
+        "@io_k8s_sigs_agent_sandbox//api/v1beta1",
+        "@io_k8s_sigs_agent_sandbox//clients/k8s/clientset/versioned",
+        "@io_k8s_streaming//pkg/httpstream",
+    ],
+)
+
+go_test(
+    name = "k8s_test",
+    # Creates a kind cluster on the host's Docker, installs agent-sandbox
+    # into it from GitHub, and pulls alpine; the first run also pulls the
+    # kind node image.
+    size = "large",
+    srcs = ["k8s_test.go"],
+    embed = [":k8s"],
+    # For downloading the agent-sandbox manifest.
+    tags = ["requires-network"],
+    deps = [
+        "//internal/sandbox",
+        "@io_k8s_apimachinery//pkg/api/errors",
+        "@io_k8s_apimachinery//pkg/api/meta",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1/unstructured",
+        "@io_k8s_apimachinery//pkg/util/yaml",
+        "@io_k8s_client_go//discovery",
+        "@io_k8s_client_go//discovery/cached/memory",
+        "@io_k8s_client_go//dynamic",
+        "@io_k8s_client_go//kubernetes",
+        "@io_k8s_client_go//rest",
+        "@io_k8s_client_go//restmapper",
+        "@io_k8s_client_go//tools/clientcmd",
+        "@io_k8s_client_go//util/exec",
+        "@io_k8s_sigs_kind//pkg/cluster",
+    ],
+)

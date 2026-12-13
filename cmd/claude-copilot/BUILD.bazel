@@ -16,6 +16,7 @@ go_library(
         "//internal/runner",
         "//internal/sandbox",
         "//internal/sandbox/docker",
+        "//internal/sandbox/k8s",
         "//internal/sandbox/local",
         "//internal/storage/postgres",
         "//internal/webhook",

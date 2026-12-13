@@ -12,7 +12,8 @@ import (
 )
 
 // Provider creates sandboxes. Implementations: local (dev, no isolation),
-// docker (a container per process); later openshell, ... Provider-wide settings (image, policy, limits,
+// docker (a container per process), k8s (a pod per sandbox, via
+// agent-sandbox); later openshell, ... Provider-wide settings (image, policy, limits,
 // root dir) belong to each provider's own Config, not to Spec.
 type Provider interface {
 	// Create makes a new sandbox for one job.

@@ -23,7 +23,7 @@ type Config struct {
 	Model            string        // CLAUDE_MODEL
 	MaxTurns         int           // CLAUDE_MAX_TURNS, default 50
 	ClaudeCommand    []string      // CLAUDE_COMMAND, default {"claude"}
-	SandboxKind      string        // SANDBOX_KIND, default "local"
+	SandboxKind      string        // SANDBOX_KIND: local, docker or k8s; default "local"
 	Workers          int           // WORKERS, default 2: max jobs (Claude sessions) running at once in this process
 	PollInterval     time.Duration // POLL_INTERVAL, default 1s: idle wait between job claims
 	LeaseTimeout     time.Duration // LEASE_TIMEOUT, default 2m: a running job with no heartbeat this long is dead

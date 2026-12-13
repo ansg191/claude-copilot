@@ -20,6 +20,7 @@ import (
 	"github.com/ansg191/claude-copilot/internal/runner"
 	"github.com/ansg191/claude-copilot/internal/sandbox"
 	"github.com/ansg191/claude-copilot/internal/sandbox/docker"
+	"github.com/ansg191/claude-copilot/internal/sandbox/k8s"
 	"github.com/ansg191/claude-copilot/internal/sandbox/local"
 	"github.com/ansg191/claude-copilot/internal/storage/postgres"
 	"github.com/ansg191/claude-copilot/internal/webhook"
@@ -101,6 +102,12 @@ func newSandboxProvider(kind string) (sandbox.Provider, error) {
 			return nil, fmt.Errorf("load docker sandbox config: %w", err)
 		}
 		return docker.NewProvider(cfg)
+	case "k8s":
+		cfg, err := k8s.LoadConfig()
+		if err != nil {
+			return nil, fmt.Errorf("load k8s sandbox config: %w", err)
+		}
+		return k8s.NewProvider(cfg)
 	default:
 		return nil, fmt.Errorf("unknown sandbox kind %q", kind)
 	}

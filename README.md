@@ -135,6 +135,30 @@ set -a; source .env; set +a
 bazel run //cmd/claude-copilot
 ```
 
+### Kubernetes sandbox
+
+With `SANDBOX_KIND=k8s`, each job runs in a pod of its own, managed by
+[agent-sandbox](https://agent-sandbox.sigs.k8s.io/). Install its controller
+in the cluster first:
+
+```sh
+kubectl apply -f https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.14/sandbox.yaml
+```
+
+claude-copilot finds the cluster the way kubectl does: `KUBECONFIG`, then
+`~/.kube/config`, then the service account of the pod it runs in. It makes
+the pods in `SANDBOX_K8S_NAMESPACE` (default: the kubeconfig's namespace),
+so it needs permission there to create, get and delete
+`sandboxes.agents.x-k8s.io`, and to create and get `pods/exec`.
+
+The pods run `SANDBOX_K8S_IMAGE`, which must be set and needs `sh` and
+`sleep`. The image gets the job's secrets, so give its full name with the
+registry, for example `ghcr.io/you/claude-sandbox:1.2.3`. A short name such
+as `sbx/claude` would be pulled from Docker Hub. A node pulls the image only
+if it does not have it yet, so pin a tag or digest. The repository is cloned into `SANDBOX_K8S_WORKDIR` (default
+`/home/agent/workspace`), an empty volume that lives as long as the pod.
+Sandbox pods get no Kubernetes service account token.
+
 ### Job tokens
 
 The bot has no long-lived token. For each job, claude-copilot creates a
@@ -206,8 +230,8 @@ with the permissions of its bot account. Before deploying it:
 - Give the bot account the least access it needs. Don't make it an
   owner or admin. Each job's token can change only the job's project, but
   inside it the bot can do whatever its role allows.
-- Keep `GITLAB_ADMIN_TOKEN` to claude-copilot itself. The docker sandbox never
-  sees it; the local sandbox (`SANDBOX_KIND=local`) is not isolated from the
+- Keep `GITLAB_ADMIN_TOKEN` to claude-copilot itself. The docker and k8s
+  sandboxes never see it; the local sandbox (`SANDBOX_KIND=local`) is not isolated from the
   host, so use it only for development.
 - Run agent workspaces in a sandbox, isolated from the host and from each
   other.
