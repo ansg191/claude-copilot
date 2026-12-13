@@ -113,7 +113,7 @@ func TestDir(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "sub", "dir"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	real, err := filepath.EvalSymlinks(root)
+	resolved, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,10 +122,10 @@ func TestDir(t *testing.T) {
 		dir  string
 		want string
 	}{
-		{"empty is workdir", "", real},
-		{"dot is workdir", ".", real},
-		{"subdir", "sub/dir", filepath.Join(real, "sub", "dir")},
-		{"inner dotdot stays inside", "sub/../sub", filepath.Join(real, "sub")},
+		{"empty is workdir", "", resolved},
+		{"dot is workdir", ".", resolved},
+		{"subdir", "sub/dir", filepath.Join(resolved, "sub", "dir")},
+		{"inner dotdot stays inside", "sub/../sub", filepath.Join(resolved, "sub")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -332,7 +332,7 @@ func TestGroupKill(t *testing.T) {
 				}
 			}
 			tt.stop(cancel, proc)
-			waitWithTimeout(t, proc)
+			_, _ = waitWithTimeout(t, proc)
 			waitDead(t, pid)
 		})
 	}
@@ -452,7 +452,7 @@ func TestRelativeRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sb.Destroy(t.Context())
+	defer func() { _ = sb.Destroy(t.Context()) }()
 	out, _, _, err := runCmd(t, sb, sandbox.StartRequest{Args: []string{"sh", "-c", "echo $HOME"}})
 	if err != nil {
 		t.Fatal(err)
@@ -524,8 +524,8 @@ func TestCreateFreshDirs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer a.Destroy(t.Context())
-	defer b.Destroy(t.Context())
+	defer func() { _ = a.Destroy(t.Context()) }()
+	defer func() { _ = b.Destroy(t.Context()) }()
 	entries, _ := os.ReadDir(root)
 	if len(entries) != 2 {
 		t.Errorf("got %d dirs under root, want 2", len(entries))

@@ -43,7 +43,7 @@ func (f *fakeSandbox) Start(ctx context.Context, req sandbox.StartRequest) (sand
 	go func() {
 		select {
 		case <-ctx.Done():
-			p.Kill()
+			_ = p.Kill()
 		case <-p.done:
 		}
 	}()
@@ -71,7 +71,7 @@ type fakeProc struct {
 
 func (p *fakeProc) runFake(req sandbox.StartRequest, f *fakeSandbox) {
 	defer close(p.done)
-	defer p.stdinR.Close() // later writes fail, like EPIPE
+	defer func() { _ = p.stdinR.Close() }() // later writes fail, like EPIPE
 	br := bufio.NewReader(p.stdinR)
 	for {
 		line, err := br.ReadString('\n')
@@ -92,13 +92,13 @@ func (p *fakeProc) runFake(req sandbox.StartRequest, f *fakeSandbox) {
 		p.mu.Unlock()
 		out, exit := f.respond(line)
 		for _, o := range out {
-			io.WriteString(req.Stdout, o+"\n")
+			_, _ = io.WriteString(req.Stdout, o+"\n")
 		}
 		if exit {
 			break
 		}
 	}
-	io.WriteString(req.Stderr, f.stderr)
+	_, _ = io.WriteString(req.Stderr, f.stderr)
 	p.code = f.exitCode
 }
 
@@ -107,7 +107,7 @@ func (p *fakeProc) CloseStdin() error           { return p.stdinW.Close() }
 func (p *fakeProc) Kill() error {
 	p.kill.Do(func() {
 		close(p.killed)
-		p.stdinW.CloseWithError(errKilled) // the reader sees errKilled
+		_ = p.stdinW.CloseWithError(errKilled) // the reader sees errKilled
 	})
 	return nil
 }
@@ -448,8 +448,8 @@ func TestCloseExitStatus(t *testing.T) {
 
 func TestTailBuffer(t *testing.T) {
 	tb := &tailBuffer{max: 5}
-	io.WriteString(tb, "abc")
-	io.WriteString(tb, "defgh")
+	_, _ = io.WriteString(tb, "abc")
+	_, _ = io.WriteString(tb, "defgh")
 	if got := tb.String(); got != "defgh" {
 		t.Errorf("tail = %q, want defgh", got)
 	}

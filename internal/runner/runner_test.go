@@ -54,7 +54,7 @@ type fakeProvider struct {
 	createErr error
 }
 
-func (p *fakeProvider) Create(ctx context.Context, _ sandbox.Spec) (sandbox.Sandbox, error) {
+func (p *fakeProvider) Create(_ context.Context, _ sandbox.Spec) (sandbox.Sandbox, error) {
 	if p.createErr != nil {
 		return nil, p.createErr
 	}
@@ -88,7 +88,7 @@ func (f *fakeSandbox) Start(ctx context.Context, req sandbox.StartRequest) (sand
 			code, stderr = f.gitExit(req.Args[1:])
 		}
 		if req.Stderr != nil {
-			io.WriteString(req.Stderr, stderr)
+			_, _ = io.WriteString(req.Stderr, stderr)
 		}
 		return &gitProc{code: code}, nil
 	}
@@ -102,7 +102,7 @@ func (f *fakeSandbox) Start(ctx context.Context, req sandbox.StartRequest) (sand
 	go func() {
 		select {
 		case <-ctx.Done():
-			p.Kill()
+			_ = p.Kill()
 		case <-p.done:
 		}
 	}()
@@ -183,7 +183,7 @@ type fakeProc struct {
 
 func (p *fakeProc) run(req sandbox.StartRequest, script claudeScript, eofExit int) {
 	defer close(p.done)
-	defer p.stdinR.Close()
+	defer func() { _ = p.stdinR.Close() }()
 	br := bufio.NewReader(p.stdinR)
 	for n := 0; ; n++ {
 		line, err := br.ReadString('\n')
@@ -210,7 +210,7 @@ func (p *fakeProc) run(req sandbox.StartRequest, script claudeScript, eofExit in
 		p.gotLine <- n
 		out, act := script(n, msg.Message.Content)
 		for _, o := range out {
-			io.WriteString(req.Stdout, o+"\n")
+			_, _ = io.WriteString(req.Stdout, o+"\n")
 		}
 		switch act {
 		case actExit:
@@ -231,7 +231,7 @@ func (p *fakeProc) Kill() error {
 		p.wasKill = true
 		p.mu.Unlock()
 		close(p.killed)
-		p.stdinW.CloseWithError(errKilled)
+		_ = p.stdinW.CloseWithError(errKilled)
 	})
 	return nil
 }
@@ -269,7 +269,7 @@ type fakeInbox struct {
 	calls int
 }
 
-func (f *fakeInbox) NextMessages(ctx context.Context, jobID int64) ([]job.Message, error) {
+func (f *fakeInbox) NextMessages(_ context.Context, _ int64) ([]job.Message, error) {
 	f.mu.Lock()
 	n := f.calls
 	f.calls++
@@ -487,7 +487,7 @@ func TestRunJobOneTurn(t *testing.T) {
 	if !ok {
 		t.Fatal("agent not started")
 	}
-	if req.Dir != repoDir || req.Dir == "" {
+	if req.Dir != repoDir {
 		t.Errorf("agent Dir = %q, want %q", req.Dir, repoDir)
 	}
 	for k, v := range map[string]string{

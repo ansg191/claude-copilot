@@ -181,7 +181,7 @@ func (s *Session) waitProcess(pw *io.PipeWriter) {
 	code, err := s.proc.Wait()
 	s.exitCode, s.waitErr = code, err
 	close(s.exited)
-	pw.Close()
+	_ = pw.Close() // a PipeWriter's Close always returns nil
 }
 
 // decodeEvents reads newline-delimited JSON events from r and queues the
