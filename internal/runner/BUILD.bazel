@@ -6,6 +6,12 @@ go_library(
         "prompt.go",
         "runner.go",
     ],
+    embedsrcs = [
+        "prompts/first.tmpl",
+        "prompts/followup.tmpl",
+        "prompts/messages.tmpl",
+        "prompts/system.tmpl",
+    ],
     importpath = "github.com/ansg191/claude-copilot/internal/runner",
     visibility = ["//:__subpackages__"],
     deps = [
