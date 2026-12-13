@@ -49,11 +49,13 @@ const (
 	StatusFailed Status = "failed"
 )
 
-// Job is one agent session on a target. At most one job per target is
-// queued or running at a time; per-request data lives in Message.
+// Job is one agent session on a target, serving one user. At most one job per
+// target and user is queued or running at a time, and at most one job per
+// target is running; per-request data lives in Message.
 type Job struct {
 	ID           int64 // assigned by storage
 	Target       Target
+	Author       string // the user whose messages the job serves; set by storage from the first message
 	ProjectPath  string // "group/project"
 	CloneURL     string // target project's HTTPS clone URL
 	Ref          string // issues: default branch; MRs: refs/merge-requests/<iid>/head (works for forks)

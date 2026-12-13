@@ -31,7 +31,10 @@ go_library(
 go_library(
     name = "postgres",
     srcs = ["postgres.go"],
-    embedsrcs = ["migrations/00001_create_jobs.sql"],
+    embedsrcs = [
+        "migrations/00001_create_jobs.sql",
+        "migrations/00002_job_author.sql",
+    ],
     importpath = "github.com/ansg191/claude-copilot/internal/storage/postgres",
     visibility = ["//:__subpackages__"],
     deps = [

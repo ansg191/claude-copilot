@@ -63,9 +63,9 @@ func NewHandler(secret, botUsername string, s storage.Store, checker TriggerChec
 //  6. If the event addresses the bot (trigger.DetectJob), the checker decides
 //     whether its author may trigger the bot in the project. If not, the
 //     event is logged and ignored, without a reply.
-//  7. The message goes to storage, which adds it to the target's active job
-//     or starts a new one. Its dedup key is the webhook-id header, else
-//     Idempotency-Key.
+//  7. The message goes to storage, which adds it to the active job of the
+//     target and author or starts a new one. Its dedup key is the
+//     webhook-id header, else Idempotency-Key.
 //
 // A delivery that passes steps 1-3 gets 202, ignored or not, unless the
 // check or storing its message fails (500, so GitLab redelivers it).

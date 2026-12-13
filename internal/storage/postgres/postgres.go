@@ -45,7 +45,7 @@ var (
 
 var (
 	// errRetry asks SubmitMessage to restart its transaction: a concurrent
-	// transaction changed the target's active job between two statements. The
+	// transaction changed the active job between two statements. The
 	// window is narrow (another job for the target is created and then moved to
 	// finishing between InsertActiveJob and the fallback LockActiveJob), so the
 	// retry is defensive; a second failure surfaces as an error and GitLab
@@ -131,11 +131,12 @@ func (s *Store) Migrate(ctx context.Context) error {
 	return nil
 }
 
-// SubmitMessage adds a message to its target's active job, creating the job
-// if needed. See storage.Store for the full behavior.
+// SubmitMessage adds a message to the active job of its target and author,
+// creating the job if needed. See storage.Store for the full behavior.
 //
-// Another submit for the same target can change things halfway through our
-// transaction. When that happens, we run the whole transaction again, once.
+// Another submit for the same target and author can change things halfway
+// through our transaction. When that happens, we run the whole transaction
+// again, once.
 func (s *Store) SubmitMessage(ctx context.Context, j job.Job, m job.Message, deliveryID string) (storage.SubmitResult, error) {
 	res, err := s.submitMessageTx(ctx, j, m, deliveryID)
 	if isUniqueViolation(err) || errors.Is(err, errRetry) {
@@ -173,6 +174,7 @@ func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, d
 			ProjectID:  j.Target.ProjectID,
 			TargetKind: kind,
 			TargetIid:  j.Target.IID,
+			Author:     m.Author,
 		}
 		active, err := q.LockActiveJob(ctx, lockParams)
 		found := err == nil
@@ -196,6 +198,7 @@ func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, d
 				ProjectID:    j.Target.ProjectID,
 				TargetKind:   kind,
 				TargetIid:    j.Target.IID,
+				Author:       m.Author,
 				ProjectPath:  j.ProjectPath,
 				CloneUrl:     j.CloneURL,
 				Ref:          j.Ref,
@@ -257,8 +260,9 @@ func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, d
 	return res, nil
 }
 
-// ClaimJob expires dead jobs, then takes the oldest queued job and marks it
-// running. It returns storage.ErrQueueEmpty when no job is queued.
+// ClaimJob expires dead jobs, then takes the oldest queued job whose target
+// has no running job and marks it running. It returns storage.ErrQueueEmpty
+// when there is no such job.
 func (s *Store) ClaimJob(ctx context.Context) (job.Job, error) {
 	var (
 		row   sqlcdb.Job
@@ -290,6 +294,12 @@ func (s *Store) ClaimJob(ctx context.Context) (job.Job, error) {
 		found = true
 		return nil
 	})
+
+	if isUniqueViolation(err) {
+		// Another worker claimed a job of the same target at the same time.
+		// Ours waits until that one is done.
+		return job.Job{}, storage.ErrQueueEmpty
+	}
 
 	if err != nil {
 		return job.Job{}, fmt.Errorf("postgres: claim job: %w", err)
@@ -503,6 +513,7 @@ func decodeJob(r sqlcdb.Job) (job.Job, error) {
 	return job.Job{
 		ID:           r.ID,
 		Target:       job.Target{ProjectID: r.ProjectID, Kind: kind, IID: r.TargetIid},
+		Author:       r.Author,
 		ProjectPath:  r.ProjectPath,
 		CloneURL:     r.CloneUrl,
 		Ref:          r.Ref,

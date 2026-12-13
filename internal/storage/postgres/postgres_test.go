@@ -117,6 +117,18 @@ func submitMessage(t *testing.T, s *Store, iid int64, body, deliveryID string) s
 	return res
 }
 
+// submitAs submits a mention on target iid by author.
+func submitAs(t *testing.T, s *Store, iid int64, author string) storage.SubmitResult {
+	t.Helper()
+	m := makeMention("hi from " + author)
+	m.Author = author
+	res, err := s.SubmitMessage(context.Background(), makeJob(iid), m, "")
+	if err != nil {
+		t.Fatalf("SubmitMessage(%d) by %s: %v", iid, author, err)
+	}
+	return res
+}
+
 func claimJob(t *testing.T, s *Store) job.Job {
 	t.Helper()
 	j, err := s.ClaimJob(context.Background())
@@ -323,6 +335,90 @@ func TestClaimJob(t *testing.T) {
 	}
 	if got := queryInt(t, s, "SELECT count(*) FROM jobs WHERE started_at IS NULL OR heartbeat_at IS NULL"); got != 0 {
 		t.Errorf("claimed jobs missing started_at/heartbeat_at: %d", got)
+	}
+}
+
+func TestSubmitMessageSeparatesAuthors(t *testing.T) {
+	s := openTestStore(t)
+
+	alice := submitAs(t, s, 1, "alice")
+	bob := submitAs(t, s, 1, "bob")
+	if !bob.CreatedJob || bob.JobID == alice.JobID {
+		t.Fatalf("bob's submit = %+v; want a new job, not alice's job %d", bob, alice.JobID)
+	}
+	if again := submitAs(t, s, 1, "bob"); again.CreatedJob || again.JobID != bob.JobID {
+		t.Errorf("bob's second submit = %+v; want appended to job %d", again, bob.JobID)
+	}
+	for id, want := range map[int64]string{alice.JobID: "alice", bob.JobID: "bob"} {
+		var got string
+		if err := s.pool.QueryRow(context.Background(), "SELECT author FROM jobs WHERE id = $1", id).Scan(&got); err != nil {
+			t.Fatalf("job author: %v", err)
+		}
+		if got != want {
+			t.Errorf("author of job %d = %q; want %q", id, got, want)
+		}
+	}
+}
+
+// TestClaimJobOneRunningPerTarget checks that a queued job waits while
+// another job of its target runs, and that jobs of other targets don't.
+func TestClaimJobOneRunningPerTarget(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+
+	alice := submitAs(t, s, 1, "alice")
+	bob := submitAs(t, s, 1, "bob")
+	carol := submitAs(t, s, 2, "carol")
+
+	if j := claimJob(t, s); j.ID != alice.JobID || j.Author != "alice" {
+		t.Fatalf("first claim = job %d by %q; want alice's job %d", j.ID, j.Author, alice.JobID)
+	}
+	if j := claimJob(t, s); j.ID != carol.JobID {
+		t.Fatalf("second claim = job %d; want carol's job %d on the other target", j.ID, carol.JobID)
+	}
+	if _, err := s.ClaimJob(ctx); !errors.Is(err, storage.ErrQueueEmpty) {
+		t.Fatalf("claim while alice's job runs on the target = %v; want ErrQueueEmpty", err)
+	}
+
+	// Once alice's job stops running (here: finishing), bob's job can run.
+	takeMessages(t, s, alice.JobID)
+	if _, closed := takeMessages(t, s, alice.JobID); !closed {
+		t.Fatalf("alice's job not closed")
+	}
+	if j := claimJob(t, s); j.ID != bob.JobID || j.Author != "bob" {
+		t.Fatalf("claim after alice's job = job %d by %q; want bob's job %d", j.ID, j.Author, bob.JobID)
+	}
+}
+
+// TestClaimJobRacesClaimOnSameTarget: another worker claims alice's job,
+// uncommitted, while ClaimJob claims bob's job of the same target. Our claim
+// must fail on jobs_one_running_per_target, report ErrQueueEmpty, and leave
+// bob's job queued.
+func TestClaimJobRacesClaimOnSameTarget(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	alice := submitAs(t, s, 1, "alice")
+	bob := submitAs(t, s, 1, "bob")
+
+	tx := lockJob(t, s, alice.JobID)
+	if _, err := tx.Exec(ctx, "UPDATE jobs SET status = 'running', heartbeat_at = now() WHERE id = $1", alice.JobID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.ClaimJob(ctx)
+		done <- err
+	}()
+	waitForLockWaiters(t, s, 1)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := receiveWithin(t, done); !errors.Is(err, storage.ErrQueueEmpty) {
+		t.Fatalf("ClaimJob = %v; want ErrQueueEmpty", err)
+	}
+	if st := queryJobStatus(t, s, bob.JobID); st != "queued" {
+		t.Errorf("bob's job = %q; want queued", st)
 	}
 }
 

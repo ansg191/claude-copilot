@@ -14,18 +14,20 @@ import (
 // stop the job's session.
 var ErrLeaseLost = errors.New("storage: job lease lost")
 
-// ErrQueueEmpty means ClaimJob found no queued job to claim.
+// ErrQueueEmpty means ClaimJob found no queued job it could claim.
 var ErrQueueEmpty = errors.New("storage: no queued job")
 
 // ErrJobClosed means NextMessages found no new messages, so it moved the job
-// to finishing. New messages for the target now go to a new job.
+// to finishing. New messages for its target and author now go to a new job.
 var ErrJobClosed = errors.New("storage: job closed")
 
 // Store persists jobs and messages and hands jobs out to workers.
 // Implementations must be safe for concurrent use by multiple goroutines and
 // processes.
 //
-// Invariant: at most one job per target is queued or running. Every
+// Invariants: a job serves one author, the author of all its messages. At
+// most one job per target and author is queued or running, and at most one
+// job per target is running. Every
 // worker-side write (Heartbeat, NextMessages, FinishJob) checks job status
 // and returns ErrLeaseLost if the job is no longer the worker's; expired jobs
 // are never re-claimed, so this check is the whole fence.
@@ -33,16 +35,19 @@ type Store interface {
 	// SubmitMessage records m for j.Target in one transaction:
 	//  1. If deliveryID is non-empty and already stored, report Duplicate and
 	//     write nothing.
-	//  2. If the target's running job has a stale lease, expire it.
-	//  3. Find or create the target's active (queued or running) job.
+	//  2. If the running job of j.Target and m.Author has a stale lease,
+	//     expire it.
+	//  3. Find or create the active (queued or running) job of j.Target and
+	//     m.Author. A new job's Author is m.Author.
 	//  4. Insert m. On a delivery_id conflict, roll back and report Duplicate.
 	// deliveryID "" means no dedup.
 	SubmitMessage(ctx context.Context, j job.Job, m job.Message, deliveryID string) (SubmitResult, error)
 
 	// ClaimJob first expires running jobs with stale leases, then moves the
-	// oldest queued job to running (FOR UPDATE SKIP LOCKED) and sets
-	// started_at and heartbeat_at. It returns ErrQueueEmpty when no job is
-	// queued.
+	// oldest queued job whose target has no running job to running (FOR
+	// UPDATE SKIP LOCKED) and sets started_at and heartbeat_at. It returns
+	// ErrQueueEmpty when there is no such job, or when another worker just
+	// claimed a job of the same target.
 	ClaimJob(ctx context.Context) (job.Job, error)
 
 	// Heartbeat refreshes heartbeat_at for a running or finishing job, or
@@ -64,6 +69,6 @@ type Store interface {
 // SubmitResult describes what SubmitMessage did.
 type SubmitResult struct {
 	JobID      int64
-	CreatedJob bool // false: appended to the target's existing active job
+	CreatedJob bool // false: appended to the existing active job
 	Duplicate  bool // deliveryID already seen; nothing written
 }

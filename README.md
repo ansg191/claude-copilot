@@ -158,6 +158,11 @@ issue, or requesting its review. claude-copilot asks GitLab with
 `GITLAB_ADMIN_TOKEN` when the webhook arrives. Anyone else is ignored without
 a reply, and the webhook is logged.
 
+Each job serves one user. If another user mentions the bot on the same issue
+or merge request while a job is queued or running, their request gets a job
+of its own. Only one job per issue or merge request runs at a time, so theirs
+starts when the first one finishes.
+
 ## Configuration
 
 _To be written._ Configuration will cover:

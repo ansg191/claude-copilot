@@ -5,23 +5,23 @@
 SELECT EXISTS (SELECT 1 FROM job_messages WHERE delivery_id = $1);
 
 -- name: InsertActiveJob :one
--- Creates the target's active job unless one exists. No row means another
--- active job exists: fall back to LockActiveJob.
+-- Creates the active job of the target and author unless one exists. No row
+-- means another active job exists: fall back to LockActiveJob.
 INSERT INTO jobs (
-    project_id, target_kind, target_iid, project_path,
+    project_id, target_kind, target_iid, author, project_path,
     clone_url, ref, source_branch, target_branch
 ) VALUES (
-    $1, $2, $3, $4,
-    $5, $6, $7, $8
+    $1, $2, $3, $4, $5,
+    $6, $7, $8, $9
 )
-ON CONFLICT (project_id, target_kind, target_iid)
+ON CONFLICT (project_id, target_kind, target_iid, author)
     WHERE status IN ('queued', 'running')
     DO NOTHING
 RETURNING id;
 
 -- name: LockActiveJob :one
 SELECT id, status, heartbeat_at FROM jobs
-WHERE project_id = $1 AND target_kind = $2 AND target_iid = $3
+WHERE project_id = $1 AND target_kind = $2 AND target_iid = $3 AND author = $4
   AND status IN ('queued', 'running')
 FOR UPDATE;
 
@@ -56,10 +56,10 @@ SELECT count(*) FROM job_messages WHERE job_id = $1 AND delivered_at IS NULL;
 -- Replacement for an expired job that still has undelivered messages. It
 -- keeps the expired job's created_at, so it keeps its place in the queue.
 INSERT INTO jobs (
-    project_id, target_kind, target_iid, project_path,
+    project_id, target_kind, target_iid, author, project_path,
     clone_url, ref, source_branch, target_branch, created_at
 )
-SELECT project_id, target_kind, target_iid, project_path,
+SELECT project_id, target_kind, target_iid, author, project_path,
        clone_url, ref, source_branch, target_branch, created_at
 FROM jobs WHERE jobs.id = $1
 RETURNING id;
@@ -69,11 +69,19 @@ UPDATE job_messages SET job_id = sqlc.arg(to_job_id)
 WHERE job_id = sqlc.arg(from_job_id) AND delivered_at IS NULL;
 
 -- name: ClaimJob :one
+-- Skips jobs whose target already has a running job. Two workers can still
+-- claim two jobs of one target at once; jobs_one_running_per_target then
+-- fails the second claim with a unique violation.
 UPDATE jobs SET status = 'running', started_at = now(), heartbeat_at = now()
 WHERE id = (
-    SELECT id FROM jobs
-    WHERE status = 'queued'
-    ORDER BY created_at, id
+    SELECT q.id FROM jobs q
+    WHERE q.status = 'queued'
+      AND NOT EXISTS (
+          SELECT 1 FROM jobs r
+          WHERE r.status = 'running' AND r.project_id = q.project_id
+            AND r.target_kind = q.target_kind AND r.target_iid = q.target_iid
+      )
+    ORDER BY q.created_at, q.id
     LIMIT 1
     FOR UPDATE SKIP LOCKED
 )
