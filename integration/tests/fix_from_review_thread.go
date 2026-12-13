@@ -42,5 +42,5 @@ func fixFromReviewThread(ctx context.Context, s *stack.Stack) error {
 		}, gitlab.WithContext(ctx))
 		return err == nil && strings.Contains(string(content), "hello world")
 	}
-	return stack.WaitFor(ctx, "the fix on the merge request's branch", isFixed)
+	return s.WaitForBot(ctx, project, "push the fix to the merge request's branch", isFixed)
 }

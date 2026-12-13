@@ -71,5 +71,5 @@ func mentionInMRThread(ctx context.Context, s *stack.Stack) error {
 		}
 		return false
 	}
-	return stack.WaitFor(ctx, "the bot to reply in the thread", hasBotReply)
+	return s.WaitForBot(ctx, project, "reply in the thread", hasBotReply)
 }

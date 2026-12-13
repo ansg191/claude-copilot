@@ -49,5 +49,5 @@ func requestReview(ctx context.Context, s *stack.Stack) error {
 		}
 		return false
 	}
-	return stack.WaitFor(ctx, "the bot to comment on the diff", hasDiffNote)
+	return s.WaitForBot(ctx, project, "comment on the diff", hasDiffNote)
 }

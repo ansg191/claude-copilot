@@ -29,6 +29,11 @@ func (s *Stack) CreateProject(ctx context.Context, opts *gitlab.CreateProjectOpt
 		return nil, fmt.Errorf("add the bot to %s: %w", project.PathWithNamespace, err)
 	}
 
+	err = s.waitForAccess(ctx, project, s.Bot, gitlab.DeveloperPermissions)
+	if err != nil {
+		return nil, err
+	}
+
 	_, _, err = s.Admin.Projects.AddProjectHook(project.ID, &gitlab.AddProjectHookOptions{
 		URL:                      new(WebhookURL),
 		Token:                    new(s.WebhookSecret),
@@ -70,7 +75,33 @@ func (s *Stack) AddMember(ctx context.Context, project *gitlab.Project, user *gi
 	if err != nil {
 		return fmt.Errorf("add %s to %s: %w", user.Username, project.PathWithNamespace, err)
 	}
-	return nil
+
+	return s.waitForAccess(ctx, project, user, level)
+}
+
+// waitForAccess waits until GitLab gives user at least the role level in
+// project. GitLab works out who can access what in the background after a
+// membership changes, so for a few seconds, longer under load, it treats a
+// new member as a stranger, both in access checks and in the project list
+// the bot reads.
+func (s *Stack) waitForAccess(ctx context.Context, project *gitlab.Project, user *gitlab.User, level gitlab.AccessLevelValue) error {
+	hasAccess := func(ctx context.Context) bool {
+		projects, _, err := s.Admin.Projects.ListProjects(&gitlab.ListProjectsOptions{
+			Membership:     new(true),
+			MinAccessLevel: new(level),
+			Search:         new(project.Path),
+		}, gitlab.WithSudo(user.ID), gitlab.WithContext(ctx))
+		if err != nil {
+			return false
+		}
+		for _, p := range projects {
+			if p.ID == project.ID {
+				return true
+			}
+		}
+		return false
+	}
+	return WaitFor(ctx, fmt.Sprintf("%s's access to %s", user.Username, project.PathWithNamespace), hasAccess)
 }
 
 // CreateIssue creates an issue as root.

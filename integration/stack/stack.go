@@ -170,7 +170,7 @@ func makeComposeCmd(ctx context.Context, env []string, args ...string) *exec.Cmd
 	return cmd
 }
 
-// WaitFor calls isReady every 5 seconds until it returns true, giving up
+// WaitFor calls isReady every second until it returns true, giving up
 // after bootTimeout.
 func WaitFor(ctx context.Context, what string, isReady func(context.Context) bool) error {
 	ctx, cancel := context.WithTimeout(ctx, bootTimeout)
@@ -179,7 +179,7 @@ func WaitFor(ctx context.Context, what string, isReady func(context.Context) boo
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("wait for %s: %w", what, ctx.Err())
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Second):
 		}
 	}
 	return nil

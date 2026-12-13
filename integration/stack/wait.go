@@ -116,12 +116,7 @@ func (s *Stack) WaitForJobs(ctx context.Context, project *gitlab.Project, n int)
 		if err != nil || len(jobs) < n {
 			return false
 		}
-		for _, j := range jobs {
-			if j.Status != "done" && j.Status != "failed" {
-				return false
-			}
-		}
-		return true
+		return hasEnded(jobs)
 	}
 	err := WaitFor(ctx, fmt.Sprintf("%d jobs to end", n), haveEnded)
 	return jobs, err
@@ -177,7 +172,46 @@ func (s *Stack) WaitForBotNote(ctx context.Context, project *gitlab.Project, iss
 		}
 		return false
 	}
-	return WaitFor(ctx, fmt.Sprintf("the bot to comment %q on issue %d", want, issueIID), hasNote)
+	return s.WaitForBot(ctx, project, fmt.Sprintf("comment %q on issue %d", want, issueIID), hasNote)
+}
+
+// WaitForBot waits until isDone returns true, as WaitFor does, but gives up
+// once project has jobs and all of them have ended: then the bot will not do
+// anything more there.
+func (s *Stack) WaitForBot(ctx context.Context, project *gitlab.Project, what string, isDone func(context.Context) bool) error {
+	var gaveUp bool
+	isDoneOrIdle := func(ctx context.Context) bool {
+		// Read the jobs first: if the bot does it just before its last job
+		// ends, isDone sees it.
+		jobs, err := s.ListJobs(ctx, project)
+		if err != nil {
+			return false
+		}
+		if isDone(ctx) {
+			return true
+		}
+		gaveUp = len(jobs) > 0 && hasEnded(jobs)
+		return gaveUp
+	}
+	err := WaitFor(ctx, "the bot to "+what, isDoneOrIdle)
+	if err != nil {
+		return err
+	}
+
+	if gaveUp {
+		return fmt.Errorf("the bot's jobs ended before it did this: %s", what)
+	}
+	return nil
+}
+
+// hasEnded reports whether all jobs are done or failed.
+func hasEnded(jobs []Job) bool {
+	for _, j := range jobs {
+		if j.Status != "done" && j.Status != "failed" {
+			return false
+		}
+	}
+	return true
 }
 
 // CheckBotNotesForAdminToken fails if any comment of the bot contains the

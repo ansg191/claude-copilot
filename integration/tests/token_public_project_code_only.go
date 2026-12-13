@@ -10,8 +10,9 @@ import (
 )
 
 // testTokenPublicProjectCodeOnly checks that a job token can read the code of
-// a public project the asker is not a member of, but not its issues: as a
-// member, the bot could read its confidential issues, which the asker cannot.
+// a public project the asker is not a member of, but not its confidential
+// issues, which the bot can read as a member and the asker cannot. (Its other
+// issues anyone can read, so reading them leaks nothing.)
 var testTokenPublicProjectCodeOnly = Test{
 	Name: "TokenPublicProjectCodeOnly",
 	Run:  tokenPublicProjectCodeOnly,
@@ -41,9 +42,12 @@ func tokenPublicProjectCodeOnly(ctx context.Context, s *stack.Stack) error {
 		return err
 	}
 
-	issue, err := s.CreateIssue(ctx, public, "Some issue", "")
+	confidential, _, err := s.Admin.Issues.CreateIssue(public.ID, &gitlab.CreateIssueOptions{
+		Title:        new("Security problem"),
+		Confidential: new(true),
+	}, gitlab.WithContext(ctx))
 	if err != nil {
-		return err
+		return fmt.Errorf("create the confidential issue: %w", err)
 	}
 
 	token, client, err := s.CreateJobToken(ctx, home, asker)
@@ -61,9 +65,9 @@ func tokenPublicProjectCodeOnly(ctx context.Context, s *stack.Stack) error {
 		return fmt.Errorf("clone the public project: %w", err)
 	}
 
-	_, _, err = client.Issues.GetIssue(public.ID, issue.IID, gitlab.WithContext(ctx))
+	_, _, err = client.Issues.GetIssue(public.ID, confidential.IID, gitlab.WithContext(ctx))
 	if !stack.IsDenied(err) {
-		return fmt.Errorf("want reading the public project's issue denied, got %v", err)
+		return fmt.Errorf("want reading the public project's confidential issue denied, got %v", err)
 	}
 	return nil
 }

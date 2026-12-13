@@ -56,5 +56,5 @@ func implementIssue(ctx context.Context, s *stack.Stack) error {
 		}
 		return false
 	}
-	return stack.WaitFor(ctx, "a merge request that adds hello.txt and refers to "+issueRef, hasMR)
+	return s.WaitForBot(ctx, project, "open a merge request that adds hello.txt and refers to "+issueRef, hasMR)
 }
