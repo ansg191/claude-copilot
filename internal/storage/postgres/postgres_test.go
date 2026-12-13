@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"slices"
@@ -14,31 +15,46 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/testcontainers/testcontainers-go"
+	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
 	"github.com/ansg191/claude-copilot/internal/job"
 	"github.com/ansg191/claude-copilot/internal/storage"
 )
 
-// These are integration tests against a real Postgres. They run only when
-// TEST_DATABASE_URL points at a server where the user may create databases,
-// for example:
-//
-//	docker run -d --rm -p 55432:5432 -e POSTGRES_PASSWORD=pw postgres:17
-//	TEST_DATABASE_URL=postgres://postgres:pw@localhost:55432/postgres?sslmode=disable go test ./internal/storage/...
-//
-// Each test gets its own freshly created and migrated database.
+// These are integration tests against a real Postgres. TestMain starts one
+// Postgres container (it needs Docker), and each test gets its own freshly
+// created and migrated database inside it.
+
+// adminURL connects to the test container's default database. TestMain sets it.
+var adminURL string
+
+func TestMain(m *testing.M) {
+	ctx := context.Background()
+	ctr, err := tcpostgres.Run(ctx, "postgres:17-alpine", tcpostgres.BasicWaitStrategies())
+	if err != nil {
+		log.Fatalf("start postgres container: %v", err)
+	}
+	adminURL, err = ctr.ConnectionString(ctx, "sslmode=disable")
+	if err != nil {
+		log.Fatalf("get postgres connection string: %v", err)
+	}
+
+	code := m.Run()
+
+	if err := testcontainers.TerminateContainer(ctr); err != nil {
+		log.Printf("stop postgres container: %v", err)
+	}
+	os.Exit(code)
+}
 
 // openTestStore creates an empty database, opens a migrated Store on it, and
 // drops the database when the test ends.
 func openTestStore(t *testing.T) *Store {
 	t.Helper()
-	base := os.Getenv("TEST_DATABASE_URL")
-	if base == "" {
-		t.Skip("TEST_DATABASE_URL not set")
-	}
 	ctx := context.Background()
 
-	admin, err := pgx.Connect(ctx, base)
+	admin, err := pgx.Connect(ctx, adminURL)
 	if err != nil {
 		t.Fatalf("connect admin: %v", err)
 	}
@@ -54,9 +70,9 @@ func openTestStore(t *testing.T) *Store {
 		_, _ = admin.Exec(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)")
 	})
 
-	u, err := url.Parse(base)
+	u, err := url.Parse(adminURL)
 	if err != nil {
-		t.Fatalf("parse TEST_DATABASE_URL: %v", err)
+		t.Fatalf("parse admin URL: %v", err)
 	}
 	u.Path = "/" + name
 

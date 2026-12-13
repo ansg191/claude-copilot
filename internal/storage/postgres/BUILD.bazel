@@ -56,5 +56,7 @@ go_test(
         "//internal/job",
         "//internal/storage",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go_modules_postgres//:postgres",
     ],
 )
