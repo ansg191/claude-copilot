@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -13,13 +14,20 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	authenticationv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/discovery/cached/memory"
@@ -28,16 +36,22 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/restmapper"
 	"k8s.io/client-go/tools/clientcmd"
-	utilexec "k8s.io/client-go/util/exec"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
+	agentsv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
+	extensionsclient "sigs.k8s.io/agent-sandbox/clients/k8s/extensions/clientset/versioned"
+	extensionsv1beta1 "sigs.k8s.io/agent-sandbox/extensions/api/v1beta1"
 	"sigs.k8s.io/kind/pkg/cluster"
 
 	"github.com/ansg191/claude-copilot/internal/sandbox"
 )
 
 // These tests run against a throwaway kind cluster (Kubernetes in Docker)
-// with the agent-sandbox controller installed. TestMain creates it and
-// deletes it at the end; it needs Docker on the host and network access to
-// pull images. If a run is killed, delete the leftover cluster with
+// with the agent-sandbox controller and its extensions installed, and a
+// SandboxTemplate and SandboxWarmPool like an operator would make. The
+// provider runs as a service account with only the RBAC rules the README
+// lists. TestMain creates it all and deletes the cluster at the end; it
+// needs Docker on the host and network access to pull images. If a run is
+// killed, delete the leftover cluster with
 //
 //	kind get clusters
 //	kind delete cluster --name <name>
@@ -46,11 +60,29 @@ import (
 // cluster. Keep it in step with sigs.k8s.io/agent-sandbox in go.mod.
 const agentSandboxVersion = "v1.0.14"
 
-// testImage is small and has sh and sleep.
+// testImage is small and has sh, sleep and nc. The template runs it as a
+// non-root user, with sandboxd copied in from sandboxdImage.
 const testImage = "alpine:3.22"
 
-// kubeconfigPath is the kubeconfig of the test cluster. TestMain sets it.
-var kubeconfigPath string
+// sandboxdImage holds the sandboxd binary at /usr/local/bin/sandboxd.
+const sandboxdImage = "registry.k8s.io/agent-sandbox/sandboxd:" + agentSandboxVersion
+
+// testToken is the token the test sandboxd requires.
+const testToken = "test-token"
+
+// testNamespace, testTemplate and testWarmPool are where the tests claim
+// sandboxes from. testServiceAccount is who the provider runs as.
+const (
+	testNamespace      = "default"
+	testTemplate       = "test-template"
+	testWarmPool       = "test-pool"
+	testServiceAccount = "claude-copilot"
+)
+
+// TestMain sets these. kubeconfigPath is the cluster admin, for the tests'
+// own checks; providerKubeconfigPath is testServiceAccount, for the
+// provider.
+var kubeconfigPath, providerKubeconfigPath string
 
 func TestMain(m *testing.M) {
 	os.Exit(runTests(m))
@@ -91,13 +123,23 @@ func runTests(m *testing.M) int {
 		log.Printf("install agent-sandbox: %v", err)
 		return 1
 	}
+	if err := createWarmPool(ctx); err != nil {
+		log.Printf("create warm pool: %v", err)
+		return 1
+	}
+	providerKubeconfigPath = filepath.Join(dir, "provider-kubeconfig")
+	if err := createServiceAccount(ctx, providerKubeconfigPath); err != nil {
+		log.Printf("create service account: %v", err)
+		return 1
+	}
 	return m.Run()
 }
 
-// installAgentSandbox installs the agent-sandbox controller and CRD from
-// its release manifest, then waits for the controller to be running.
+// installAgentSandbox installs the agent-sandbox controller, its extensions
+// and their CRDs from the release manifest, then waits for the controller to
+// be running.
 func installAgentSandbox(ctx context.Context) error {
-	url := "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/" + agentSandboxVersion + "/sandbox.yaml"
+	url := "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/" + agentSandboxVersion + "/sandbox-with-extensions.yaml"
 	manifest, err := downloadFile(ctx, url)
 	if err != nil {
 		return err
@@ -197,16 +239,161 @@ func waitForDeployment(ctx context.Context, kube kubernetes.Interface, namespace
 	}
 }
 
-// makeProvider returns a provider for testImage in the test cluster.
+// createWarmPool creates the test SandboxTemplate, following the README's
+// advice, and a SandboxWarmPool for it. The template sets no
+// networkPolicy, so the controller applies its default one.
+func createWarmPool(ctx context.Context) error {
+	restConfig, err := clientcmd.BuildConfigFromFlags("", kubeconfigPath)
+	if err != nil {
+		return err
+	}
+	client, err := extensionsclient.NewForConfig(restConfig)
+	if err != nil {
+		return err
+	}
+
+	hardened := &corev1.SecurityContext{
+		AllowPrivilegeEscalation: new(false),
+		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+	}
+	pod := corev1.PodSpec{
+		// Copy sandboxd into the pod, so it can run in testImage.
+		InitContainers: []corev1.Container{{
+			Name:            "install-sandboxd",
+			Image:           sandboxdImage,
+			Command:         []string{"cp", "/usr/local/bin/sandboxd", "/sandboxd-bin/sandboxd"},
+			SecurityContext: hardened,
+			VolumeMounts:    []corev1.VolumeMount{{Name: "sandboxd-bin", MountPath: "/sandboxd-bin"}},
+		}},
+		Containers: []corev1.Container{{
+			Name:  "sandbox",
+			Image: testImage,
+			Command: []string{"/sandboxd-bin/sandboxd", "--root-dir=/workspace",
+				"--auth-token-sha256=" + fmt.Sprintf("%x", sha256.Sum256([]byte(testToken)))},
+			SecurityContext: hardened,
+			ReadinessProbe: &corev1.Probe{
+				ProbeHandler: corev1.ProbeHandler{
+					HTTPGet: &corev1.HTTPGetAction{Path: "/v1/health", Port: intstr.FromInt32(8080)},
+				},
+			},
+			VolumeMounts: []corev1.VolumeMount{
+				{Name: "sandboxd-bin", MountPath: "/sandboxd-bin", ReadOnly: true},
+				{Name: "workspace", MountPath: "/workspace"},
+			},
+		}},
+		Volumes: []corev1.Volume{
+			{Name: "sandboxd-bin", EmptyDir: &corev1.EmptyDirVolumeSource{}},
+			{Name: "workspace", EmptyDir: &corev1.EmptyDirVolumeSource{}},
+		},
+		SecurityContext: &corev1.PodSecurityContext{
+			RunAsUser:      new(int64(1000)),
+			RunAsNonRoot:   new(true),
+			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+		},
+		EnableServiceLinks:            new(false),
+		TerminationGracePeriodSeconds: new(int64(0)),
+	}
+	template := &extensionsv1beta1.SandboxTemplate{
+		Name: testTemplate,
+		Spec: extensionsv1beta1.SandboxTemplateSpec{
+			PodTemplate: agentsv1beta1.PodTemplate{Spec: pod},
+		},
+	}
+	_, err = client.ExtensionsV1beta1().SandboxTemplates(testNamespace).Create(ctx, template, metav1.CreateOptions{})
+	if err != nil {
+		return err
+	}
+
+	pool := &extensionsv1beta1.SandboxWarmPool{
+		Name: testWarmPool,
+		Spec: extensionsv1beta1.SandboxWarmPoolSpec{
+			Replicas:    new(int32(2)),
+			TemplateRef: extensionsv1beta1.SandboxTemplateRef{Name: testTemplate},
+		},
+	}
+	_, err = client.ExtensionsV1beta1().SandboxWarmPools(testNamespace).Create(ctx, pool, metav1.CreateOptions{})
+	return err
+}
+
+// createServiceAccount creates testServiceAccount with the README's Role,
+// and writes a kubeconfig that uses its token to path.
+func createServiceAccount(ctx context.Context, path string) error {
+	restConfig, err := clientcmd.BuildConfigFromFlags("", kubeconfigPath)
+	if err != nil {
+		return err
+	}
+	kube, err := kubernetes.NewForConfig(restConfig)
+	if err != nil {
+		return err
+	}
+
+	account := &corev1.ServiceAccount{Name: testServiceAccount}
+	if _, err := kube.CoreV1().ServiceAccounts(testNamespace).Create(ctx, account, metav1.CreateOptions{}); err != nil {
+		return err
+	}
+	// Keep in step with the RBAC section of the README.
+	role := &rbacv1.Role{
+		Name: testServiceAccount,
+		Rules: []rbacv1.PolicyRule{
+			{APIGroups: []string{"extensions.agents.x-k8s.io"}, Resources: []string{"sandboxclaims"}, Verbs: []string{"create", "get", "list", "watch", "delete"}},
+			{APIGroups: []string{"agents.x-k8s.io"}, Resources: []string{"sandboxes"}, Verbs: []string{"get", "list", "watch"}},
+			{APIGroups: []string{""}, Resources: []string{"pods/portforward"}, Verbs: []string{"create"}},
+		},
+	}
+	if _, err := kube.RbacV1().Roles(testNamespace).Create(ctx, role, metav1.CreateOptions{}); err != nil {
+		return err
+	}
+	binding := &rbacv1.RoleBinding{
+		Name:     testServiceAccount,
+		Subjects: []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: testServiceAccount, Namespace: testNamespace}},
+		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: testServiceAccount},
+	}
+	if _, err := kube.RbacV1().RoleBindings(testNamespace).Create(ctx, binding, metav1.CreateOptions{}); err != nil {
+		return err
+	}
+
+	token, err := kube.CoreV1().ServiceAccounts(testNamespace).CreateToken(ctx, testServiceAccount,
+		&authenticationv1.TokenRequest{Spec: authenticationv1.TokenRequestSpec{ExpirationSeconds: new(int64(2 * 60 * 60))}},
+		metav1.CreateOptions{})
+	if err != nil {
+		return err
+	}
+
+	kubeconfig := clientcmdapi.NewConfig()
+	kubeconfig.Clusters["kind"] = &clientcmdapi.Cluster{Server: restConfig.Host, CertificateAuthorityData: restConfig.CAData}
+	kubeconfig.AuthInfos[testServiceAccount] = &clientcmdapi.AuthInfo{Token: token.Status.Token}
+	kubeconfig.Contexts["provider"] = &clientcmdapi.Context{Cluster: "kind", AuthInfo: testServiceAccount, Namespace: testNamespace}
+	kubeconfig.CurrentContext = "provider"
+	return clientcmd.WriteToFile(*kubeconfig, path)
+}
+
+// makeProvider returns a provider that claims from the test warm pool, as
+// testServiceAccount.
 func makeProvider(t *testing.T) *Provider {
 	t.Helper()
-	// NewProvider finds the cluster through KUBECONFIG, like kubectl.
-	t.Setenv("KUBECONFIG", kubeconfigPath)
-	p, err := NewProvider(Config{Image: testImage, Workdir: "/workspace", Namespace: "default"})
+	// NewProvider finds the cluster through KUBECONFIG, like kubectl, and
+	// the namespace through the kubeconfig's context.
+	t.Setenv("KUBECONFIG", providerKubeconfigPath)
+	p, err := NewProvider(Config{WarmPool: testWarmPool, SandboxdToken: testToken})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// makeAdminClient returns a client for the test cluster as its admin, for
+// checks the provider's service account may not make.
+func makeAdminClient(t *testing.T) kubernetes.Interface {
+	t.Helper()
+	restConfig, err := clientcmd.BuildConfigFromFlags("", kubeconfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kube, err := kubernetes.NewForConfig(restConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return kube
 }
 
 func makeSandbox(t *testing.T, p *Provider) *k8sSandbox {
@@ -221,6 +408,9 @@ func makeSandbox(t *testing.T, p *Provider) *k8sSandbox {
 
 func TestRun(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t))
+	if _, err := sandbox.Run(t.Context(), sb, sandbox.ExecRequest{Args: []string{"mkdir", "-p", "a/b"}}); err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		name       string
 		req        sandbox.ExecRequest
@@ -302,11 +492,10 @@ func TestStartError(t *testing.T) {
 		req  sandbox.StartRequest
 	}{
 		{"empty args", sandbox.StartRequest{}},
-		{"missing binary", sandbox.StartRequest{Args: []string{"definitely-not-a-real-binary-xyz"}}},
+		{"missing dir", sandbox.StartRequest{Args: []string{"true"}, Dir: "no-such-dir"}},
 		{"dir escape", sandbox.StartRequest{Args: []string{"true"}, Dir: "../x"}},
 		{"absolute dir", sandbox.StartRequest{Args: []string{"true"}, Dir: "/etc"}},
 		{"bad env key", sandbox.StartRequest{Args: []string{"true"}, Env: map[string]string{"A=B": "c"}}},
-		{"env key with space", sandbox.StartRequest{Args: []string{"true"}, Env: map[string]string{"A B": "c"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -315,17 +504,33 @@ func TestStartError(t *testing.T) {
 			}
 		})
 	}
+}
 
-	// "missing binary" fails after the env file is written, and must not
-	// leave it behind.
-	res, err := sandbox.Run(t.Context(), sb, sandbox.ExecRequest{
-		Args: []string{"sh", "-c", "ls /tmp/claude-copilot-env-* 2> /dev/null"},
-	})
+func TestMissingCommandExits127(t *testing.T) {
+	sb := makeSandbox(t, makeProvider(t))
+	res, err := sandbox.Run(t.Context(), sb, sandbox.ExecRequest{Args: []string{"definitely-not-a-real-binary-xyz"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Stdout) > 0 {
-		t.Errorf("env files left after failed starts: %s", res.Stdout)
+	if res.ExitCode != 127 {
+		t.Errorf("ExitCode = %d, want 127; stderr %q", res.ExitCode, res.Stderr)
+	}
+}
+
+func TestWriteAfterExitIsEPIPE(t *testing.T) {
+	sb := makeSandbox(t, makeProvider(t))
+	proc, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"true"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := proc.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := proc.Write([]byte("x")); !errors.Is(err, syscall.EPIPE) {
+		t.Errorf("Write = %v, want EPIPE", err)
+	}
+	if err := proc.CloseStdin(); err != nil {
+		t.Errorf("CloseStdin = %v, want nil", err)
 	}
 }
 
@@ -382,49 +587,58 @@ func TestKillAfterExitKeepsExitCode(t *testing.T) {
 	}
 }
 
-func TestKillScript(t *testing.T) {
+func TestWrongTokenIsRejected(t *testing.T) {
+	t.Setenv("KUBECONFIG", providerKubeconfigPath)
+	p, err := NewProvider(Config{WarmPool: testWarmPool, SandboxdToken: "wrong"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Create does not call sandboxd yet; Start is the first call.
+	sb := makeSandbox(t, p)
+	_, err = sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"true"}})
+	if status.Code(err) != codes.Unauthenticated {
+		t.Errorf("Start = %v, want Unauthenticated", err)
+	}
+}
+
+func TestLoadConfigNeedsWarmPool(t *testing.T) {
+	t.Setenv("SANDBOX_K8S_WARM_POOL", "")
+	if _, err := LoadConfig(); err == nil {
+		t.Error("LoadConfig succeeded without SANDBOX_K8S_WARM_POOL")
+	}
+}
+
+// The template sets no networkPolicy, so the controller's default applies:
+// the public internet only. Even the Kubernetes API server is out of reach.
+func TestNetworkPolicyBlocksClusterTraffic(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t))
 	ctx := t.Context()
 
-	t.Run("group is gone", func(t *testing.T) {
-		err := sb.runScript(ctx, killScript, []string{"99999"}, nil)
-		exitErr, ok := errors.AsType[utilexec.ExitError](err)
-		if !ok || exitErr.ExitStatus() != groupGoneCode {
-			t.Errorf("err = %v, want exit code %d", err, groupGoneCode)
-		}
-	})
+	// A public address works, so a failure below is the policy, not nc.
+	if !canConnect(t, sb, "1.1.1.1") {
+		t.Fatal("the sandbox cannot reach 1.1.1.1:443")
+	}
 
-	t.Run("process does not lead a group", func(t *testing.T) {
-		// A background child of a shell is in the shell's group.
-		res, err := sandbox.Run(ctx, sb, sandbox.ExecRequest{
-			Args: []string{"sh", "-c", "sleep 300 > /dev/null 2>&1 & echo $!"},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		childPID := strings.TrimSpace(string(res.Stdout))
-
-		err = sb.runScript(ctx, killScript, []string{childPID}, nil)
-		if err == nil || !strings.Contains(err.Error(), "does not lead a process group") {
-			t.Errorf("err = %v, want a failed kill", err)
-		}
-	})
-}
-
-func TestWaitForPIDStopsOnCancel(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	_, err := waitForPID(ctx, make(chan int), make(chan struct{}))
-	if !errors.Is(err, context.Canceled) {
-		t.Errorf("err = %v, want Canceled", err)
+	svc, err := makeAdminClient(t).CoreV1().Services("default").Get(ctx, "kubernetes", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if canConnect(t, sb, svc.Spec.ClusterIP) {
+		t.Errorf("the sandbox reached the Kubernetes API server at %s", svc.Spec.ClusterIP)
 	}
 }
 
-func TestLoadConfigNeedsImage(t *testing.T) {
-	t.Setenv("SANDBOX_K8S_IMAGE", "")
-	if _, err := LoadConfig(); err == nil {
-		t.Error("LoadConfig succeeded without SANDBOX_K8S_IMAGE")
+// canConnect reports whether a TCP connection from sb to ip:443 works
+// within 3 seconds.
+func canConnect(t *testing.T, sb *k8sSandbox, ip string) bool {
+	t.Helper()
+	res, err := sandbox.Run(t.Context(), sb, sandbox.ExecRequest{
+		Args: []string{"nc", "-z", "-w", "3", ip, "443"},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
+	return res.ExitCode == 0
 }
 
 func TestKillStopsChildren(t *testing.T) {
@@ -510,9 +724,9 @@ func TestStreamingStdin(t *testing.T) {
 }
 
 func TestDestroy(t *testing.T) {
-	p := makeProvider(t)
-	sb := makeSandbox(t, p)
+	sb := makeSandbox(t, makeProvider(t))
 	ctx := t.Context()
+	claim, pod := sb.sb.ClaimName(), sb.sb.PodName()
 
 	proc, err := sb.Start(ctx, sandbox.StartRequest{Args: []string{"sleep", "60"}})
 	if err != nil {
@@ -527,22 +741,34 @@ func TestDestroy(t *testing.T) {
 	}
 	_, _ = proc.Wait()
 
-	if !waitForSandboxGone(ctx, p, sb.name) {
-		t.Error("Sandbox still exists 2 minutes after Destroy")
+	if !waitForGone(t, claim, pod) {
+		t.Error("claim or pod still exists 2 minutes after Destroy")
 	}
 	if _, err := sb.Start(ctx, sandbox.StartRequest{Args: []string{"true"}}); err == nil {
 		t.Error("Start after Destroy succeeded")
 	}
 }
 
-// waitForSandboxGone polls for up to 2 minutes until the Sandbox is
-// deleted. With foreground deletion that is after its pod is gone.
-func waitForSandboxGone(ctx context.Context, p *Provider, name string) bool {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+// waitForGone polls for up to 2 minutes until the claim and the pod are
+// both deleted.
+func waitForGone(t *testing.T, claim, pod string) bool {
+	t.Helper()
+	restConfig, err := clientcmd.BuildConfigFromFlags("", kubeconfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := extensionsclient.NewForConfig(restConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kube := makeAdminClient(t)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	for {
-		_, err := p.sandboxes.AgentsV1beta1().Sandboxes(p.namespace).Get(ctx, name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
+		_, claimErr := claims.ExtensionsV1beta1().SandboxClaims(testNamespace).Get(ctx, claim, metav1.GetOptions{})
+		_, podErr := kube.CoreV1().Pods(testNamespace).Get(ctx, pod, metav1.GetOptions{})
+		if apierrors.IsNotFound(claimErr) && apierrors.IsNotFound(podErr) {
 			return true
 		}
 		select {

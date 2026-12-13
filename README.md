@@ -137,27 +137,179 @@ bazel run //cmd/claude-copilot
 
 ### Kubernetes sandbox
 
-With `SANDBOX_KIND=k8s`, each job runs in a pod of its own, managed by
-[agent-sandbox](https://agent-sandbox.sigs.k8s.io/). Install its controller
-in the cluster first:
+With `SANDBOX_KIND=k8s`, each job runs in a pod of its own, claimed from an
+[agent-sandbox](https://agent-sandbox.sigs.k8s.io/) warm pool. Install the
+controller and its extensions in the cluster first:
 
 ```sh
-kubectl apply -f https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.14/sandbox.yaml
+kubectl apply -f https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.14/sandbox-with-extensions.yaml
 ```
 
-claude-copilot finds the cluster the way kubectl does: `KUBECONFIG`, then
-`~/.kube/config`, then the service account of the pod it runs in. It makes
-the pods in `SANDBOX_K8S_NAMESPACE` (default: the kubeconfig's namespace),
-so it needs permission there to create, get and delete
-`sandboxes.agents.x-k8s.io`, and to create and get `pods/exec`.
+You decide what a sandbox is, in a `SandboxTemplate`, and keep some ready in
+a `SandboxWarmPool`. For each job, claude-copilot makes a `SandboxClaim` on
+the pool named by `SANDBOX_K8S_WARM_POOL`, runs git and Claude Code in the
+claimed pod through
+[sandboxd](https://github.com/kubernetes-sigs/agent-sandbox/blob/main/packages/sandboxd/USER_GUIDE.md),
+agent-sandbox's runtime daemon, and deletes the claim when the job ends.
+The job's secrets (its GitLab token and the Anthropic key) go to each
+process over sandboxd's API, never into the template or the claim.
 
-The pods run `SANDBOX_K8S_IMAGE`, which must be set and needs `sh` and
-`sleep`. The image gets the job's secrets, so give its full name with the
-registry, for example `ghcr.io/you/claude-sandbox:1.2.3`. A short name such
-as `sbx/claude` would be pulled from Docker Hub. A node pulls the image only
-if it does not have it yet, so pin a tag or digest. The repository is cloned into `SANDBOX_K8S_WORKDIR` (default
-`/home/agent/workspace`), an empty volume that lives as long as the pod.
-Sandbox pods get no Kubernetes service account token.
+sandboxd must be the pod's main process, and processes run in its
+container. Either build your image `FROM registry.k8s.io/agent-sandbox/sandboxd:v1.0.14`
+and add git and Claude Code, or keep your image and copy the sandboxd binary
+in with an init container, as below. The repo is cloned under sandboxd's
+`--root-dir` (default `/workspace`), which must be writable. A starting
+point:
+
+```yaml
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: claude-copilot
+spec:
+  podTemplate:
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 0
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+      - name: install-sandboxd
+        image: registry.k8s.io/agent-sandbox/sandboxd:v1.0.14
+        command: ["cp", "/usr/local/bin/sandboxd", "/sandboxd-bin/sandboxd"]
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities: {drop: ["ALL"]}
+        volumeMounts:
+        - {name: sandboxd-bin, mountPath: /sandboxd-bin}
+      containers:
+      - name: sandbox
+        image: ghcr.io/you/claude-sandbox:1.2.3
+        command: ["/sandboxd-bin/sandboxd", "--root-dir=/workspace",
+                  "--auth-token-file=/etc/sandboxd/token"]
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities: {drop: ["ALL"]}
+        readinessProbe:
+          httpGet: {path: /v1/health, port: 8080}
+        resources:
+          requests: {cpu: 500m, memory: 1Gi}
+          limits: {memory: 4Gi}
+        volumeMounts:
+        - {name: sandboxd-bin, mountPath: /sandboxd-bin, readOnly: true}
+        - {name: sandboxd-token, mountPath: /etc/sandboxd, readOnly: true}
+        - {name: workspace, mountPath: /workspace}
+      volumes:
+      - {name: sandboxd-bin, emptyDir: {}}
+      - {name: sandboxd-token, secret: {secretName: sandboxd-token}}
+      - {name: workspace, emptyDir: {}}
+---
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxWarmPool
+metadata:
+  name: claude-copilot
+spec:
+  replicas: 2
+  sandboxTemplateRef: {name: claude-copilot}
+```
+
+Give the image's full name with its registry and pin a tag or digest: a node
+pulls an image only if it does not have it yet, and a short name such as
+`sbx/claude` is pulled from Docker Hub. The controller gives sandbox pods no
+Kubernetes service account token.
+
+The `sandboxd-token` Secret holds a random token in its `token` key; give
+claude-copilot the same token in `SANDBOX_K8S_SANDBOXD_TOKEN`. Without
+`--auth-token-file`, anything that can reach the pod's ports 8080 and 9090
+can run commands in it.
+
+`SANDBOX_K8S_CONNECTIVITY` sets how claude-copilot reaches sandboxd:
+
+- `port-forward` (default): a port-forward to each pod through the API
+  server, so claude-copilot can run inside or outside the cluster. It does
+  not work for gVisor or Kata pods.
+- `router-port-forward`: a port-forward to the
+  [sandbox-router](https://github.com/kubernetes-sigs/agent-sandbox/blob/main/sandbox-router/README.md),
+  which you deploy yourself, in `SANDBOX_K8S_ROUTER_NAMESPACE` (default:
+  `SANDBOX_K8S_NAMESPACE`). This works with gVisor and Kata.
+- `in-cluster-service`: claude-copilot runs in the cluster and dials each
+  Sandbox's headless Service. Set `service: true` in the template's `spec`
+  (next to `podTemplate`) so the controller creates it. This works with
+  gVisor and Kata, and job traffic no longer goes through the API server.
+  Use this mode when claude-copilot runs in the cluster.
+- `in-cluster-pod-ip`: like `in-cluster-service`, but dials the pod's IP
+  and needs no Service. If a sandbox pod is rescheduled, its old IP may
+  belong to an unrelated pod by then, and claude-copilot would send that
+  pod a job's commands. The Service only ever points at its own Sandbox's
+  pod.
+
+The in-cluster modes need a network policy that lets claude-copilot in
+(see below), and they send sandboxd's API, token included, over the pod
+network in plaintext. Keep the token anyway: it stops anything else the
+policy lets in from running commands. If the traffic must be encrypted, use
+a network plugin that encrypts pod traffic or a service mesh.
+
+Only `port-forward` is covered by the tests.
+
+Without a `networkPolicy` in the template, the controller applies a default
+one: sandboxes reach only the public internet, through public DNS servers.
+Private addresses, the cloud metadata endpoint and cluster DNS are blocked,
+and only the sandbox-router may connect in; a port-forward is not affected.
+That also blocks a GitLab on a private network, and claude-copilot in the
+in-cluster modes. A `networkPolicy` of your own replaces the default, DNS
+included. Leave out `ingress` if you use `port-forward`, which needs no
+ingress rule. For example:
+
+```yaml
+spec:
+  networkPolicy:
+    ingress:
+    - from:  # claude-copilot, for the in-cluster modes
+      - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: claude-copilot}}
+        podSelector: {matchLabels: {app: claude-copilot}}
+      ports: [{protocol: TCP, port: 8080}, {protocol: TCP, port: 9090}]
+    egress:
+    - to:  # cluster DNS
+      - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+        podSelector: {matchLabels: {k8s-app: kube-dns}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    - to:  # your GitLab
+      - ipBlock: {cidr: 10.0.12.0/24}
+    - to:  # the public internet
+      - ipBlock:
+          cidr: 0.0.0.0/0
+          except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]
+```
+
+NetworkPolicy needs a network plugin that enforces it.
+
+claude-copilot finds the cluster the way kubectl does: `KUBECONFIG`, then
+`~/.kube/config`, then the service account of the pod it runs in. It works
+in `SANDBOX_K8S_NAMESPACE` (default: the kubeconfig's namespace), and needs
+this Role there:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: claude-copilot
+rules:
+- apiGroups: [extensions.agents.x-k8s.io]
+  resources: [sandboxclaims]
+  verbs: [create, get, list, watch, delete]
+- apiGroups: [agents.x-k8s.io]
+  resources: [sandboxes]
+  verbs: [get, list, watch]
+- apiGroups: [""]
+  resources: [pods/portforward]  # for port-forward only
+  verbs: [create]
+```
+
+The in-cluster modes don't need the `pods/portforward` rule. For
+`router-port-forward`, it needs `list` on `endpointslices.discovery.k8s.io`
+and `create` on `pods/portforward` in the router's namespace instead.
 
 ### Job tokens
 
