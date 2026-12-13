@@ -166,60 +166,78 @@ func (d *Dispatcher) runJobSafely(ctx context.Context, j job.Job) (outcome job.O
 	return d.runner.RunJob(ctx, j)
 }
 
-// startHeartbeat refreshes job jobID's lease every leaseTimeout/4 until the
-// returned stop function is called. It calls cancelJob, and stops, when the
-// store reports ErrLeaseLost or when no heartbeat has succeeded for
-// 3/4 of leaseTimeout (for example during a database outage, where errors are not
-// ErrLeaseLost). Because ticks come every leaseTimeout/4, the 3/4 limit is
-// reached before a third attempt: two consecutive failed heartbeats cancel
-// the job. Elapsed time uses the monotonic clock. Heartbeat calls are
-// detached from ctx cancellation so the lease is held until FinishJob.
+// startHeartbeat keeps job jobID's lease alive, with a heartbeat every
+// leaseTimeout/4, until the returned stop function is called.
+//
+// It gives up, calls cancelJob, and stops when either:
+//   - the store says the lease is lost (storage.ErrLeaseLost), or
+//   - no heartbeat has worked for 3/4 of leaseTimeout, for example while the
+//     database is down. With a heartbeat every 1/4, that means two failures
+//     in a row.
+//
+// Heartbeats ignore ctx being cancelled, so the lease stays held until
+// FinishJob has run.
 func (d *Dispatcher) startHeartbeat(ctx context.Context, jobID int64, cancelJob context.CancelFunc) (stop func()) {
 	hbCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+
 	var wg sync.WaitGroup
 	wg.Go(func() {
+		// A panic here must not crash the worker. Stop the job instead,
+		// since nothing keeps its lease alive anymore.
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("dispatch: heartbeat panic", "job", jobID, "panic", r, "stack", string(debug.Stack()))
 				cancelJob()
 			}
 		}()
+
 		ticker := time.NewTicker(d.leaseTimeout / 4)
 		defer ticker.Stop()
+
 		// The lease expires leaseTimeout after the store's last recorded
 		// heartbeat, which is no later than the start of the last successful
-		// call. Give up at 3/4 of it so this worker stops the job before the
+		// call. Give up at 3/4 of it, so this worker stops the job before the
 		// server can expire the lease and start a second job on the target.
 		limit := d.leaseTimeout * 3 / 4
 		lastOK := time.Now()
+
 		for {
+			// Wait for the next tick, or for stop.
 			select {
 			case <-hbCtx.Done():
 				return
 			case <-ticker.C:
 			}
-			// Bound the call by the time left in the lease so a hung store
-			// cannot keep the job alive past leaseTimeout.
+
+			// Give the call only the time left before the limit, so a hung
+			// store cannot keep the job alive past it.
 			remaining := limit - time.Since(lastOK)
 			if remaining <= 0 {
 				slog.Error("dispatch: no heartbeat within lease timeout", "job", jobID)
 				cancelJob()
 				return
 			}
+
 			callStart := time.Now()
 			callCtx, cancelCall := context.WithTimeout(hbCtx, remaining)
 			err := d.store.Heartbeat(callCtx, jobID)
 			cancelCall()
+
 			switch {
 			case err == nil:
 				lastOK = callStart
+
 			case errors.Is(err, storage.ErrLeaseLost):
 				slog.Error("dispatch: lease lost", "job", jobID)
 				cancelJob()
 				return
+
 			case hbCtx.Err() != nil:
-				return
+				return // stop was called during the heartbeat
+
 			default:
+				// Some other error, like the database being down. Keep
+				// trying until the limit.
 				slog.Error("dispatch: heartbeat", "job", jobID, "err", err)
 				if time.Since(lastOK) >= limit {
 					slog.Error("dispatch: no heartbeat within lease timeout", "job", jobID)
@@ -229,6 +247,7 @@ func (d *Dispatcher) startHeartbeat(ctx context.Context, jobID int64, cancelJob 
 			}
 		}
 	})
+
 	return func() {
 		cancel()
 		wg.Wait()
