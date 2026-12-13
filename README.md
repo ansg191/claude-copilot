@@ -72,6 +72,79 @@ After adding or changing Go dependencies, regenerate the Bazel build files:
 bazel run //:gazelle
 ```
 
+## Local development
+
+`compose.yaml` runs a local GitLab CE and the Postgres database the bot
+needs. The bot itself runs on the host.
+
+```sh
+docker compose up -d   # GitLab takes a few minutes; wait for "healthy"
+cp .env.example .env   # then fill it in, see below
+```
+
+GitLab is at <http://localhost:8929>. Sign in as `root` with the password from
+`docker compose exec gitlab grep 'Password:' /etc/gitlab/initial_root_password`.
+
+Then set up GitLab for the bot:
+
+1. Create a project and a bot account, for example the service account
+   `@claude`, and add the bot to the project as a Developer.
+2. Give the bot a legacy personal access token with `read_repository` and
+   `write_repository`. This is `GITLAB_TOKEN`.
+3. Give the bot a fine-grained personal access token for the GitLab MCP
+   server. This is `GITLAB_MCP_TOKEN` (see below).
+4. In **Admin > Settings > Network > Outbound requests**, allow requests to the
+   local network from webhooks and integrations.
+5. Add a project webhook with URL `http://host.docker.internal:8080/`, the
+   `WEBHOOK_SECRET` from `.env` as its secret token, and these triggers:
+   comments, confidential comments, issues events, confidential issues events,
+   and merge request events.
+
+Then run the bot with `.env` loaded:
+
+```sh
+set -a; source .env; set +a
+bazel run //cmd/claude-copilot
+```
+
+### Creating the MCP token
+
+The GitLab MCP server only accepts fine-grained tokens, and the UI gives
+service accounts only legacy tokens. An administrator can create one through
+the API instead. Run this with a legacy token of an administrator (such as
+`root`) that has the `api` scope:
+
+```sh
+GITLAB_URL=http://localhost:8929
+ADMIN_TOKEN=glpat-...   # administrator token with the api scope
+BOT_ID=$(curl -sS -H "PRIVATE-TOKEN: $ADMIN_TOKEN" "$GITLAB_URL/api/v4/users?username=claude" | jq '.[0].id')
+
+curl -sS -X POST "$GITLAB_URL/api/v4/users/$BOT_ID/personal_access_tokens" \
+  -H "PRIVATE-TOKEN: $ADMIN_TOKEN" -H 'Content-Type: application/json' -d '{
+  "name": "claude-copilot-mcp",
+  "granular_scopes": [
+    {"access": "user", "permissions": ["execute_mcp_tool"]},
+    {"access": "all_memberships", "permissions": [
+      "read_project", "read_repository", "read_code", "read_commit", "read_branch", "read_label",
+      "read_work_item", "create_work_item", "update_work_item",
+      "read_merge_request", "create_merge_request", "update_merge_request",
+      "read_pipeline", "read_job"]}]}' | jq -r .token
+```
+
+The printed value is `GITLAB_MCP_TOKEN`. `execute_mcp_tool` lets the token call
+the MCP server at all; the project permissions are what the tools check:
+`create_work_item` covers issue comments and `create_merge_request` covers merge
+request comments. They apply to every project the bot is a member of, so the
+bot's membership and role still limit what it can do.
+
+To check the token, list the MCP tools:
+
+```sh
+curl -sS -X POST "$GITLAB_URL/api/v4/mcp" -H "Authorization: Bearer $GITLAB_MCP_TOKEN" \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
 ## Configuration
 
 _To be written._ Configuration will cover:

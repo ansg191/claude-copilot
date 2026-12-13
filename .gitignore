@@ -2,6 +2,9 @@
 .omc/
 .bazelbsp/
 
+# Local secrets; see .env.example.
+/.env
+
 # Local `sqlc generate` output; Bazel generates its own copy.
 /internal/storage/postgres/sqlcdb/
 

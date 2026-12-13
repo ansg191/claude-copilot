@@ -1,0 +1,62 @@
+# Local development dependencies for claude-copilot: a GitLab CE instance to
+# point the bot at, and the Postgres database it stores jobs in. The app itself
+# is not in here yet; run it on the host with:
+#
+#   DATABASE_URL=postgres://claude_copilot:claude_copilot@localhost:5432/claude_copilot?sslmode=disable
+#   GITLAB_URL=http://localhost:8929
+#
+# If another Postgres already holds port 5432, start with POSTGRES_PORT=<port>
+# and use that port in DATABASE_URL.
+#
+# GitLab takes a few minutes to boot. `docker compose ps` shows it as healthy
+# once it is ready. Sign in as `root`; the first password is in
+#
+#   docker compose exec gitlab grep 'Password:' /etc/gitlab/initial_root_password
+#
+# (GitLab deletes that file after 24 hours, so change the password once in.)
+#
+# For GitLab to deliver webhooks to the app on the host, use the webhook URL
+# http://host.docker.internal:8080/... and turn on Admin > Settings > Network >
+# Outbound requests > "Allow requests to the local network from webhooks and
+# integrations".
+
+services:
+  gitlab:
+    image: gitlab/gitlab-ce:19.6.3-ce.0
+    hostname: localhost
+    environment:
+      GITLAB_OMNIBUS_CONFIG: |
+        external_url 'http://localhost:8929'
+        gitlab_rails['gitlab_shell_ssh_port'] = 2424
+    ports:
+      - "8929:8929" # web UI and API
+      - "2424:22" # git over SSH
+    volumes:
+      - gitlab-config:/etc/gitlab
+      - gitlab-logs:/var/log/gitlab
+      - gitlab-data:/var/opt/gitlab
+    shm_size: 256m
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  postgres:
+    image: postgres:17-alpine # same version the storage tests use
+    environment:
+      POSTGRES_USER: claude_copilot
+      POSTGRES_PASSWORD: claude_copilot
+      POSTGRES_DB: claude_copilot
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432" # set POSTGRES_PORT if 5432 is taken
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "claude_copilot", "-d", "claude_copilot"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  gitlab-config:
+  gitlab-logs:
+  gitlab-data:
+  postgres-data:
