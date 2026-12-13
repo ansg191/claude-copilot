@@ -188,7 +188,7 @@ spec:
       - name: sandbox
         image: ghcr.io/you/claude-sandbox:1.2.3
         command: ["/sandboxd-bin/sandboxd", "--root-dir=/workspace",
-                  "--auth-token-file=/etc/sandboxd/token"]
+                  "--auth-token-sha256=<hex digest of your token>"]
         securityContext:
           allowPrivilegeEscalation: false
           capabilities: {drop: ["ALL"]}
@@ -199,11 +199,9 @@ spec:
           limits: {memory: 4Gi}
         volumeMounts:
         - {name: sandboxd-bin, mountPath: /sandboxd-bin, readOnly: true}
-        - {name: sandboxd-token, mountPath: /etc/sandboxd, readOnly: true}
         - {name: workspace, mountPath: /workspace}
       volumes:
       - {name: sandboxd-bin, emptyDir: {}}
-      - {name: sandboxd-token, secret: {secretName: sandboxd-token}}
       - {name: workspace, emptyDir: {}}
 ---
 apiVersion: extensions.agents.x-k8s.io/v1beta1
@@ -220,10 +218,22 @@ pulls an image only if it does not have it yet, and a short name such as
 `sbx/claude` is pulled from Docker Hub. The controller gives sandbox pods no
 Kubernetes service account token.
 
-The `sandboxd-token` Secret holds a random token in its `token` key; give
-claude-copilot the same token in `SANDBOX_K8S_SANDBOXD_TOKEN`. Without
-`--auth-token-file`, anything that can reach the pod's ports 8080 and 9090
-can run commands in it.
+Make a random token, give it to claude-copilot in
+`SANDBOX_K8S_SANDBOXD_TOKEN`, and put only its SHA-256 digest in the
+template:
+
+```sh
+TOKEN=$(head -c 32 /dev/urandom | base64)
+printf %s "$TOKEN" | sha256sum | cut -d' ' -f1
+```
+
+Without `--auth-token-sha256`, anything that can reach the pod's ports 8080
+and 9090 can run commands in it. Don't use `--auth-token-file` instead.
+Every pod in a warm pool comes from the same template, so they all share one
+token, and the agent runs in sandboxd's container as the same user. With the
+token in a file, the agent could read it and run commands in every other
+sandbox pod it can reach, including warm-pool pods that later jobs will
+claim. A digest in the pod is no use to it.
 
 `SANDBOX_K8S_CONNECTIVITY` sets how claude-copilot reaches sandboxd:
 
@@ -233,7 +243,12 @@ can run commands in it.
 - `router-port-forward`: a port-forward to the
   [sandbox-router](https://github.com/kubernetes-sigs/agent-sandbox/blob/main/sandbox-router/README.md),
   which you deploy yourself, in `SANDBOX_K8S_ROUTER_NAMESPACE` (default:
-  `SANDBOX_K8S_NAMESPACE`). This works with gVisor and Kata.
+  `SANDBOX_K8S_NAMESPACE`). This works with gVisor and Kata. The router
+  lets anyone through by default (`--authz-mode=allow-all`), so the
+  sandboxd token is then the only check: don't expose the router through a
+  Gateway or anywhere else a sandbox can reach. claude-copilot can't yet
+  send a router credential, so it can't use a router with another
+  `--authz-mode`.
 - `in-cluster-service`: claude-copilot runs in the cluster and dials each
   Sandbox's headless Service. Set `service: true` in the template's `spec`
   (next to `podTemplate`) so the controller creates it. This works with
