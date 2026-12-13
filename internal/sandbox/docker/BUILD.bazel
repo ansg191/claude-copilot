@@ -1,0 +1,32 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "docker",
+    srcs = ["docker.go"],
+    importpath = "github.com/ansg191/claude-copilot/internal/sandbox/docker",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//internal/sandbox",
+        "@com_github_containerd_errdefs//:errdefs",
+        "@com_github_moby_moby_api//pkg/stdcopy",
+        "@com_github_moby_moby_api//types/container",
+        "@com_github_moby_moby_api//types/mount",
+        "@com_github_moby_moby_client//:client",
+    ],
+)
+
+go_test(
+    name = "docker_test",
+    # Starts a privileged Docker-in-Docker container and pulls alpine into
+    # it; the first run also pulls the dind image.
+    size = "medium",
+    srcs = ["docker_test.go"],
+    embed = [":docker"],
+    deps = [
+        "//internal/sandbox",
+        "@com_github_containerd_errdefs//:errdefs",
+        "@com_github_moby_moby_client//:client",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go_modules_dind//:dind",
+    ],
+)

@@ -554,9 +554,24 @@
       ],
       "required_mod_files_v1": [
         {
+          "importpath": "github.com/containerd/errdefs",
+          "sha256": "a353bfe4f6beb16b6df0cd2245735c0ec94a92fc40e4846dd9191f9e166c9ce7",
+          "version": "v1.0.0"
+        },
+        {
           "importpath": "github.com/jackc/pgx/v5",
           "sha256": "87910b34ffe509e2bab3e82b717e3c4b1d3853831f9735c397b8b2ee61ff35f5",
           "version": "v5.13.0"
+        },
+        {
+          "importpath": "github.com/moby/moby/api",
+          "sha256": "2129f2a5124b7ff5bed2235407f7d99256cbc014f9f105a955bd8ddf8ba2b442",
+          "version": "v1.56.1"
+        },
+        {
+          "importpath": "github.com/moby/moby/client",
+          "sha256": "58e4adffcf6db85aa2364d61854bd943625655b974f0e155ebd825743ca3e06d",
+          "version": "v0.6.2"
         },
         {
           "importpath": "github.com/pressly/goose/v3",
@@ -566,6 +581,11 @@
         {
           "importpath": "github.com/testcontainers/testcontainers-go",
           "sha256": "f868f59b6346c95ba00aa82a2710396155a73c064ca873f294de1fb865d3e6c8",
+          "version": "v0.45.0"
+        },
+        {
+          "importpath": "github.com/testcontainers/testcontainers-go/modules/dind",
+          "sha256": "df82623a8aeb825d8d6bb772cd8e9f398e2dda668d7081f4879ab589a960ff33",
           "version": "v0.45.0"
         },
         {
@@ -602,11 +622,6 @@
           "importpath": "github.com/cespare/xxhash/v2",
           "sha256": "a090f8eaaf59cc2adf163299ebefe797e1dca3f6add2c8e88a6a3b90ba538b02",
           "version": "v2.3.0"
-        },
-        {
-          "importpath": "github.com/containerd/errdefs",
-          "sha256": "a353bfe4f6beb16b6df0cd2245735c0ec94a92fc40e4846dd9191f9e166c9ce7",
-          "version": "v1.0.0"
         },
         {
           "importpath": "github.com/containerd/errdefs/pkg",
@@ -732,16 +747,6 @@
           "importpath": "github.com/moby/go-archive",
           "sha256": "5e848da6d91fd4d66420a8695dde1ea8e3747103742bba45e4d1151fc7225f7e",
           "version": "v0.3.3"
-        },
-        {
-          "importpath": "github.com/moby/moby/api",
-          "sha256": "2129f2a5124b7ff5bed2235407f7d99256cbc014f9f105a955bd8ddf8ba2b442",
-          "version": "v1.56.1"
-        },
-        {
-          "importpath": "github.com/moby/moby/client",
-          "sha256": "58e4adffcf6db85aa2364d61854bd943625655b974f0e155ebd825743ca3e06d",
-          "version": "v0.6.2"
         },
         {
           "importpath": "github.com/moby/patternmatcher",
