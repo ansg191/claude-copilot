@@ -43,17 +43,19 @@ var (
 	_ io.Closer     = (*Store)(nil)
 )
 
-// errRetry asks SubmitMessage to restart its transaction: a concurrent
-// transaction changed the target's active job between two statements. The
-// window is narrow (another job for the target is created and then moved to
-// finishing between InsertActiveJob and the fallback LockActiveJob), so the
-// retry is defensive; a second failure surfaces as an error and GitLab
-// redelivers the webhook.
-var errRetry = errors.New("postgres: concurrent update, retry")
+var (
+	// errRetry asks SubmitMessage to restart its transaction: a concurrent
+	// transaction changed the target's active job between two statements. The
+	// window is narrow (another job for the target is created and then moved to
+	// finishing between InsertActiveJob and the fallback LockActiveJob), so the
+	// retry is defensive; a second failure surfaces as an error and GitLab
+	// redelivers the webhook.
+	errRetry = errors.New("postgres: concurrent update, retry")
 
-// errDuplicate rolls back a SubmitMessage transaction whose message lost a
-// delivery_id race.
-var errDuplicate = errors.New("postgres: duplicate delivery")
+	// errDuplicate rolls back a SubmitMessage transaction whose message lost a
+	// delivery_id race.
+	errDuplicate = errors.New("postgres: duplicate delivery")
+)
 
 // Store wraps a pgx pool and the sqlc-generated queries. Each method is a
 // short Go transaction over the generated per-statement queries
