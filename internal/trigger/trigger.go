@@ -45,15 +45,15 @@ import (
 //     (needs a schema change).
 func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 	if botUsername == "" {
-		return noMatch()
+		return job.Job{}, job.Message{}, false
 	}
 	switch e := event.(type) {
 	case *gitlab.IssueCommentEvent:
 		if e.User == nil || isBot(e.User.Username, botUsername) || e.ObjectAttributes.System || !isNewNote(e.ObjectAttributes.Action) {
-			return noMatch()
+			return job.Job{}, job.Message{}, false
 		}
 		if !matchMention(e.ObjectAttributes.Note, botUsername) {
-			return noMatch()
+			return job.Job{}, job.Message{}, false
 		}
 		body := strings.TrimSpace(e.ObjectAttributes.Note)
 		return buildIssueJob(e.ProjectID, e.Issue.IID, e.Project.PathWithNamespace, e.Project.GitHTTPURL, e.Project.DefaultBranch),
@@ -62,10 +62,10 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 
 	case *gitlab.MergeCommentEvent:
 		if e.User == nil || isBot(e.User.Username, botUsername) || e.ObjectAttributes.System || !isNewNote(e.ObjectAttributes.Action) {
-			return noMatch()
+			return job.Job{}, job.Message{}, false
 		}
 		if !matchMention(e.ObjectAttributes.Note, botUsername) {
-			return noMatch()
+			return job.Job{}, job.Message{}, false
 		}
 		body := strings.TrimSpace(e.ObjectAttributes.Note)
 		mr := e.MergeRequest
@@ -75,14 +75,14 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 
 	case *gitlab.IssueEvent:
 		if e.User == nil || isBot(e.User.Username, botUsername) {
-			return noMatch()
+			return job.Job{}, job.Message{}, false
 		}
 		if e.ObjectAttributes.Action == "open" {
 			if e.Assignees == nil || !containsUserValue(*e.Assignees, botUsername) {
-				return noMatch()
+				return job.Job{}, job.Message{}, false
 			}
 		} else if ch := e.Changes.Assignees; !containsUser(ch.Current, botUsername) || containsUser(ch.Previous, botUsername) {
-			return noMatch()
+			return job.Job{}, job.Message{}, false
 		}
 		return buildIssueJob(e.Project.ID, e.ObjectAttributes.IID, e.Project.PathWithNamespace, e.Project.GitHTTPURL, e.Project.DefaultBranch),
 			job.Message{Reason: job.ReasonAssigned, Author: e.User.Username},
@@ -90,24 +90,24 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 
 	case *gitlab.MergeEvent:
 		if e.User == nil || isBot(e.User.Username, botUsername) {
-			return noMatch()
+			return job.Job{}, job.Message{}, false
 		}
 		oa := e.ObjectAttributes
 		if oa.State != "opened" {
-			return noMatch()
+			return job.Job{}, job.Message{}, false
 		}
 		if oa.Action == "open" {
 			if !containsUser(e.Reviewers, botUsername) {
-				return noMatch()
+				return job.Job{}, job.Message{}, false
 			}
 		} else if ch := e.Changes.Reviewers; !containsUser(ch.Current, botUsername) || containsUser(ch.Previous, botUsername) {
-			return noMatch()
+			return job.Job{}, job.Message{}, false
 		}
 		return buildMergeRequestJob(e.Project.ID, oa.IID, e.Project.PathWithNamespace, e.Project.GitHTTPURL, oa.SourceBranch, oa.TargetBranch),
 			job.Message{Reason: job.ReasonReviewRequested, Author: e.User.Username},
 			true
 	}
-	return noMatch()
+	return job.Job{}, job.Message{}, false
 }
 
 // isNewNote reports whether a note event is a creation. GitLab sends a fresh
@@ -115,10 +115,6 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 // catch them. Older GitLab versions omit the action, which means create.
 func isNewNote(action gitlab.CommentEventAction) bool {
 	return action == "" || action == gitlab.CommentEventActionCreate
-}
-
-func noMatch() (job.Job, job.Message, bool) {
-	return job.Job{}, job.Message{}, false
 }
 
 // isBot reports whether username is the bot. GitLab usernames are
