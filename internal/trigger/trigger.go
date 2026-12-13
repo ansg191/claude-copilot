@@ -179,38 +179,55 @@ func isUsernameChar(c byte) bool {
 		c == '_' || c == '-' || c == '.'
 }
 
-// matchMention reports whether note mentions "@"+botUsername as a whole word.
-// The match is case-insensitive, like GitLab usernames. It must not be
-// preceded by a username character or "@" (so "a@claude.com" doesn't match)
-// and must not be followed by a username character, so "@claudebot" and
-// "@claude.bot" don't match "claude". GitLab usernames can't end in "." or
-// "-", so a trailing run of them is punctuation ("thanks @claude."). Mentions
-// inside code (see maskCode) don't count.
+// matchMention reports whether note mentions the bot, as "@"+botUsername.
+//
+// Rules, with botUsername "claude":
+//   - Case does not matter, like GitLab usernames: "@Claude" matches.
+//   - The mention must start a word: "a@claude.com" does not match.
+//   - The mention must end the username: "@claudebot" and "@claude.bot" do
+//     not match.
+//   - Trailing "." or "-" is punctuation, since GitLab usernames cannot end
+//     with them: "thanks @claude." matches.
+//   - Mentions inside code or quotes do not count (see maskCode).
 func matchMention(note, botUsername string) bool {
 	if botUsername == "" {
 		return false
 	}
+
 	mention := "@" + asciiLower(botUsername)
-	lower := asciiLower(maskCode(note)) // same byte offsets as note
+	// maskCode blanks out code without moving anything, so positions in
+	// lower are the same as in note.
+	lower := asciiLower(maskCode(note))
+
+	// Look at each place the mention text appears, until one is a real
+	// mention.
 	for from := 0; ; {
 		i := strings.Index(lower[from:], mention)
 		if i < 0 {
-			return false
+			return false // no more places to check
 		}
 		start := from + i
 		end := start + len(mention)
-		from = start + 1
+		from = start + 1 // next time, search after this place
 
+		// Rule: start a word. The character before must not be part of a
+		// username, or another "@".
 		if start > 0 && (isUsernameChar(lower[start-1]) || lower[start-1] == '@') {
 			continue
 		}
-		j := end
-		for j < len(lower) && (lower[j] == '.' || lower[j] == '-') {
-			j++
+
+		// Rule: trailing "." or "-" is punctuation. Skip over it.
+		after := end
+		for after < len(lower) && (lower[after] == '.' || lower[after] == '-') {
+			after++
 		}
-		if j < len(lower) && isUsernameChar(lower[j]) {
+
+		// Rule: end the username. If a username character comes next, this
+		// is a longer username, like "@claudebot" or "@claude.bot".
+		if after < len(lower) && isUsernameChar(lower[after]) {
 			continue
 		}
+
 		return true
 	}
 }
