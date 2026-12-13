@@ -1,6 +1,8 @@
-# Local development dependencies for claude-copilot: a GitLab CE instance to
-# point the bot at, and the Postgres database it stores jobs in. The app itself
-# is not in here yet; run it on the host with:
+# Local development setup for claude-copilot: a GitLab CE instance to point
+# the bot at, the Postgres database it stores jobs in, and the bot itself.
+#
+# To run the bot on the host instead, start only its dependencies
+# (`docker compose up -d gitlab postgres`) and run it with:
 #
 #   DATABASE_URL=postgres://claude_copilot:claude_copilot@localhost:5432/claude_copilot?sslmode=disable
 #   GITLAB_URL=http://host.docker.internal:8929
@@ -65,6 +67,34 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  # The bot, from the image built by Bazel. Load it into Docker first with
+  #
+  #   bazel run //cmd/claude-copilot:load
+  #
+  # It reads its settings from .env (see .env.example). The image has no
+  # claude CLI, so it always uses the docker sandbox: it starts sandbox
+  # containers on the host's Docker through the mounted socket, from
+  # SANDBOX_DOCKER_IMAGE, which must already be on the host.
+  claude-copilot:
+    image: ghcr.io/ansg191/claude-copilot:latest
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # These override .env, whose values are for running on the host.
+      DATABASE_URL: postgres://claude_copilot:claude_copilot@postgres:5432/claude_copilot?sslmode=disable
+      GITLAB_URL: http://host.docker.internal:8929
+      SANDBOX_KIND: docker
+    ports:
+      - "8080:8080" # webhooks, at http://host.docker.internal:8080/ from GitLab
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
 
 volumes:
   gitlab-config:

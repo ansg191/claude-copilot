@@ -74,8 +74,8 @@ bazel run //:gazelle
 
 ## Local development
 
-`compose.yaml` runs a local GitLab CE and the Postgres database the bot
-needs. The bot itself runs on the host.
+`compose.yaml` runs a local GitLab CE, the Postgres database the bot needs,
+and the bot itself. You can also run the bot on the host instead.
 
 GitLab's address is `http://host.docker.internal:8929`, so that its clone URLs
 also work inside docker sandbox containers. Containers already resolve that
@@ -105,7 +105,19 @@ It writes the tokens and the webhook secret into `.env`, created from
 `BOT_USERNAME`, `PROJECT_NAME` and `WEBHOOK_URL` change its defaults.
 
 GitLab is then at <http://host.docker.internal:8929/root/test>. Set `ANTHROPIC_API_KEY` or
-`CLAUDE_CODE_OAUTH_TOKEN` in `.env`, and run the bot with `.env` loaded:
+`CLAUDE_CODE_OAUTH_TOKEN` in `.env`, then start the bot in compose:
+
+```sh
+bazel run //cmd/claude-copilot:load
+docker compose up -d claude-copilot
+```
+
+The first command builds the bot's image and loads it into Docker. In compose
+the bot always uses the docker sandbox (`SANDBOX_KIND=docker`): it starts
+sandbox containers on the host's Docker from `SANDBOX_DOCKER_IMAGE` (default
+`sbx/claude`), which must already be there.
+
+To run the bot on the host instead, load `.env` and run it with Bazel:
 
 ```sh
 set -a; source .env; set +a
