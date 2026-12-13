@@ -42,6 +42,8 @@ func TestBuildSystemPrompt(t *testing.T) {
 		"untrusted input",             // README Security
 		"prompt injection",            // README Security
 		"review a merge request",      // range of tasks
+		"method submit_review",        // reviews are one batch, not loose comments
+		"Never approve",               // approving is for humans
 		"open a merge request",        // range of tasks
 		"push a fix",                  // range of tasks
 		"gitlab MCP tools",            // where GitLab actions go
