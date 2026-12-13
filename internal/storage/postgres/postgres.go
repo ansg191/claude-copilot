@@ -51,6 +51,10 @@ var (
 // redelivers the webhook.
 var errRetry = errors.New("postgres: concurrent update, retry")
 
+// errDuplicate rolls back a SubmitMessage transaction whose message lost a
+// delivery_id race.
+var errDuplicate = errors.New("postgres: duplicate delivery")
+
 // Store wraps a pgx pool and the sqlc-generated queries. Each method is a
 // short Go transaction over the generated per-statement queries
 // (Queries.WithTx).
@@ -231,10 +235,6 @@ func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, d
 	}
 	return res, nil
 }
-
-// errDuplicate rolls back a SubmitMessage transaction whose message lost a
-// delivery_id race.
-var errDuplicate = errors.New("postgres: duplicate delivery")
 
 // ClaimJob expires dead jobs, then takes the oldest queued job and marks it
 // running. It returns false when no job is queued.
