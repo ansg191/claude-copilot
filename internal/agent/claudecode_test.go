@@ -3,6 +3,7 @@ package agent
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -545,34 +546,41 @@ func TestMistypedResultEndsTurn(t *testing.T) {
 	}
 }
 
-func TestSendRejectsSlashCommand(t *testing.T) {
+func TestSendStripsLeadingSlashes(t *testing.T) {
 	tests := []struct {
-		text    string
-		wantErr bool
+		text string
+		want string
 	}{
-		{text: "/clear", wantErr: true},
-		{text: "  \n\t/exit now", wantErr: true},
-		{text: "Event: note\n/clear", wantErr: false},
-		{text: "path a/b", wantErr: false},
+		{text: "/clear", want: "clear"},
+		{text: "  \n\t/exit now", want: "exit now"},
+		{text: "//open this", want: "open this"},
+		{text: "Event: note\n/clear", want: "Event: note\n/clear"},
+		{text: "path a/b", want: "path a/b"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.text, func(t *testing.T) {
 			fs := &fakeSandbox{respond: makeEchoResponder()}
 			s := startSession(t, context.Background(), fs, Request{})
-			err := s.Send(context.Background(), tt.text)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("Send(%q) err = %v, wantErr %v", tt.text, err, tt.wantErr)
+			if err := s.Send(context.Background(), tt.text); err != nil {
+				t.Fatalf("Send: %v", err)
 			}
-			if !tt.wantErr {
-				if _, err := awaitTurn(t, s); err != nil {
-					t.Fatalf("AwaitTurn: %v", err)
-				}
+			if _, err := awaitTurn(t, s); err != nil {
+				t.Fatalf("AwaitTurn: %v", err)
 			}
 			if err := s.Close(context.Background()); err != nil {
 				t.Fatalf("Close: %v", err)
 			}
-			if tt.wantErr && len(fs.proc.copyStdinLines()) != 0 {
-				t.Errorf("rejected text reached stdin: %q", fs.proc.copyStdinLines())
+
+			lines := fs.proc.copyStdinLines()
+			if len(lines) != 1 {
+				t.Fatalf("got %d stdin lines, want 1", len(lines))
+			}
+			var msg userMessage
+			if err := json.Unmarshal([]byte(lines[0]), &msg); err != nil {
+				t.Fatalf("decode stdin line: %v", err)
+			}
+			if msg.Message.Content != tt.want {
+				t.Errorf("sent %q, want %q", msg.Message.Content, tt.want)
 			}
 		})
 	}

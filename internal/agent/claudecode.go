@@ -282,39 +282,39 @@ func (s *Session) signal() {
 	}
 }
 
-// Send writes one stream-json user message, starting a turn. Call it only
-// while the session is idle: before the first AwaitTurn or after one
-// returns. ctx is checked before writing; the write itself is not
-// interruptible.
+// Send sends one message to Claude, which starts a turn.
 //
-// Send rejects text whose first non-whitespace character is '/', which
-// Claude Code would run as a slash command. This is defense in depth: the
-// runner's prompt builders always start with framing text, so untrusted
-// content never comes first. Every message also sets client_composed, which
-// tells Claude Code (2.1.248+) to deliver the text as written: no slash
-// commands and no @path expansion. It sets priority "later", so a message
-// that arrives while Claude is in a turn it started by itself (see
-// parseResult) is held and answered in its own turn, whose result we
-// return, instead of being absorbed into a turn whose result is skipped.
-// It sets origin {"kind":"human"} so its turn's result is not mistaken for
-// a synthetic one.
+// Only call Send while Claude is idle: before the first AwaitTurn, or after
+// AwaitTurn returns. ctx is checked before writing, but the write itself
+// cannot be cancelled.
 func (s *Session) Send(ctx context.Context, text string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if strings.HasPrefix(strings.TrimSpace(text), "/") {
-		return errors.New("agent: refusing to send text starting with '/' (would run a slash command)")
-	}
+
+	// Claude Code runs text that starts with "/" as a slash command, such
+	// as "/clear". ClientComposed below already stops that. Removing the
+	// leading slashes is a backup.
+	text = strings.TrimLeft(text, " \t\r\n/")
+
 	line, err := json.Marshal(userMessage{
-		Type:           "user",
-		Message:        userContent{Role: "user", Content: text},
+		Type:    "user",
+		Message: userContent{Role: "user", Content: text},
+		// Deliver the text exactly as written: no slash commands and no
+		// @path expansion. Needs Claude Code 2.1.248 or newer.
 		ClientComposed: true,
-		Priority:       "later",
-		Origin:         messageOrigin{Kind: "human"},
+		// If Claude is busy with a turn it started by itself, hold this
+		// message and answer it in its own turn. Otherwise the answer would
+		// land in a turn whose result we skip.
+		Priority: "later",
+		// Mark the turn as ours, so its result is not skipped
+		// (see isSelfStartedTurn).
+		Origin: messageOrigin{Kind: "human"},
 	})
 	if err != nil {
 		return fmt.Errorf("agent: marshal user message: %w", err)
 	}
+
 	line = append(line, '\n')
 	if _, err := s.proc.Write(line); err != nil {
 		return fmt.Errorf("agent: write user message: %w", err)
