@@ -119,6 +119,10 @@ func runTests(ctx context.Context, selected []tests.Test, keep bool) int {
 	hasClaude := os.Getenv("ANTHROPIC_API_KEY") != "" || os.Getenv("CLAUDE_CODE_OAUTH_TOKEN") != ""
 	failed := 0
 	for _, t := range selected {
+		if ctx.Err() != nil {
+			log.Print("Interrupted; skipping the remaining tests")
+			break
+		}
 		if t.NeedsClaude && !hasClaude {
 			log.Printf("--- SKIP %s: needs ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN", t.Name)
 			continue
@@ -127,6 +131,9 @@ func runTests(ctx context.Context, selected []tests.Test, keep bool) int {
 		start := time.Now()
 		testCtx, cancel := context.WithTimeout(ctx, testTimeout)
 		err := t.Run(testCtx, s)
+		if err == nil {
+			err = s.CheckBotNotesForAdminToken(testCtx)
+		}
 		cancel()
 		took := time.Since(start).Round(time.Second)
 		if err != nil {

@@ -2,7 +2,6 @@ package tests
 
 import (
 	"context"
-	"fmt"
 
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 
@@ -18,36 +17,20 @@ var testReplyToMention = Test{
 }
 
 func replyToMention(ctx context.Context, s *stack.Stack) error {
-	project, err := s.CreateProject(ctx, "reply-to-mention")
+	project, err := s.CreateProject(ctx, &gitlab.CreateProjectOptions{Name: new("reply-to-mention")})
 	if err != nil {
 		return err
 	}
 
-	issue, _, err := s.Admin.Issues.CreateIssue(project.ID, &gitlab.CreateIssueOptions{
-		Title: new("A question"),
-	}, gitlab.WithContext(ctx))
+	issue, err := s.CreateIssue(ctx, project, "A question", "")
 	if err != nil {
-		return fmt.Errorf("create issue: %w", err)
+		return err
 	}
 
-	_, _, err = s.Admin.Notes.CreateIssueNote(project.ID, issue.IID, &gitlab.CreateIssueNoteOptions{
-		Body: new("@" + stack.BotUsername + " What is 2 + 2?"),
-	}, gitlab.WithContext(ctx))
+	_, err = s.Comment(ctx, project, issue.IID, s.Root, mention("What is 2 + 2?"))
 	if err != nil {
-		return fmt.Errorf("comment on the issue: %w", err)
+		return err
 	}
 
-	hasBotNote := func(ctx context.Context) bool {
-		notes, _, err := s.Admin.Notes.ListIssueNotes(project.ID, issue.IID, nil, gitlab.WithContext(ctx))
-		if err != nil {
-			return false
-		}
-		for _, n := range notes {
-			if n.Author.Username == stack.BotUsername {
-				return true
-			}
-		}
-		return false
-	}
-	return stack.WaitFor(ctx, "the bot to comment on the issue", hasBotNote)
+	return s.WaitForBotNote(ctx, project, issue.IID, "")
 }

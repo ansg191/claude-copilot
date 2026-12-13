@@ -13,7 +13,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
+
+	"github.com/ansg191/claude-copilot/internal/gitlabadmin"
 )
 
 const (
@@ -24,6 +27,8 @@ const (
 	BotUsername    = "claude"
 	// WebhookURL is where GitLab reaches the bot, by its compose service name.
 	WebhookURL = "http://claude-copilot:8080/"
+	// databaseURL is the bot's Postgres, from the host.
+	databaseURL = "postgres://claude_copilot:claude_copilot@localhost:5432/claude_copilot?sslmode=disable"
 	// bootTimeout is how long GitLab and the bot may take to start.
 	bootTimeout = 15 * time.Minute
 )
@@ -33,8 +38,12 @@ const (
 type Stack struct {
 	AdminToken    string         // root's token, scopes api and sudo; the bot uses it too
 	Admin         *gitlab.Client // the GitLab API as root
+	Root          *gitlab.User   // the administrator
 	Bot           *gitlab.User   // the bot's service account
 	WebhookSecret string         // the secret the bot expects on webhooks to WebhookURL
+	DB            *pgxpool.Pool  // the bot's database
+	// Orchestrator creates and revokes job tokens as the bot does.
+	Orchestrator *gitlabadmin.Client
 }
 
 // Start starts GitLab and Postgres, sets GitLab up, and starts the bot.
@@ -61,6 +70,9 @@ func Start(ctx context.Context) (*Stack, error) {
 	if s.Admin, err = gitlab.NewClient(s.AdminToken, gitlab.WithBaseURL(gitlabURL+"/api/v4")); err != nil {
 		return nil, err
 	}
+	if s.Root, _, err = s.Admin.Users.CurrentUser(gitlab.WithContext(ctx)); err != nil {
+		return nil, fmt.Errorf("get root: %w", err)
+	}
 	s.Bot, _, err = s.Admin.Users.CreateServiceAccountUser(&gitlab.CreateServiceAccountUserOptions{
 		Username: new(BotUsername),
 		Name:     new("Claude"),
@@ -76,6 +88,10 @@ func Start(ctx context.Context) (*Stack, error) {
 		return nil, fmt.Errorf("allow local webhooks: %w", err)
 	}
 	s.WebhookSecret = rand.Text()
+	s.Orchestrator, err = gitlabadmin.NewClient(gitlabURL, s.AdminToken, BotUsername, time.Hour)
+	if err != nil {
+		return nil, err
+	}
 
 	log.Print("Starting the bot...")
 	env := []string{
@@ -88,6 +104,9 @@ func Start(ctx context.Context) (*Stack, error) {
 	}
 	if err := WaitFor(ctx, "the bot", isBotUp); err != nil {
 		return nil, err
+	}
+	if s.DB, err = pgxpool.New(ctx, databaseURL); err != nil {
+		return nil, fmt.Errorf("connect to the database: %w", err)
 	}
 	return s, nil
 }

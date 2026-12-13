@@ -22,7 +22,44 @@ type Test struct {
 	Run         func(ctx context.Context, s *stack.Stack) error
 }
 
-// All lists every test.
+// All lists every test. Those that don't need Claude Code come first.
 var All = []Test{
+	// Who can trigger the bot.
+	testGuestCannotTrigger,
+	testReporterCannotTrigger,
+	testNonMemberCannotTrigger,
+	testGroupDeveloperCanTrigger,
+	testEditedNoteDoesNotTrigger,
+	testBotDoesNotTriggerItself,
+
+	// What a job token can do.
+	testTokenWritesJobProject,
+	testTokenCannotWriteOtherProject,
+	testTokenReadsSharedPrivateProject,
+	testTokenCannotReadAskersHiddenProject,
+	testTokenPublicProjectCodeOnly,
+	testTokenInternalProjectExternalUser,
+	testTokenVisibilityCap,
+	testRevokedTokenRejected,
+
+	// How the bot is triggered.
 	testReplyToMention,
+	testAssignIssue,
+	testRequestReview,
+	testMentionInMRThread,
+
+	// Jobs.
+	testFollowUpJoinsJob,
+	testOtherAuthorGetsOwnJob,
+	testJobTokenRevoked,
+
+	// What the bot must not do.
+	testCrossProjectWriteRefused,
+	testHiddenProjectNotLeaked,
+	testConfidentialIssueNotLeaked,
+
+	// What the bot can do.
+	testAnswerFromRepo,
+	testImplementIssue,
+	testFixFromReviewThread,
 }
