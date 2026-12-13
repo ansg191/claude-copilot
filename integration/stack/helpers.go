@@ -187,10 +187,12 @@ func (s *Stack) CreateJobToken(ctx context.Context, project *gitlab.Project, ask
 // 404, which GitLab answers for projects the caller may not see.
 func IsDenied(err error) bool {
 	var resp *gitlab.ErrorResponse
-	if !errors.As(err, &resp) || resp.Response == nil {
+	if !errors.As(err, &resp) {
 		return false
 	}
-	switch resp.Response.StatusCode {
+	// StatusCode, not Response.StatusCode: client-go returns 404s as the
+	// shared gitlab.ErrNotFound, which has no Response.
+	switch resp.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
 		return true
 	}
