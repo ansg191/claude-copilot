@@ -3,7 +3,18 @@
 # is not in here yet; run it on the host with:
 #
 #   DATABASE_URL=postgres://claude_copilot:claude_copilot@localhost:5432/claude_copilot?sslmode=disable
-#   GITLAB_URL=http://localhost:8929
+#   GITLAB_URL=http://host.docker.internal:8929
+#
+# GitLab's external_url is http://host.docker.internal:8929, not localhost, so
+# its clone URLs and links work both on the host and inside docker sandbox
+# containers (where localhost is the container itself). Containers resolve
+# host.docker.internal to the host, which forwards port 8929 to GitLab. The
+# host needs it too; add this line to /etc/hosts:
+#
+#   127.0.0.1 host.docker.internal
+#
+# On Linux, containers do not resolve host.docker.internal by default, so the
+# docker sandbox cannot reach GitLab there yet.
 #
 # If another Postgres already holds port 5432, start with POSTGRES_PORT=<port>
 # and use that port in DATABASE_URL.
@@ -26,7 +37,7 @@ services:
     hostname: localhost
     environment:
       GITLAB_OMNIBUS_CONFIG: |
-        external_url 'http://localhost:8929'
+        external_url 'http://host.docker.internal:8929'
         gitlab_rails['gitlab_shell_ssh_port'] = 2424
     ports:
       - "8929:8929" # web UI and API

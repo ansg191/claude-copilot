@@ -77,6 +77,14 @@ bazel run //:gazelle
 `compose.yaml` runs a local GitLab CE and the Postgres database the bot
 needs. The bot itself runs on the host.
 
+GitLab's address is `http://host.docker.internal:8929`, so that its clone URLs
+also work inside docker sandbox containers. Containers already resolve that
+name; make the host resolve it too by adding this line to `/etc/hosts`:
+
+```
+127.0.0.1 host.docker.internal
+```
+
 ```sh
 docker compose up -d postgres
 bazel run //tools:setup-gitlab
@@ -96,7 +104,7 @@ It writes the tokens and the webhook secret into `.env`, created from
 `.env.example`. It is safe to run again; each run replaces the bot's tokens.
 `BOT_USERNAME`, `PROJECT_NAME` and `WEBHOOK_URL` change its defaults.
 
-GitLab is then at <http://localhost:8929/root/test>. Set `ANTHROPIC_API_KEY` or
+GitLab is then at <http://host.docker.internal:8929/root/test>. Set `ANTHROPIC_API_KEY` or
 `CLAUDE_CODE_OAUTH_TOKEN` in `.env`, and run the bot with `.env` loaded:
 
 ```sh
@@ -113,7 +121,7 @@ instance, run this with a legacy token of an administrator that has the `api`
 scope:
 
 ```sh
-GITLAB_URL=http://localhost:8929
+GITLAB_URL=http://host.docker.internal:8929
 ADMIN_TOKEN=glpat-...   # administrator token with the api scope
 BOT_ID=$(curl -sS -H "PRIVATE-TOKEN: $ADMIN_TOKEN" "$GITLAB_URL/api/v4/users?username=claude" | jq '.[0].id')
 

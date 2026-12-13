@@ -17,6 +17,9 @@
 #   PROJECT_NAME  the project to create under root (default test)
 #   WEBHOOK_URL   where GitLab sends webhooks (default http://host.docker.internal:8080/)
 #
+# GitLab's address is host.docker.internal, so the host must resolve that name
+# (see compose.yaml): add "127.0.0.1 host.docker.internal" to /etc/hosts.
+#
 # Needs bash 4.4 or newer, docker, curl and jq.
 set -euo pipefail
 # Fail inside $(...) too, so a failed API call stops the script there.
@@ -25,7 +28,7 @@ shopt -s inherit_errexit
 # `bazel run` starts the script in its runfiles; work in the source tree.
 cd "${BUILD_WORKSPACE_DIRECTORY:-$(dirname "$0")/..}"
 
-GITLAB_URL=http://localhost:8929
+GITLAB_URL=http://host.docker.internal:8929
 API=$GITLAB_URL/api/v4
 BOT_USERNAME=${BOT_USERNAME:-claude}
 PROJECT_NAME=${PROJECT_NAME:-test}
@@ -74,6 +77,19 @@ wait_for() {
     fi
     sleep 5
   done
+}
+
+# check_gitlab_host fails with a hint if the host cannot resolve GitLab's
+# hostname. Otherwise is_api_up would just time out.
+check_gitlab_host() {
+  local code=0
+  curl -s -o /dev/null --max-time 5 "$GITLAB_URL" || code=$?
+  # curl exits with 6 when it cannot resolve the host.
+  if ((code == 6)); then
+    echo "error: cannot resolve host.docker.internal; add this line to /etc/hosts:" >&2
+    echo "  127.0.0.1 host.docker.internal" >&2
+    exit 1
+  fi
 }
 
 is_reconfigure_done() {
@@ -245,6 +261,7 @@ set_env_var() {
 }
 
 main() {
+  check_gitlab_host
   start_gitlab
   print_root_password
   create_admin_token
