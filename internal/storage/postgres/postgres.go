@@ -118,12 +118,11 @@ func (s *Store) Migrate(ctx context.Context) error {
 	return nil
 }
 
-// SubmitMessage, in one transaction: DeliveryExists (Duplicate if so);
-// LockActiveJob, and if that job is running, expireJob (a no-op unless its
-// lease is stale); then, without a live active job, InsertActiveJob, falling
-// back to LockActiveJob when a concurrent creator won; InsertMessage (0 rows:
-// roll back, Duplicate). A unique violation, or the active job vanishing
-// between statements, restarts the transaction once.
+// SubmitMessage adds a message to its target's active job, creating the job
+// if needed. See storage.Store for the full behavior.
+//
+// Another submit for the same target can change things halfway through our
+// transaction. When that happens, we run the whole transaction again, once.
 func (s *Store) SubmitMessage(ctx context.Context, j job.Job, m job.Message, deliveryID string) (storage.SubmitResult, error) {
 	res, err := s.submitMessageTx(ctx, j, m, deliveryID)
 	if isUniqueViolation(err) || errors.Is(err, errRetry) {
@@ -237,8 +236,8 @@ func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, d
 // delivery_id race.
 var errDuplicate = errors.New("postgres: duplicate delivery")
 
-// ClaimJob, in one transaction: ListStaleJobs and expireJob for each, then the
-// sqlc ClaimJob query (FOR UPDATE SKIP LOCKED). ok is false on pgx.ErrNoRows.
+// ClaimJob expires dead jobs, then takes the oldest queued job and marks it
+// running. It returns false when no job is queued.
 func (s *Store) ClaimJob(ctx context.Context) (job.Job, bool, error) {
 	var (
 		row sqlcdb.Job
@@ -289,8 +288,8 @@ func (s *Store) Heartbeat(ctx context.Context, jobID int64) error {
 	return nil
 }
 
-// NextMessages, in one transaction: LockRunningJob (no row: ErrLeaseLost);
-// TakeUndelivered (oldest first); if none, SetFinishing and report closed.
+// NextMessages returns the job's new messages, oldest first. If there are
+// none, it marks the job finishing and returns closed = true.
 func (s *Store) NextMessages(ctx context.Context, jobID int64) ([]job.Message, bool, error) {
 	var msgs []job.Message
 	err := s.runTx(ctx, func(q *sqlcdb.Queries) error {
