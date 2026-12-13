@@ -12,6 +12,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"time"
 
@@ -36,7 +37,11 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
-var _ storage.Store = (*Store)(nil)
+// Compile-time checks that Store has the methods of these interfaces.
+var (
+	_ storage.Store = (*Store)(nil)
+	_ io.Closer     = (*Store)(nil)
+)
 
 // errRetry asks SubmitMessage to restart its transaction: a concurrent
 // transaction changed the target's active job between two statements. The
@@ -77,9 +82,11 @@ func Open(ctx context.Context, dsn string, leaseTimeout time.Duration) (*Store, 
 	}, nil
 }
 
-// Close closes the connection pool.
-func (s *Store) Close() {
+// Close closes the connection pool. It always returns nil; the error is
+// there so Store matches io.Closer.
+func (s *Store) Close() error {
 	s.pool.Close()
+	return nil
 }
 
 // Migrate applies the pending goose migrations from the embedded migrations
