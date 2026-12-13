@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "local_test",
+    size = "small",
     srcs = ["local_test.go"],
     deps = [
         ":local",

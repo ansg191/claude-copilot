@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "sandbox_test",
+    size = "small",
     srcs = ["sandbox_test.go"],
     deps = [
         ":sandbox",

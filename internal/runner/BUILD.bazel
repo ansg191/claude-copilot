@@ -24,6 +24,7 @@ go_library(
 
 go_test(
     name = "runner_test",
+    size = "small",
     srcs = [
         "integration_test.go",
         "prompt_test.go",

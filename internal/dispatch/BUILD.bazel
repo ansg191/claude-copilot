@@ -14,6 +14,7 @@ go_library(
 
 go_test(
     name = "dispatch_test",
+    size = "small",
     srcs = ["dispatch_test.go"],
     embed = [":dispatch"],
     deps = [
