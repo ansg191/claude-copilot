@@ -101,12 +101,17 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("postgres: migration locker: %w", err)
 	}
+	// goose needs a database/sql handle. This one borrows connections from
+	// our pool; closing it does not close the pool.
 	db := stdlib.OpenDBFromPool(s.pool)
-	defer db.Close()
 	p, err := goose.NewProvider(goose.DialectPostgres, db, sub, goose.WithSessionLocker(locker))
 	if err != nil {
+		_ = db.Close()
 		return fmt.Errorf("postgres: goose provider: %w", err)
 	}
+	// Closing the provider also closes db. Its error does not matter: the
+	// migrations have already run (or failed) by then.
+	defer func() { _ = p.Close() }()
 	if _, err := p.Up(ctx); err != nil {
 		return fmt.Errorf("postgres: migrate: %w", err)
 	}
