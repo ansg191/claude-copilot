@@ -72,10 +72,10 @@ func LoadConfig() (Config, error) {
 // a Docker volume mounted at Workdir in each of its containers; nothing else
 // persists between processes (env, HOME, files outside Workdir).
 //
-// The container gets the image's env and user, plus StartRequest.Env. The
-// image's entrypoint and command are replaced by StartRequest.Args. Output is
-// not logged by Docker. The provider never pulls the image: it must already
-// be on the Docker host.
+// The container gets the image's env and user, plus Spec.Secrets and
+// StartRequest.Env. The image's entrypoint and command are replaced by
+// StartRequest.Args. Output is not logged by Docker. The provider never
+// pulls the image: it must already be on the Docker host.
 //
 // When the volume is new and Workdir exists in the image, Docker copies that
 // directory's contents and owner into the volume, so a non-root image user
@@ -108,7 +108,7 @@ func (p *Provider) Close() error {
 }
 
 // Create makes a new Docker volume for one sandbox.
-func (p *Provider) Create(ctx context.Context, _ sandbox.Spec) (sandbox.Sandbox, error) {
+func (p *Provider) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox, error) {
 	res, err := p.cli.VolumeCreate(ctx, client.VolumeCreateOptions{
 		Labels: map[string]string{label: ""},
 	})
@@ -119,15 +119,17 @@ func (p *Provider) Create(ctx context.Context, _ sandbox.Spec) (sandbox.Sandbox,
 		cli:        p.cli,
 		cfg:        p.cfg,
 		volume:     res.Volume.Name,
+		secrets:    spec.Secrets,
 		containers: map[string]struct{}{},
 	}, nil
 }
 
 // dockerSandbox is a sandbox backed by one Docker volume.
 type dockerSandbox struct {
-	cli    *client.Client
-	cfg    Config
-	volume string
+	cli     *client.Client
+	cfg     Config
+	volume  string
+	secrets map[string]string // added to every process's env
 
 	mu         sync.Mutex
 	destroyed  bool
@@ -153,7 +155,7 @@ func (s *dockerSandbox) Start(ctx context.Context, req sandbox.StartRequest) (sa
 		return nil, err
 	}
 
-	env, err := makeEnv(req.Env)
+	env, err := makeEnv(sandbox.AddSecrets(req.Env, s.secrets))
 	if err != nil {
 		return nil, err
 	}

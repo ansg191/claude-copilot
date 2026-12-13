@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -36,8 +38,13 @@ import (
 // on the host's loopback, and the issuer must have the same address for
 // the gateway and the tests. TestMain starts it all, and removes it and
 // any sandbox containers at the end; it needs Docker on the host and
-// network access to pull images. If a run is killed, remove the leftovers
-// with
+// network access to pull images.
+//
+// The secrets tests also run an HTTP server in the test process, which
+// sandboxes reach at host.docker.internal: Docker Desktop and OrbStack
+// provide that name, plain Docker Engine on Linux does not.
+//
+// If a run is killed, remove the leftovers with
 //
 //	docker rm -f $(docker ps -aq --filter label=openshell.ai/managed-by=openshell)
 //	docker volume rm $(docker volume ls -q --filter label=openshell.ai/managed-by=openshell)
@@ -60,6 +67,16 @@ const testImage = "alpine:3.22"
 // testTemplate is the workload template the tests create sandboxes from.
 const testTemplate = "test-template"
 
+// The provider profiles for the tests' secrets. testProfile declares
+// TEST_TOKEN, and TEST_API_KEY for an x-api-key header, with the echo
+// server as its endpoint. otherProfile declares
+// OTHER_TOKEN, and TEST_TOKEN too, which it never gets because testProfile
+// comes first in makeConfig.
+const (
+	testProfile  = "test-secrets"
+	otherProfile = "test-other"
+)
+
 // The OIDC client the provider authenticates as. The mock issuer accepts
 // any client and secret.
 const (
@@ -74,6 +91,7 @@ var (
 	issuer       string                          // the mock OIDC issuer's URL
 	gateway      *testcontainers.DockerContainer // for its logs
 	sandboxLabel string                          // the gateway labels its Docker objects with this
+	echoPort     int                             // the echo server's port, see startEcho
 )
 
 func TestMain(m *testing.M) {
@@ -131,6 +149,17 @@ func runTests(m *testing.M) int {
 
 	if err := createTemplate(ctx); err != nil {
 		log.Printf("create template: %v", err)
+		return 1
+	}
+
+	echo, err := startEcho()
+	if err != nil {
+		log.Printf("start echo server: %v", err)
+		return 1
+	}
+	defer echo.Close()
+	if err := importProfiles(ctx); err != nil {
+		log.Printf("import profiles: %v", err)
 		return 1
 	}
 	return m.Run()
@@ -353,6 +382,80 @@ func createTemplate(ctx context.Context) error {
 	return err
 }
 
+// startEcho starts an HTTP server on all of the host's addresses that
+// answers every request with the value of the header its query names
+// (?header=Authorization), and sets echoPort.
+func startEcho() (net.Listener, error) {
+	ln, err := net.Listen("tcp", ":0")
+	if err != nil {
+		return nil, err
+	}
+	echoPort = ln.Addr().(*net.TCPAddr).Port
+	go func() {
+		_ = http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, r.Header.Get(r.URL.Query().Get("header")))
+		}))
+	}()
+	return ln, nil
+}
+
+// importProfiles imports testProfile into the workspace and otherProfile
+// globally, like an operator would. The gateway puts a secret's
+// placeholder in the sandbox only if its profile has endpoints.
+func importProfiles(ctx context.Context) error {
+	p, err := NewProvider(ctx, makeConfig())
+	if err != nil {
+		return err
+	}
+	test := v1.ProviderProfile{
+		ID:          testProfile,
+		DisplayName: "Test secrets",
+		Category:    v1.ProfileCategoryOther,
+		Credentials: []v1.ProfileCredential{
+			{Name: "token", EnvVars: []string{"TEST_TOKEN"}},
+			// Like Claude Code's API key. A header other than
+			// Authorization must be declared.
+			{Name: "api_key", EnvVars: []string{"TEST_API_KEY"}, AuthStyle: "header", HeaderName: "x-api-key"},
+		},
+		Endpoints: []v1.NetworkEndpoint{{
+			Host:        "host.docker.internal",
+			Port:        uint32(echoPort),
+			Protocol:    "rest",
+			Access:      v1.NetworkAccessPresetFull,
+			Enforcement: v1.NetworkEnforcementModeEnforce,
+		}},
+		// Only these programs may connect to the endpoints. alpine's wget
+		// is busybox.
+		Binaries: []v1.NetworkBinary{{Path: "/usr/bin/wget"}, {Path: "/bin/busybox"}},
+	}
+	other := v1.ProviderProfile{
+		ID:          otherProfile,
+		DisplayName: "Other test secrets",
+		Category:    v1.ProfileCategoryOther,
+		Credentials: []v1.ProfileCredential{{Name: "token", EnvVars: []string{"OTHER_TOKEN", "TEST_TOKEN"}}},
+		Endpoints: []v1.NetworkEndpoint{{
+			Host:        "example.com",
+			Port:        443,
+			Protocol:    "rest",
+			Access:      v1.NetworkAccessPresetFull,
+			Enforcement: v1.NetworkEnforcementModeEnforce,
+		}},
+	}
+	for _, imp := range []struct {
+		workspace string
+		profile   v1.ProviderProfile
+	}{{p.workspace, test}, {"", other}} {
+		res, err := p.client.Providers().Profiles().Import(ctx, imp.workspace, []v1.ProfileImportItem{{Profile: imp.profile, Source: "test"}})
+		if err != nil {
+			return err
+		}
+		if !res.Imported {
+			return fmt.Errorf("profile %s not imported: %+v", imp.profile.ID, res.Diagnostics)
+		}
+	}
+	return nil
+}
+
 // terminate stops and removes ctr, logging any error.
 func terminate(ctr testcontainers.Container) {
 	if err := testcontainers.TerminateContainer(ctr); err != nil {
@@ -419,6 +522,7 @@ func makeConfig() Config {
 		Gateway:          gatewayAddr,
 		Template:         testTemplate,
 		CAFile:           caFile,
+		Profiles:         testProfile + " " + otherProfile,
 		OIDCIssuer:       issuer,
 		OIDCClientID:     testClientID,
 		OIDCClientSecret: testClientSecret,
@@ -436,7 +540,12 @@ func makeProvider(t *testing.T, cfg Config) *Provider {
 
 func makeSandbox(t *testing.T, p *Provider) *openshellSandbox {
 	t.Helper()
-	sb, err := p.Create(t.Context(), sandbox.Spec{})
+	return makeSandboxWithSecrets(t, p, nil)
+}
+
+func makeSandboxWithSecrets(t *testing.T, p *Provider, secrets map[string]string) *openshellSandbox {
+	t.Helper()
+	sb, err := p.Create(t.Context(), sandbox.Spec{Secrets: secrets})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -816,6 +925,126 @@ func waitForGone(t *testing.T, p *Provider, name string) bool {
 	}
 }
 
+// The sandbox sees a placeholder for a secret, and the gateway swaps in
+// the real value on requests to the profile's endpoint: in a Bearer
+// header, in a Basic one (as git sends it), and in x-api-key (as Claude
+// Code sends an API key).
+func TestSecrets(t *testing.T) {
+	secret, apiKey := "secret-"+rand.Text(), "key-"+rand.Text()
+	sb := makeSandboxWithSecrets(t, makeProvider(t, makeConfig()), map[string]string{"TEST_TOKEN": secret, "TEST_API_KEY": apiKey})
+	ctx := t.Context()
+
+	res, err := sandbox.Run(ctx, sb, sandbox.ExecRequest{Args: []string{"printenv", "TEST_TOKEN"}})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("printenv: %v, %+v", err, res)
+	}
+	if got := strings.TrimSpace(string(res.Stdout)); got == "" || strings.Contains(got, secret) {
+		t.Errorf("TEST_TOKEN = %q in the sandbox, want a placeholder", got)
+	}
+
+	echo := fmt.Sprintf("host.docker.internal:%d", echoPort)
+	tests := []struct {
+		name   string
+		script string
+		want   string // the header the echo server got
+	}{
+		{
+			name:   "bearer",
+			script: `wget -qO- --header "Authorization: Bearer $TEST_TOKEN" http://` + echo + `/?header=Authorization`,
+			want:   "Bearer " + secret,
+		},
+		{
+			name:   "basic",
+			script: `wget -qO- "http://oauth2:$TEST_TOKEN@` + echo + `/?header=Authorization"`,
+			want:   "Basic " + base64.StdEncoding.EncodeToString([]byte("oauth2:"+secret)),
+		},
+		{
+			name:   "x-api-key",
+			script: `wget -qO- --header "x-api-key: $TEST_API_KEY" http://` + echo + `/?header=X-Api-Key`,
+			want:   apiKey,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res, err := sandbox.Run(ctx, sb, sandbox.ExecRequest{Args: []string{"sh", "-c", tt.script}})
+			if err != nil || res.ExitCode != 0 {
+				t.Fatalf("wget: %v, exit code %d, stderr %q", err, res.ExitCode, res.Stderr)
+			}
+			if string(res.Stdout) != tt.want {
+				t.Errorf("echo server got %q, want %q", res.Stdout, tt.want)
+			}
+		})
+	}
+}
+
+// Each secret goes to the first profile that declares it, in a provider
+// of its own, and Destroy deletes the providers.
+func TestSecretsSplitByProfile(t *testing.T) {
+	p := makeProvider(t, makeConfig())
+	sb := makeSandboxWithSecrets(t, p, map[string]string{"TEST_TOKEN": "a", "OTHER_TOKEN": "b"})
+	ctx := t.Context()
+
+	attached, err := p.client.Sandboxes().ListAllProviders(ctx, p.workspace, sb.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var types []string
+	for _, provider := range attached {
+		types = append(types, provider.Type)
+	}
+	slices.Sort(types)
+	// If TEST_TOKEN went to otherProfile, there would be only one.
+	if want := []string{otherProfile, testProfile}; !slices.Equal(types, want) {
+		t.Errorf("attached provider types = %q, want %q", types, want)
+	}
+	// They can be found by label, to clean up after a crash.
+	labelled, err := p.client.Providers().ListAll(ctx, p.workspace, v1.ListOptions{LabelSelector: label})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(labelled) != 2 {
+		t.Errorf("found %d providers by label, want 2", len(labelled))
+	}
+
+	if err := sb.Destroy(ctx); err != nil {
+		t.Fatalf("Destroy: %v", err)
+	}
+	for _, name := range sb.providers {
+		if _, err := p.client.Providers().Get(ctx, p.workspace, name); !v1.IsNotFound(err) {
+			t.Errorf("provider %s after Destroy: err = %v, want NotFound", name, err)
+		}
+	}
+}
+
+func TestUndeclaredSecretFails(t *testing.T) {
+	p := makeProvider(t, makeConfig())
+	_, err := p.Create(t.Context(), sandbox.Spec{Secrets: map[string]string{"UNDECLARED": "x"}})
+	if err == nil || !strings.Contains(err.Error(), "UNDECLARED") {
+		t.Errorf("Create = %v, want an error naming UNDECLARED", err)
+	}
+}
+
+// When the sandbox cannot be created, the providers made for it are
+// deleted.
+func TestFailedCreateDeletesProviders(t *testing.T) {
+	cfg := makeConfig()
+	cfg.Template = "no-such-template"
+	p := makeProvider(t, cfg)
+	if _, err := p.Create(t.Context(), sandbox.Spec{Secrets: map[string]string{"TEST_TOKEN": "x"}}); err == nil {
+		t.Fatal("Create succeeded with a missing template")
+	}
+
+	// The tests run one at a time, and every other test's providers are
+	// gone by the end of it.
+	left, err := p.client.Providers().ListAll(t.Context(), p.workspace, v1.ListOptions{LabelSelector: label})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, provider := range left {
+		t.Errorf("provider %s left after a failed Create", provider.Name)
+	}
+}
+
 func TestStaticToken(t *testing.T) {
 	cfg := makeConfig()
 	cfg.OIDCIssuer, cfg.OIDCClientID, cfg.OIDCClientSecret = "", "", ""
@@ -869,16 +1098,19 @@ func TestLoadConfig(t *testing.T) {
 		name     string
 		gateway  string
 		template string
+		profiles string
 		wantErr  bool
 	}{
-		{"both set", "127.0.0.1:8080", "t", false},
-		{"no gateway", "", "t", true},
-		{"no template", "127.0.0.1:8080", "", true},
+		{"all set", "127.0.0.1:8080", "t", "p", false},
+		{"no gateway", "", "t", "p", true},
+		{"no template", "127.0.0.1:8080", "", "p", true},
+		{"no profiles", "127.0.0.1:8080", "t", "", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("SANDBOX_OPENSHELL_GATEWAY", tt.gateway)
 			t.Setenv("SANDBOX_OPENSHELL_TEMPLATE", tt.template)
+			t.Setenv("SANDBOX_OPENSHELL_PROFILES", tt.profiles)
 			if _, err := LoadConfig(); (err != nil) != tt.wantErr {
 				t.Errorf("LoadConfig error = %v, want error %v", err, tt.wantErr)
 			}

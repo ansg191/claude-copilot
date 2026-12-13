@@ -111,10 +111,11 @@ type fakeProvider struct {
 	createErr error
 }
 
-func (p *fakeProvider) Create(_ context.Context, _ sandbox.Spec) (sandbox.Sandbox, error) {
+func (p *fakeProvider) Create(_ context.Context, spec sandbox.Spec) (sandbox.Sandbox, error) {
 	if p.createErr != nil {
 		return nil, p.createErr
 	}
+	p.sb.secrets = spec.Secrets
 	return p.sb, nil
 }
 
@@ -124,6 +125,8 @@ type fakeSandbox struct {
 	gitExit func(args []string) (code int, stderr string)
 	claude  claudeScript
 	eofExit int // exit code when stdin reaches EOF
+
+	secrets map[string]string // the Spec.Secrets it was created with
 
 	mu           sync.Mutex
 	reqs         []sandbox.StartRequest
@@ -434,7 +437,6 @@ func TestRunJobClosedBeforeStart(t *testing.T) {
 	for _, r := range gits {
 		got = append(got, append([]string{"dir=" + r.Dir}, r.Args...))
 		wantEnv := map[string]string{
-			"GITLAB_TOKEN":        testGitLabToken,
 			"GIT_TERMINAL_PROMPT": "0",
 			"GIT_CONFIG_NOSYSTEM": "1",
 			"GIT_ALLOW_PROTOCOL":  "https",
@@ -532,8 +534,9 @@ func TestRunJobCreateError(t *testing.T) {
 }
 
 // TestRunJobToken checks the job token's life: created for the job's project
-// and author before anything runs, used for git and the agent, and revoked once at the
-// end, after the sandbox is gone.
+// and author before anything runs, given to the sandbox as a secret (never
+// as a process's env), and revoked once at the end, after the sandbox is
+// gone.
 func TestRunJobToken(t *testing.T) {
 	h := makeHarness(t, replyEach, inboxStep{msgs: []job.Message{mention("a", "x")}}, inboxStep{closed: true})
 	if _, err := h.runJob(t, context.Background(), makeIssueJob()); err != nil {
@@ -544,12 +547,17 @@ func TestRunJobToken(t *testing.T) {
 	}
 	h.sb.checkDestroyed(t)
 	h.tokens.checkRevoked(t)
+	if got := h.sb.secrets["GITLAB_TOKEN"]; got != testGitLabToken {
+		t.Errorf("secret GITLAB_TOKEN = %q, want the job token", got)
+	}
+	if _, ok := h.sb.secrets["GITLAB_MCP_TOKEN"]; ok {
+		t.Error("secrets have GITLAB_MCP_TOKEN")
+	}
 	for _, r := range h.sb.copyReqs() {
-		if r.Env["GITLAB_TOKEN"] != testGitLabToken {
-			t.Errorf("%v: GITLAB_TOKEN = %q, want the job token", r.Args, r.Env["GITLAB_TOKEN"])
-		}
-		if _, ok := r.Env["GITLAB_MCP_TOKEN"]; ok {
-			t.Errorf("%v: env has GITLAB_MCP_TOKEN", r.Args)
+		for _, k := range []string{"GITLAB_TOKEN", "GITLAB_MCP_TOKEN"} {
+			if _, ok := r.Env[k]; ok {
+				t.Errorf("%v: env has %s", r.Args, k)
+			}
 		}
 	}
 }
@@ -592,16 +600,21 @@ func TestRunJobOneTurn(t *testing.T) {
 	if req.Dir != repoDir {
 		t.Errorf("agent Dir = %q, want %q", req.Dir, repoDir)
 	}
-	for k, v := range map[string]string{
+	wantSecrets := map[string]string{
 		"ANTHROPIC_API_KEY":       testAPIKey,
 		"CLAUDE_CODE_OAUTH_TOKEN": testOAuthToken,
 		"GITLAB_TOKEN":            testGitLabToken,
-		"GIT_CONFIG_VALUE_1":      credentialHelper,
-		"GIT_CONFIG_COUNT":        "4",
-		"GIT_CONFIG_KEY_2":        "user.name",
-		"GIT_CONFIG_VALUE_2":      "claude-bot",
-		"GIT_CONFIG_KEY_3":        "user.email",
-		"GIT_CONFIG_VALUE_3":      "claude-bot@noreply.gitlab.example.com",
+	}
+	if !maps.Equal(h.sb.secrets, wantSecrets) {
+		t.Errorf("secrets = %v, want %v", h.sb.secrets, wantSecrets)
+	}
+	for k, v := range map[string]string{
+		"GIT_CONFIG_VALUE_1": credentialHelper,
+		"GIT_CONFIG_COUNT":   "4",
+		"GIT_CONFIG_KEY_2":   "user.name",
+		"GIT_CONFIG_VALUE_2": "claude-bot",
+		"GIT_CONFIG_KEY_3":   "user.email",
+		"GIT_CONFIG_VALUE_3": "claude-bot@noreply.gitlab.example.com",
 	} {
 		if req.Env[k] != v {
 			t.Errorf("agent env %s = %q, want %q", k, req.Env[k], v)
@@ -908,15 +921,11 @@ func TestRunJobOmitsUnsetClaudeAuth(t *testing.T) {
 	if _, err := h.runJob(t, context.Background(), makeIssueJob()); err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
-	req, ok := h.sb.claudeReq()
-	if !ok {
-		t.Fatal("agent not started")
+	if v, ok := h.sb.secrets["ANTHROPIC_API_KEY"]; ok {
+		t.Errorf("secrets have ANTHROPIC_API_KEY = %q, want it unset", v)
 	}
-	if v, ok := req.Env["ANTHROPIC_API_KEY"]; ok {
-		t.Errorf("agent env has ANTHROPIC_API_KEY = %q, want it unset", v)
-	}
-	if got := req.Env["CLAUDE_CODE_OAUTH_TOKEN"]; got != testOAuthToken {
-		t.Errorf("agent env CLAUDE_CODE_OAUTH_TOKEN = %q, want %q", got, testOAuthToken)
+	if got := h.sb.secrets["CLAUDE_CODE_OAUTH_TOKEN"]; got != testOAuthToken {
+		t.Errorf("secret CLAUDE_CODE_OAUTH_TOKEN = %q, want %q", got, testOAuthToken)
 	}
 }
 

@@ -3,6 +3,7 @@ package sandbox_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
@@ -83,5 +84,21 @@ func TestRunContextCancel(t *testing.T) {
 	}
 	if time.Since(start) > 10*time.Second {
 		t.Error("Run did not return promptly after cancel")
+	}
+}
+
+func TestAddSecrets(t *testing.T) {
+	env := map[string]string{"A": "env", "B": "env"}
+	secrets := map[string]string{"B": "secret", "C": "secret"}
+	got := sandbox.AddSecrets(env, secrets)
+	want := map[string]string{"A": "env", "B": "env", "C": "secret"}
+	if !maps.Equal(got, want) {
+		t.Errorf("AddSecrets = %v, want %v", got, want)
+	}
+	if len(env) != 2 || len(secrets) != 2 {
+		t.Error("AddSecrets changed its arguments")
+	}
+	if got := sandbox.AddSecrets(nil, nil); got != nil {
+		t.Errorf("AddSecrets(nil, nil) = %v, want nil", got)
 	}
 }

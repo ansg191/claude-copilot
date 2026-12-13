@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"syscall"
 )
 
@@ -21,9 +22,25 @@ type Provider interface {
 	Create(ctx context.Context, spec Spec) (Sandbox, error)
 }
 
-// Spec holds per-job sandbox settings. It is empty for now and is where
-// job-scoped knobs go later (for example per-job network allow-lists).
-type Spec struct{}
+// Spec holds per-job sandbox settings.
+type Spec struct {
+	// Secrets are env vars, such as tokens, that every process in the
+	// sandbox gets. A provider that can keep the real values out of the
+	// sandbox does so (openshell); the others add them to each process's
+	// env (see AddSecrets). StartRequest.Env should not set the same keys.
+	Secrets map[string]string
+}
+
+// AddSecrets returns env with secrets added, for providers that pass
+// secrets as plain env. A key in both keeps its value from env.
+func AddSecrets(env, secrets map[string]string) map[string]string {
+	if len(secrets) == 0 {
+		return env
+	}
+	out := maps.Clone(secrets)
+	maps.Copy(out, env)
+	return out
+}
 
 // Sandbox is an isolated working directory where processes run. The agent
 // session is one long-lived process; git commands are short ones (see Run).

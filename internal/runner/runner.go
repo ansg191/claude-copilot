@@ -86,12 +86,14 @@ const (
 //     and j.Author can read (gitlabadmin.CreateJobToken). It is the only
 //     GitLab credential the sandbox ever gets, so the agent cannot change
 //     any other project, nor read one j.Author cannot.
-//  2. Create a sandbox, then defer Destroy.
-//  3. cloneRepo, with env containing only GITLAB_TOKEN.
+//  2. Create a sandbox with the secrets GITLAB_TOKEN, plus
+//     ANTHROPIC_API_KEY and CLAUDE_CODE_OAUTH_TOKEN when set (see
+//     makeSecrets), then defer Destroy. Every process in the sandbox gets
+//     them as env.
+//  3. cloneRepo.
 //  4. msgs, closed := inbox.NextMessages. If closed, return done.
-//  5. sess := claude.Start with buildSystemPrompt, allowedTools,
-//     buildMCPConfig and env {GITLAB_TOKEN, plus ANTHROPIC_API_KEY and
-//     CLAUDE_CODE_OAUTH_TOKEN when set}; then sess.Send(buildPrompt(j, msgs)).
+//  5. sess := claude.Start with buildSystemPrompt, allowedTools and
+//     buildMCPConfig; then sess.Send(buildPrompt(j, msgs)).
 //  6. Loop: res := sess.AwaitTurn; msgs, closed := inbox.NextMessages;
 //     if closed, sess.Close and return an Outcome built from res; otherwise
 //     sess.Send(buildFollowUp(msgs)).
@@ -125,7 +127,7 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 		}
 	}()
 
-	sb, err := r.sandboxes.Create(ctx, sandbox.Spec{})
+	sb, err := r.sandboxes.Create(ctx, sandbox.Spec{Secrets: r.makeSecrets(token.Value)})
 	if err != nil {
 		return job.Outcome{}, fmt.Errorf("runner: create sandbox: %w", err)
 	}
@@ -137,7 +139,7 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 		}
 	}()
 
-	if err := cloneRepo(ctx, sb, j, map[string]string{"GITLAB_TOKEN": token.Value}); err != nil {
+	if err := cloneRepo(ctx, sb, j, token.Value); err != nil {
 		return job.Outcome{}, err
 	}
 
@@ -156,21 +158,12 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 	// every early return. After a clean Close it is a no-op.
 	sessCtx, kill := context.WithCancel(ctx)
 	defer kill()
-	agentEnv := map[string]string{"GITLAB_TOKEN": token.Value}
-	// Claude Code authenticates with whichever of these is set. An empty one
-	// is left out rather than passed as "".
-	if r.opts.AnthropicAPIKey != "" {
-		agentEnv["ANTHROPIC_API_KEY"] = r.opts.AnthropicAPIKey
-	}
-	if r.opts.ClaudeOAuthToken != "" {
-		agentEnv["CLAUDE_CODE_OAUTH_TOKEN"] = r.opts.ClaudeOAuthToken
-	}
 	sess, err := r.claude.Start(sessCtx, sb, agent.Request{
 		Dir:                repoDir,
 		AppendSystemPrompt: buildSystemPrompt(r.opts.BotUsername),
 		AllowedTools:       allowedTools,
 		MCPConfig:          buildMCPConfig(r.opts.GitLabMCPURL),
-		Env:                makeGitEnv(agentEnv, j.CloneURL, r.opts.BotUsername),
+		Env:                makeGitEnv(nil, j.CloneURL, r.opts.BotUsername),
 	})
 	if err != nil {
 		return job.Outcome{}, fmt.Errorf("runner: %w", err)
@@ -204,6 +197,21 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 		}
 		text = buildFollowUp(msgs)
 	}
+}
+
+// makeSecrets returns the secrets for a job's sandbox: the job's GitLab
+// token, for git and the GitLab MCP server, and Claude Code's credentials.
+// Claude Code authenticates with whichever of these is set. An empty one is
+// left out rather than passed as "".
+func (r *Runner) makeSecrets(gitlabToken string) map[string]string {
+	secrets := map[string]string{"GITLAB_TOKEN": gitlabToken}
+	if r.opts.AnthropicAPIKey != "" {
+		secrets["ANTHROPIC_API_KEY"] = r.opts.AnthropicAPIKey
+	}
+	if r.opts.ClaudeOAuthToken != "" {
+		secrets["CLAUDE_CODE_OAUTH_TOKEN"] = r.opts.ClaudeOAuthToken
+	}
+	return secrets
 }
 
 // preferCause puts ctx's cancellation cause first if ctx is done, else
@@ -250,14 +258,15 @@ func makeOutcome(res agent.Result, secrets ...string) job.Outcome {
 // also fetches j.TargetBranch, the diff base. It configures a git credential
 // helper (username oauth2, password read from $GITLAB_TOKEN at call time;
 // nothing written to .git/config), so the agent can push (to j.SourceBranch
-// for MRs).
+// for MRs). GITLAB_TOKEN comes from the sandbox's secrets; token is its
+// value, only to redact it from git's errors.
 //
 // The repo goes into repoDir, never the sandbox workdir itself. The helper
 // is passed as GIT_CONFIG_* env vars (see makeGitEnv), which the agent gets
 // too. For MRs the checkout is a local branch named j.SourceBranch (with no
 // upstream) at the MR head, or a detached HEAD if SourceBranch is empty; for
 // issues it is the default branch tracking origin.
-func cloneRepo(ctx context.Context, sb sandbox.Sandbox, j job.Job, env map[string]string) error {
+func cloneRepo(ctx context.Context, sb sandbox.Sandbox, j job.Job, token string) error {
 	if j.CloneURL == "" || j.Ref == "" {
 		return errors.New("runner: clone: job has no clone URL or ref")
 	}
@@ -269,8 +278,7 @@ func cloneRepo(ctx context.Context, sb sandbox.Sandbox, j job.Job, env map[strin
 	if _, err := parseCloneProtocol(j.CloneURL); err != nil {
 		return fmt.Errorf("runner: clone: %w", err)
 	}
-	env = makeGitEnv(env, j.CloneURL, "")
-	token := env["GITLAB_TOKEN"]
+	env := makeGitEnv(nil, j.CloneURL, "")
 	git := func(dir string, args ...string) error {
 		res, err := sandbox.Run(ctx, sb, sandbox.ExecRequest{
 			Args: append([]string{"git"}, args...),
@@ -374,7 +382,9 @@ func parseCloneProtocol(cloneURL string) (string, error) {
 //
 // The scoping only keeps git from using the token elsewhere by itself. The
 // agent can still read $GITLAB_TOKEN, so the real limit is the token itself
-// (see RunJob).
+// (see RunJob). The openshell sandbox is the exception: there
+// $GITLAB_TOKEN holds a placeholder, and the gateway swaps in the real token
+// only on requests to endpoints the operator allows.
 //
 // Consequences: the agent's git can only use https and the clone URL's
 // transport, so for an https job git:// or ssh submodules and dependencies,

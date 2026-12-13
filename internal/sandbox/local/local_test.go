@@ -184,6 +184,28 @@ func TestEnvPrecedence(t *testing.T) {
 	}
 }
 
+func TestSecretsReachEveryProcess(t *testing.T) {
+	spec := sandbox.Spec{Secrets: map[string]string{"TOKEN": "secret", "SHARED": "from-secrets"}}
+	sb, err := local.NewProvider(t.Context(), local.Config{Root: t.TempDir()}).Create(t.Context(), spec)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	t.Cleanup(func() { _ = sb.Destroy(context.Background()) })
+
+	for range 2 {
+		out, _, _, err := runCmd(t, sb, sandbox.StartRequest{
+			Args: []string{"sh", "-c", "echo $TOKEN $SHARED"},
+			Env:  map[string]string{"SHARED": "from-env"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "secret from-env"; strings.TrimSpace(out) != want {
+			t.Errorf("TOKEN SHARED = %q, want %q (StartRequest.Env wins)", strings.TrimSpace(out), want)
+		}
+	}
+}
+
 func TestStdin(t *testing.T) {
 	sb, _ := createSandbox(t)
 	var out bytes.Buffer

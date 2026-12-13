@@ -24,7 +24,7 @@ type Request struct {
 	AppendSystemPrompt string
 	AllowedTools       []string          // runner.allowedTools
 	MCPConfig          string            // inline JSON for --mcp-config
-	Env                map[string]string // ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN, GITLAB_TOKEN (the job's token, for git and MCP)
+	Env                map[string]string // extra env; credentials come from the sandbox's secrets (sandbox.Spec)
 }
 
 // Result is one parsed "result" event: the end of one turn.

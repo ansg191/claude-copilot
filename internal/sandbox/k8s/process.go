@@ -42,7 +42,7 @@ func (s *k8sSandbox) Start(ctx context.Context, req sandbox.StartRequest) (sandb
 
 	// sandboxd sends the env over gRPC, so secrets never show up in a
 	// command line.
-	opts := []agentsandbox.CallOption{agentsandbox.WithEnv(req.Env)}
+	opts := []agentsandbox.CallOption{agentsandbox.WithEnv(sandbox.AddSecrets(req.Env, s.secrets))}
 	if req.Dir != "" {
 		opts = append(opts, agentsandbox.WithWorkingDir(filepath.ToSlash(req.Dir)))
 	}

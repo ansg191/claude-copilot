@@ -318,9 +318,12 @@ With `SANDBOX_KIND=openshell`, each job runs in a sandbox of its own on an
 For each job, claude-copilot creates a sandbox from the workload template
 named by `SANDBOX_OPENSHELL_TEMPLATE`, in `SANDBOX_OPENSHELL_WORKSPACE`
 (default `default`), runs git and Claude Code in it over the gateway's exec
-API, and deletes it when the job ends. Sandboxes are labelled
-`claude-copilot.sandbox`; after a crash, find leftovers with
-`openshell sandbox list --label-selector claude-copilot.sandbox`.
+API, and deletes it when the job ends. The job's secrets go to OpenShell
+providers made for that sandbox alone (see [Secrets](#secrets)). Sandboxes
+and providers are labelled `claude-copilot.sandbox`; after a crash, find
+leftovers with `openshell sandbox list --label-selector claude-copilot.sandbox`
+and `openshell provider list --label-selector claude-copilot.sandbox`, and
+delete the sandboxes first.
 
 You decide what a sandbox is. The template holds the image, its
 environment and its resources:
@@ -336,31 +339,67 @@ The repo is cloned under the sandbox's working directory, `/sandbox`.
 
 The template sets no policy, so a sandbox gets the gateway's global policy,
 else a policy built into the image, else OpenShell's default, which denies
-all outbound traffic. With that default, git cannot reach GitLab and Claude
-Code cannot reach the Anthropic API. Apply a global policy
+all outbound traffic. The provider profiles below open GitLab and the
+Anthropic API to the binaries they list. For anything else the agent needs,
+such as a package registry, apply a global policy
 (`openshell policy set --global --policy ./policy.yaml`) or build one into
-the image. OpenShell matches each rule to the binaries that make the
-connection, so list the paths of git's HTTPS helper and of Claude Code in
-your image. A sketch of the network part:
+the image. See
+[Policies](https://github.com/NVIDIA/OpenShell/tree/main/docs/how-it-works/policies).
+
+#### Secrets
+
+The job's secrets are its GitLab token (`GITLAB_TOKEN`, for git and the
+GitLab MCP server) and Claude Code's credentials (`ANTHROPIC_API_KEY` or
+`CLAUDE_CODE_OAUTH_TOKEN`). They never enter the sandbox. For each job,
+claude-copilot stores them on the gateway as OpenShell providers and
+attaches those to the sandbox. Processes in the sandbox see a placeholder
+in each env var, and the gateway swaps in the real value only in requests
+to the endpoints of that secret's provider profile. So a prompt-injected
+agent can still use the tokens on those endpoints, but cannot read them or
+send them anywhere else.
+
+`SANDBOX_OPENSHELL_PROFILES` lists the provider profiles to use,
+space-separated, for example `gitlab claude-code`. Each secret goes to the
+first profile that declares its env var, so together they must declare all
+of the job's secrets. Import them before starting claude-copilot
+(`openshell profile import -f gitlab.yaml`). OpenShell ships no GitLab
+profile; start from this one:
 
 ```yaml
-network_policies:
-  gitlab:
-    endpoints:
-      - host: gitlab.example.com
-        port: 443
-    binaries:
-      - path: /usr/lib/git-core/git-remote-https
-  anthropic:
-    endpoints:
-      - host: api.anthropic.com
-        port: 443
-    binaries:
-      - path: /usr/local/bin/claude
+id: gitlab
+display_name: GitLab
+description: GitLab API, MCP server and git over HTTPS, for claude-copilot
+category: source_control
+credentials:
+  - name: job_token
+    description: The job's GitLab token
+    env_vars: [GITLAB_TOKEN]
+    required: true
+endpoints:
+  - host: gitlab.example.com
+    port: 443
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+binaries: [/usr/bin/git, /usr/local/bin/claude]
 ```
 
-See [Policies](https://github.com/NVIDIA/OpenShell/tree/main/docs/how-it-works/policies)
-for the rest of a policy file.
+For Claude Code, OpenShell's example
+[`claude-code`](https://github.com/ai-openshell/openshell/blob/main/providers/claude-code.yaml)
+profile declares `ANTHROPIC_API_KEY`. For `CLAUDE_CODE_OAUTH_TOKEN`, write a
+profile that declares it, with the same endpoints.
+
+In both, `binaries` must name the paths in your image: only those programs
+can reach the endpoints, and a request from any other gets no secret. git
+matches through its `git-remote-https` helper. The gateway must be able to
+read the requests, so the endpoints must not use `tls: skip`: it
+terminates TLS with its own CA, which it makes the sandbox trust through
+`SSL_CERT_FILE`, `GIT_SSL_CAINFO` and `NODE_EXTRA_CA_CERTS`. The gateway
+swaps placeholders in the `Authorization` header, Bearer or Basic (as git
+sends the token). Any other header, such as the `x-api-key` Claude Code
+sends an API key in, must be declared in the profile with `header_name`, as
+the `claude-code` profile does; otherwise the gateway refuses the request.
+Git over SSH gets no token.
 
 claude-copilot reaches the gateway at `SANDBOX_OPENSHELL_GATEWAY`:
 `host:port` or `https://host:port` for TLS, verified against
@@ -379,11 +418,11 @@ in one of two ways:
 Set one or the other; with neither, claude-copilot sends no credentials,
 which only a gateway with `allow_unauthenticated_users` accepts. Both need
 TLS. mTLS client certificates are not supported. The identity needs to
-create, read and delete sandboxes in the workspace.
+create, read and delete sandboxes and providers in the workspace, and to
+read provider profiles.
 
-The job's secrets (its GitLab token and the Anthropic key) go to each
-process over its stdin, never into the template, the sandbox, or the
-command the gateway runs: the gateway logs the start of every command.
+Other env for a process goes over its stdin, never into the command the
+gateway runs: the gateway logs the start of every command.
 
 Kill and a cancelled job close the process's exec stream, and the gateway
 then kills the process and everything it started, a moment later.

@@ -47,11 +47,12 @@ func LoadConfig() (Config, error) {
 
 // Provider runs processes on the host in a fresh temp dir under Root.
 // It does not isolate and is for development only. The child env is
-// StartRequest.Env plus the host PATH, with HOME set to the sandbox dir;
-// HOME is always the sandbox dir, even if StartRequest.Env sets it; PATH may
-// be overridden by StartRequest.Env. Each process runs in its own process
-// group; Kill, ctx cancellation and Wait (once the process has exited) signal
-// the whole group, so subprocesses it spawned never outlive it (Unix only).
+// Spec.Secrets and StartRequest.Env plus the host PATH, with HOME set to the
+// sandbox dir; HOME is always the sandbox dir, even if StartRequest.Env sets
+// it; PATH may be overridden by StartRequest.Env. Each process runs in its
+// own process group; Kill, ctx cancellation and Wait (once the process has
+// exited) signal the whole group, so subprocesses it spawned never outlive
+// it (Unix only).
 type Provider struct{ cfg Config }
 
 // NewProvider returns a Provider using cfg.
@@ -60,7 +61,7 @@ func NewProvider(_ context.Context, cfg Config) *Provider {
 }
 
 // Create makes a fresh temp dir under Root and returns a sandbox rooted there.
-func (p *Provider) Create(ctx context.Context, _ sandbox.Spec) (sandbox.Sandbox, error) {
+func (p *Provider) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -75,12 +76,13 @@ func (p *Provider) Create(ctx context.Context, _ sandbox.Spec) (sandbox.Sandbox,
 		_ = os.RemoveAll(dir)
 		return nil, fmt.Errorf("create sandbox dir: %w", err)
 	}
-	return &localSandbox{dir: abs, procs: map[*process]struct{}{}}, nil
+	return &localSandbox{dir: abs, secrets: spec.Secrets, procs: map[*process]struct{}{}}, nil
 }
 
 // localSandbox is a sandbox backed by a directory on the host.
 type localSandbox struct {
-	dir string
+	dir     string
+	secrets map[string]string // added to every process's env
 
 	mu        sync.Mutex
 	destroyed bool
@@ -145,7 +147,7 @@ func (s *localSandbox) makeCmd(ctx context.Context, req sandbox.StartRequest) (*
 		return nil, err
 	}
 
-	env, err := makeEnv(s.dir, req.Env)
+	env, err := makeEnv(s.dir, sandbox.AddSecrets(req.Env, s.secrets))
 	if err != nil {
 		return nil, err
 	}

@@ -77,7 +77,7 @@ func LoadConfig() (Config, error) {
 // sandboxd must be the pod's main process, either because the image is
 // built on the sandboxd image or because an init container copies the
 // sandboxd binary in. Processes run in sandboxd's container, under its
-// --root-dir, with sandboxd's env plus StartRequest.Env.
+// --root-dir, with sandboxd's env plus Spec.Secrets and StartRequest.Env.
 type Provider struct {
 	opts agentsandbox.Options // for each sandbox
 }
@@ -135,7 +135,7 @@ func NewProvider(ctx context.Context, cfg Config) (*Provider, error) {
 
 // Create claims a sandbox from the warm pool and connects to its sandboxd.
 // If that fails, the claim is deleted.
-func (p *Provider) Create(ctx context.Context, _ sandbox.Spec) (sandbox.Sandbox, error) {
+func (p *Provider) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox, error) {
 	sb, err := agentsandbox.New(ctx, p.opts)
 	if err != nil {
 		return nil, fmt.Errorf("create sandbox: %w", err)
@@ -143,12 +143,13 @@ func (p *Provider) Create(ctx context.Context, _ sandbox.Spec) (sandbox.Sandbox,
 	if err := sb.Open(ctx); err != nil {
 		return nil, fmt.Errorf("create sandbox: %w", err)
 	}
-	return &k8sSandbox{sb: sb}, nil
+	return &k8sSandbox{sb: sb, secrets: spec.Secrets}, nil
 }
 
 // k8sSandbox is a sandbox backed by one SandboxClaim.
 type k8sSandbox struct {
-	sb *agentsandbox.Sandbox
+	sb      *agentsandbox.Sandbox
+	secrets map[string]string // added to every process's env
 
 	destroyed atomic.Bool // Destroy was called, so Start must fail
 }

@@ -406,6 +406,29 @@ func makeSandbox(t *testing.T, p *Provider) *k8sSandbox {
 	return sb.(*k8sSandbox)
 }
 
+// Every process gets the sandbox's secrets as env; StartRequest.Env wins.
+func TestSecrets(t *testing.T) {
+	spec := sandbox.Spec{Secrets: map[string]string{"TOKEN": "secret", "SHARED": "from-secrets"}}
+	sb, err := makeProvider(t).Create(t.Context(), spec)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	t.Cleanup(func() { _ = sb.Destroy(context.Background()) })
+
+	for range 2 {
+		res, err := sandbox.Run(t.Context(), sb, sandbox.ExecRequest{
+			Args: []string{"sh", "-c", "echo $TOKEN $SHARED"},
+			Env:  map[string]string{"SHARED": "from-env"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "secret from-env\n"; string(res.Stdout) != want {
+			t.Errorf("TOKEN SHARED = %q, want %q", res.Stdout, want)
+		}
+	}
+}
+
 func TestRun(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t))
 	if _, err := sandbox.Run(t.Context(), sb, sandbox.ExecRequest{Args: []string{"mkdir", "-p", "a/b"}}); err != nil {
