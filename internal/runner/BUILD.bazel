@@ -17,6 +17,7 @@ go_library(
     deps = [
         "//internal/agent",
         "//internal/job",
+        "//internal/jobtoken",
         "//internal/sandbox",
         "//internal/storage",
     ],
@@ -34,6 +35,7 @@ go_test(
     deps = [
         "//internal/agent",
         "//internal/job",
+        "//internal/jobtoken",
         "//internal/sandbox",
         "//internal/sandbox/local",
         "//internal/storage",

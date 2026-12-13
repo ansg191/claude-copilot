@@ -7,8 +7,8 @@ import (
 )
 
 var envVars = []string{
-	"LISTEN_ADDR", "DATABASE_URL", "GITLAB_URL", "GITLAB_TOKEN", "GITLAB_MCP_URL",
-	"GITLAB_MCP_TOKEN", "WEBHOOK_SECRET", "BOT_USERNAME", "ANTHROPIC_API_KEY",
+	"LISTEN_ADDR", "DATABASE_URL", "GITLAB_URL", "GITLAB_ADMIN_TOKEN", "GITLAB_MCP_URL",
+	"WEBHOOK_SECRET", "BOT_USERNAME", "ANTHROPIC_API_KEY",
 	"CLAUDE_CODE_OAUTH_TOKEN",
 	"CLAUDE_MODEL", "CLAUDE_MAX_TURNS", "CLAUDE_COMMAND", "SANDBOX_KIND",
 	"WORKERS", "POLL_INTERVAL", "LEASE_TIMEOUT", "MAX_JOB_DURATION",
@@ -63,9 +63,8 @@ func TestLoadParsesEachVar(t *testing.T) {
 		"LISTEN_ADDR":             "127.0.0.1:9000",
 		"DATABASE_URL":            "postgres://db/x",
 		"GITLAB_URL":              "https://gl.example.com",
-		"GITLAB_TOKEN":            "tok",
+		"GITLAB_ADMIN_TOKEN":      "admintok",
 		"GITLAB_MCP_URL":          "https://mcp.example.com/m",
-		"GITLAB_MCP_TOKEN":        "mcptok",
 		"WEBHOOK_SECRET":          "sec",
 		"BOT_USERNAME":            "claude-bot",
 		"ANTHROPIC_API_KEY":       "key",
@@ -83,9 +82,8 @@ func TestLoadParsesEachVar(t *testing.T) {
 		ListenAddr:       "127.0.0.1:9000",
 		DatabaseURL:      "postgres://db/x",
 		GitLabURL:        "https://gl.example.com",
-		GitLabToken:      "tok",
+		GitLabAdminToken: "admintok",
 		GitLabMCPURL:     "https://mcp.example.com/m",
-		GitLabMCPToken:   "mcptok",
 		WebhookSecret:    "sec",
 		BotUsername:      "claude-bot",
 		AnthropicAPIKey:  "key",

@@ -14,9 +14,8 @@ type Config struct {
 	ListenAddr       string        // LISTEN_ADDR, default ":8080"
 	DatabaseURL      string        // DATABASE_URL
 	GitLabURL        string        // GITLAB_URL, e.g. "https://gitlab.com"
-	GitLabToken      string        // GITLAB_TOKEN: bot user's git-over-HTTPS credential (clone/push)
+	GitLabAdminToken string        // GITLAB_ADMIN_TOKEN: administrator's token (api scope) that creates and revokes each job's bot token
 	GitLabMCPURL     string        // GITLAB_MCP_URL, default GitLabURL + "/api/v4/mcp" (empty if GitLabURL is unset)
-	GitLabMCPToken   string        // GITLAB_MCP_TOKEN: fine-grained PAT, MCP tool resource + Execute
 	WebhookSecret    string        // WEBHOOK_SECRET
 	BotUsername      string        // BOT_USERNAME, without "@"
 	AnthropicAPIKey  string        // ANTHROPIC_API_KEY
@@ -40,8 +39,7 @@ func Load() (Config, error) {
 		ListenAddr:       getEnvDefault("LISTEN_ADDR", ":8080"),
 		DatabaseURL:      os.Getenv("DATABASE_URL"),
 		GitLabURL:        os.Getenv("GITLAB_URL"),
-		GitLabToken:      os.Getenv("GITLAB_TOKEN"),
-		GitLabMCPToken:   os.Getenv("GITLAB_MCP_TOKEN"),
+		GitLabAdminToken: os.Getenv("GITLAB_ADMIN_TOKEN"),
 		WebhookSecret:    os.Getenv("WEBHOOK_SECRET"),
 		BotUsername:      os.Getenv("BOT_USERNAME"),
 		AnthropicAPIKey:  os.Getenv("ANTHROPIC_API_KEY"),

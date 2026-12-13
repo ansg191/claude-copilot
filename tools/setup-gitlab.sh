@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Sets up the local GitLab from compose.yaml for the bot, and writes what the
-# bot needs into .env. Safe to run again: it reuses what already exists.
+# bot needs into .env. It is meant for a fresh GitLab: it reuses the bot,
+# project and webhook if they exist, but each run creates another admin token.
 #
 #   bazel run //tools:setup-gitlab
 #
 # It starts GitLab (if needed) and waits for it, prints the root password,
 # then, through the API with a temporary admin token:
 #   1. creates the bot's service account,
-#   2. creates the bot's git token (GITLAB_TOKEN) and MCP token
-#      (GITLAB_MCP_TOKEN), revoking older ones of the same name,
+#   2. creates root's token for the orchestrator (GITLAB_ADMIN_TOKEN), which
+#      it uses to give each job its own bot token for one project,
 #   3. creates the project root/<project> and adds the bot as a Developer,
 #   4. allows webhooks to the local network and adds the project webhook.
 #
@@ -34,20 +35,7 @@ BOT_USERNAME=${BOT_USERNAME:-claude}
 PROJECT_NAME=${PROJECT_NAME:-test}
 WEBHOOK_URL=${WEBHOOK_URL:-http://host.docker.internal:8080/}
 
-GIT_TOKEN_NAME=claude-copilot-git
-MCP_TOKEN_NAME=claude-copilot-mcp
-
-# MCP_TOKEN_SCOPES are the fine-grained permissions of the MCP token.
-# execute_mcp_tool lets it call the MCP server at all; the rest are what the
-# tools check. They apply to every project the bot is a member of.
-MCP_TOKEN_SCOPES='[
-  {"access": "user", "permissions": ["execute_mcp_tool"]},
-  {"access": "all_memberships", "permissions": [
-    "read_project", "read_repository", "read_code", "read_commit", "read_branch", "read_label",
-    "read_work_item", "create_work_item", "update_work_item",
-    "read_merge_request", "create_merge_request", "update_merge_request",
-    "read_pipeline", "read_job"]}
-]'
+ADMIN_TOKEN_NAME=claude-copilot-admin
 
 ADMIN_TOKEN=""
 
@@ -163,33 +151,14 @@ find_or_create_bot() {
   echo "$id"
 }
 
-# revoke_bot_tokens revokes the bot's active tokens named NAME, left by
-# earlier runs.
-revoke_bot_tokens() {
-  local bot_id=$1 name=$2 id
-  for id in $(call_api GET "/personal_access_tokens?user_id=$bot_id&state=active&search=$name" |
-    jq -r --arg name "$name" '.[] | select(.name == $name) | .id'); do
-    call_api DELETE "/personal_access_tokens/$id" >/dev/null
-  done
-}
-
-# create_git_token prints a new legacy token for git clone and push.
-create_git_token() {
-  local bot_id=$1
-  revoke_bot_tokens "$bot_id" "$GIT_TOKEN_NAME"
-  call_api POST "/users/$bot_id/personal_access_tokens" \
-    --data-urlencode "name=$GIT_TOKEN_NAME" \
-    --data 'scopes[]=read_repository' --data 'scopes[]=write_repository' | jq -r .token
-}
-
-# create_mcp_token prints a new fine-grained token for the GitLab MCP server,
-# which rejects legacy tokens. The UI cannot make one for a service account.
-create_mcp_token() {
-  local bot_id=$1
-  revoke_bot_tokens "$bot_id" "$MCP_TOKEN_NAME"
-  call_api POST "/users/$bot_id/personal_access_tokens" -H 'Content-Type: application/json' \
-    --data "$(jq -n --arg name "$MCP_TOKEN_NAME" --argjson scopes "$MCP_TOKEN_SCOPES" \
-      '{name: $name, granular_scopes: $scopes}')" | jq -r .token
+# create_orchestrator_token prints a new root token with the api scope. The
+# orchestrator uses it to create and revoke each job's bot token. GitLab
+# gives it its longest allowed lifetime.
+create_orchestrator_token() {
+  local root_id
+  root_id=$(call_api GET /user | jq -r .id)
+  call_api POST "/users/$root_id/personal_access_tokens" \
+    --data-urlencode "name=$ADMIN_TOKEN_NAME" --data 'scopes[]=api' | jq -r .token
 }
 
 # find_or_create_project prints the ID of root/PROJECT_NAME, creating it
@@ -266,11 +235,10 @@ main() {
   print_root_password
   create_admin_token
 
-  local bot_id project_id git_token mcp_token secret
+  local bot_id project_id admin_token secret
   bot_id=$(find_or_create_bot)
-  echo "Creating tokens for @$BOT_USERNAME..."
-  git_token=$(create_git_token "$bot_id")
-  mcp_token=$(create_mcp_token "$bot_id")
+  echo "Creating the orchestrator's admin token..."
+  admin_token=$(create_orchestrator_token)
 
   project_id=$(find_or_create_project)
   add_bot_to_project "$project_id" "$bot_id"
@@ -288,12 +256,11 @@ main() {
 
   set_env_var GITLAB_URL "$GITLAB_URL"
   set_env_var BOT_USERNAME "$BOT_USERNAME"
-  set_env_var GITLAB_TOKEN "$git_token"
-  set_env_var GITLAB_MCP_TOKEN "$mcp_token"
+  set_env_var GITLAB_ADMIN_TOKEN "$admin_token"
   set_env_var WEBHOOK_SECRET "$secret"
 
   echo
-  echo "Done. GitLab is at $GITLAB_URL/root/$PROJECT_NAME and .env has the bot's tokens."
+  echo "Done. GitLab is at $GITLAB_URL/root/$PROJECT_NAME and .env has the orchestrator's admin token."
   echo "Set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN in .env if you haven't, then run:"
   echo "  set -a; source .env; set +a; bazel run //cmd/claude-copilot"
 }

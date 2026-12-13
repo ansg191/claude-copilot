@@ -22,7 +22,9 @@ alternative to GitLab Duo.
 4. It starts a Claude agent in an isolated workspace with a checkout of the
    repository and the tools it needs.
 5. The agent acts through the GitLab API as the bot user: it comments, pushes
-   branches, opens merge requests, and leaves review comments.
+   branches, opens merge requests, and leaves review comments. It gets a
+   short-lived token that works only in the project it was called from (see
+   [Job tokens](#job-tokens)).
 
 Because it acts through a normal user account, everything it does shows up in
 GitLab's usual history, permissions, and audit log.
@@ -94,14 +96,15 @@ bazel run //tools:setup-gitlab
 boot), prints the `root` password, and sets GitLab up for the bot:
 
 1. Creates the service account `@claude`.
-2. Gives it a legacy token for git (`GITLAB_TOKEN`) and a fine-grained token
-   for the GitLab MCP server (`GITLAB_MCP_TOKEN`, see below).
+2. Creates a `root` token with the `api` scope for claude-copilot
+   (`GITLAB_ADMIN_TOKEN`, see [Job tokens](#job-tokens)).
 3. Creates the project `root/test` and adds `@claude` as a Developer.
 4. Allows webhooks to the local network and adds a project webhook to
    `http://host.docker.internal:8080/`.
 
-It writes the tokens and the webhook secret into `.env`, created from
-`.env.example`. It is safe to run again; each run replaces the bot's tokens.
+It writes the token and the webhook secret into `.env`, created from
+`.env.example`. It is meant for a fresh GitLab; running it again creates
+another admin token without revoking the old one.
 `BOT_USERNAME`, `PROJECT_NAME` and `WEBHOOK_URL` change its defaults.
 
 GitLab is then at <http://host.docker.internal:8929/root/test>. Set `ANTHROPIC_API_KEY` or
@@ -124,50 +127,34 @@ set -a; source .env; set +a
 bazel run //cmd/claude-copilot
 ```
 
-### Creating the MCP token
+### Job tokens
 
-The GitLab MCP server only accepts fine-grained tokens, and the UI gives
-service accounts only legacy tokens. An administrator can create one through
-the API instead; the setup script does this for the local GitLab. For another
-instance, run this with a legacy token of an administrator that has the `api`
-scope:
+The bot has no long-lived token. For each job, claude-copilot creates a
+fine-grained token of the bot that works only in the project the job came
+from, for both git and the GitLab MCP server. It revokes the token when the
+job ends, and the token expires a day after the longest a job may run
+(`MAX_JOB_DURATION`) in case the revoke fails. So even a prompt-injected agent
+cannot read or change any other project the bot is a member of.
 
-```sh
-GITLAB_URL=http://host.docker.internal:8929
-ADMIN_TOKEN=glpat-...   # administrator token with the api scope
-BOT_ID=$(curl -sS -H "PRIVATE-TOKEN: $ADMIN_TOKEN" "$GITLAB_URL/api/v4/users?username=claude" | jq '.[0].id')
+Creating a token for another user takes an administrator, so claude-copilot
+needs `GITLAB_ADMIN_TOKEN`: a legacy token of an administrator with the `api`
+scope. claude-copilot is trusted with it; it never goes into a sandbox. The
+setup script creates one for `root` on the local GitLab. For another
+instance, create it in the administrator's user settings.
 
-curl -sS -X POST "$GITLAB_URL/api/v4/users/$BOT_ID/personal_access_tokens" \
-  -H "PRIVATE-TOKEN: $ADMIN_TOKEN" -H 'Content-Type: application/json' -d '{
-  "name": "claude-copilot-mcp",
-  "granular_scopes": [
-    {"access": "user", "permissions": ["execute_mcp_tool"]},
-    {"access": "all_memberships", "permissions": [
-      "read_project", "read_repository", "read_code", "read_commit", "read_branch", "read_label",
-      "read_work_item", "create_work_item", "update_work_item",
-      "read_merge_request", "create_merge_request", "update_merge_request",
-      "read_pipeline", "read_job"]}]}' | jq -r .token
-```
-
-The printed value is `GITLAB_MCP_TOKEN`. `execute_mcp_tool` lets the token call
-the MCP server at all; the project permissions are what the tools check:
-`create_work_item` covers issue comments and `create_merge_request` covers merge
-request comments. They apply to every project the bot is a member of, so the
-bot's membership and role still limit what it can do.
-
-To check the token, list the MCP tools:
-
-```sh
-curl -sS -X POST "$GITLAB_URL/api/v4/mcp" -H "Authorization: Bearer $GITLAB_MCP_TOKEN" \
-  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
-```
+A job token has `execute_mcp_tool` at the user level, which lets it call the
+MCP server at all, and these permissions in the job's project only:
+`download_code` and `push_code` for git, and the ones the MCP tools check
+(`create_work_item` covers issue comments, `create_merge_request` covers merge
+request comments). The list is `projectPermissions` in
+`internal/jobtoken/jobtoken.go`. The bot's membership and role in the project
+still limit what it can do.
 
 ## Configuration
 
 _To be written._ Configuration will cover:
 
-- GitLab connection: instance URL, bot account token, and webhook secret.
+- GitLab connection: instance URL, administrator token, and webhook secret.
 - Anthropic API key and model selection.
 - Which projects or groups the bot answers in.
 - Who may trigger the bot (for example, only project members).
@@ -179,7 +166,11 @@ claude-copilot executes code from the repositories it works on, and it acts
 with the permissions of its bot account. Before deploying it:
 
 - Give the bot account the least access it needs. Don't make it an
-  owner or admin.
+  owner or admin. Each job's token works only in the job's project, but
+  inside it the bot can do whatever its role allows.
+- Keep `GITLAB_ADMIN_TOKEN` to claude-copilot itself. The docker sandbox never
+  sees it; the local sandbox (`SANDBOX_KIND=local`) is not isolated from the
+  host, so use it only for development.
 - Run agent workspaces in a sandbox, isolated from the host and from each
   other.
 - Restrict who can trigger the bot. A mention from an outside contributor

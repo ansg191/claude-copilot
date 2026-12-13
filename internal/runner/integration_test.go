@@ -108,7 +108,7 @@ func TestRunJobLocalSandbox(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			sandboxRoot := t.TempDir()
 			inbox := &fakeInbox{t: t, steps: []inboxStep{{msgs: []job.Message{mention("alice", "go")}}, {closed: true}}}
-			r := NewRunner(local.NewProvider(local.Config{Root: sandboxRoot}), agent.NewClaudeCode([]string{script}, "", 0), inbox, testOpts)
+			r := NewRunner(local.NewProvider(local.Config{Root: sandboxRoot}), agent.NewClaudeCode([]string{script}, "", 0), inbox, &fakeTokens{}, testOpts)
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			o, err := r.RunJob(ctx, tc.j)
@@ -150,16 +150,17 @@ func TestRunJobLocalSandbox(t *testing.T) {
 }
 
 // TestCredentialHelperScope runs the real git credential machinery with the
-// env from makeGitEnv: the token goes only to the clone URL's host, and
-// helpers from system or global config are cleared.
+// env from makeGitEnv: the token goes only to the clone URL's repository, not
+// to another host or another project on the same host, and helpers from
+// system or global config are cleared.
 func TestCredentialHelperScope(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
 	env := makeGitEnv(map[string]string{"GITLAB_TOKEN": testGitLabToken}, "https://gitlab.example.com/g/p.git", "")
-	fill := func(host string) (string, error) {
+	fill := func(host, path string) (string, error) {
 		cmd := exec.Command("git", "credential", "fill")
-		cmd.Stdin = strings.NewReader("protocol=https\nhost=" + host + "\n\n")
+		cmd.Stdin = strings.NewReader("protocol=https\nhost=" + host + "\npath=" + path + "\n\n")
 		cmd.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH")}
 		for k, v := range env {
 			cmd.Env = append(cmd.Env, k+"="+v)
@@ -167,13 +168,20 @@ func TestCredentialHelperScope(t *testing.T) {
 		out, err := cmd.Output()
 		return string(out), err
 	}
-	out, err := fill("gitlab.example.com")
+	out, err := fill("gitlab.example.com", "g/p.git")
 	if err != nil || !strings.Contains(out, "username=oauth2\n") || !strings.Contains(out, "password="+testGitLabToken+"\n") {
-		t.Errorf("fill for clone host = %q, %v; want oauth2 and the token", out, err)
+		t.Errorf("fill for the clone URL = %q, %v; want oauth2 and the token", out, err)
 	}
-	out, err = fill("evil.example.com")
-	if err == nil || strings.Contains(out, testGitLabToken) {
-		t.Errorf("fill for other host = %q, %v; want failure without the token", out, err)
+	for _, other := range [][2]string{
+		{"evil.example.com", "g/p.git"},
+		{"gitlab.example.com", "g/other.git"},
+		{"gitlab.example.com", "g/p.git/../other.git"},
+		{"gitlab.example.com", "g/p.gitx"},
+	} {
+		out, err = fill(other[0], other[1])
+		if err == nil || strings.Contains(out, testGitLabToken) {
+			t.Errorf("fill for %s/%s = %q, %v; want failure without the token", other[0], other[1], out, err)
+		}
 	}
 }
 
@@ -186,7 +194,7 @@ func TestRunJobRejectsBadRefs(t *testing.T) {
 	for _, name := range []string{"a..b", "x:y", "has space", "star*", "@{-1}", "a~1", "q?", "end.lock", "ctl\x01"} {
 		t.Run(name, func(t *testing.T) {
 			inbox := &fakeInbox{t: t}
-			r := NewRunner(local.NewProvider(local.Config{Root: t.TempDir()}), agent.NewClaudeCode([]string{"claude"}, "", 0), inbox, testOpts)
+			r := NewRunner(local.NewProvider(local.Config{Root: t.TempDir()}), agent.NewClaudeCode([]string{"claude"}, "", 0), inbox, &fakeTokens{}, testOpts)
 			j := job.Job{Target: job.Target{Kind: job.TargetMergeRequest, IID: 1}, CloneURL: "file:///nonexistent",
 				Ref: "refs/merge-requests/1/head", SourceBranch: name, TargetBranch: "main"}
 			_, err := r.RunJob(context.Background(), j)

@@ -49,6 +49,8 @@ func TestBuildSystemPrompt(t *testing.T) {
 		"gitlab MCP tools",            // where GitLab actions go
 		"Never reveal tokens",         // secret handling
 		"git push to origin work",     // push credentials
+		"Work only in the project",    // no cross-project actions
+		"do not look for",             // a denial is not an obstacle to route around
 		"answer a question about the", // answer
 	} {
 		if !strings.Contains(p, want) {
@@ -200,7 +202,7 @@ func TestAuthorQuoted(t *testing.T) {
 
 func TestBuildMCPConfig(t *testing.T) {
 	got := buildMCPConfig("https://gitlab.example.com/api/v4/mcp")
-	want := `{"mcpServers":{"gitlab":{"type":"http","url":"https://gitlab.example.com/api/v4/mcp","headers":{"Authorization":"Bearer ${GITLAB_MCP_TOKEN}"}}}}`
+	want := `{"mcpServers":{"gitlab":{"type":"http","url":"https://gitlab.example.com/api/v4/mcp","headers":{"Authorization":"Bearer ${GITLAB_TOKEN}"}}}}`
 	if got != want {
 		t.Fatalf("buildMCPConfig =\n%s\nwant\n%s", got, want)
 	}

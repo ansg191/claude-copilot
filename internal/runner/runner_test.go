@@ -17,24 +17,79 @@ import (
 
 	"github.com/ansg191/claude-copilot/internal/agent"
 	"github.com/ansg191/claude-copilot/internal/job"
+	"github.com/ansg191/claude-copilot/internal/jobtoken"
 	"github.com/ansg191/claude-copilot/internal/sandbox"
 	"github.com/ansg191/claude-copilot/internal/storage"
 )
 
 const (
-	testGitLabToken = "glpat-clone-secret-123"
-	testMCPToken    = "glpat-mcp-secret-456"
+	testGitLabToken = "glpat-job-secret-123" // the job token fakeTokens hands out
+	testTokenID     = 77
 	testAPIKey      = "sk-ant-secret-789"
 	testOAuthToken  = "sk-ant-oat-secret-012"
 )
 
 var testOpts = Options{
-	GitLabToken:      testGitLabToken,
 	GitLabMCPURL:     "https://gitlab.example.com/api/v4/mcp",
-	GitLabMCPToken:   testMCPToken,
 	AnthropicAPIKey:  testAPIKey,
 	ClaudeOAuthToken: testOAuthToken,
 	BotUsername:      "claude-bot",
+}
+
+// fakeTokens hands out the job token testGitLabToken and records what is
+// done with it. If sb is set, it also records whether the sandbox was
+// already destroyed when the token was revoked.
+type fakeTokens struct {
+	createErr error
+	sb        *fakeSandbox
+
+	mu                    sync.Mutex
+	created               []string // "<name> project=<id>"
+	revoked               []int64
+	revokeCtxOK           bool // RevokeToken's ctx was not done when called
+	destroyedBeforeRevoke bool
+}
+
+func (f *fakeTokens) CreateProjectToken(_ context.Context, name string, projectID int64) (jobtoken.Token, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.created = append(f.created, fmt.Sprintf("%s project=%d", name, projectID))
+	if f.createErr != nil {
+		return jobtoken.Token{}, f.createErr
+	}
+	return jobtoken.Token{ID: testTokenID, Value: testGitLabToken}, nil
+}
+
+func (f *fakeTokens) RevokeToken(ctx context.Context, id int64) error {
+	destroyed := false
+	if f.sb != nil {
+		f.sb.mu.Lock()
+		destroyed = f.sb.destroyed > 0
+		f.sb.mu.Unlock()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.revoked = append(f.revoked, id)
+	f.revokeCtxOK = ctx.Err() == nil
+	f.destroyedBeforeRevoke = destroyed
+	return nil
+}
+
+// checkRevoked asserts the job token was revoked exactly once, with a live
+// ctx, and (if sb is set) after the sandbox was destroyed.
+func (f *fakeTokens) checkRevoked(t *testing.T) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !slices.Equal(f.revoked, []int64{testTokenID}) {
+		t.Errorf("revoked tokens = %v, want [%d]", f.revoked, testTokenID)
+	}
+	if len(f.revoked) > 0 && !f.revokeCtxOK {
+		t.Error("RevokeToken called with a done ctx")
+	}
+	if f.sb != nil && len(f.revoked) > 0 && !f.destroyedBeforeRevoke {
+		t.Error("token revoked before the sandbox was destroyed")
+	}
 }
 
 // claudeAction is what the fake Claude Code does after reading one stdin line.
@@ -315,14 +370,16 @@ func mention(author, body string) job.Message {
 type harness struct {
 	sb     *fakeSandbox
 	inbox  *fakeInbox
+	tokens *fakeTokens
 	runner *Runner
 }
 
 func makeHarness(t *testing.T, script claudeScript, steps ...inboxStep) *harness {
 	sb := &fakeSandbox{claude: script}
 	inbox := &fakeInbox{t: t, steps: steps}
+	tokens := &fakeTokens{sb: sb}
 	cc := agent.NewClaudeCode([]string{"claude"}, "", 0)
-	return &harness{sb: sb, inbox: inbox, runner: NewRunner(&fakeProvider{sb: sb}, cc, inbox, testOpts)}
+	return &harness{sb: sb, inbox: inbox, tokens: tokens, runner: NewRunner(&fakeProvider{sb: sb}, cc, inbox, tokens, testOpts)}
 }
 
 func (h *harness) runJob(t *testing.T, ctx context.Context, j job.Job) (job.Outcome, error) {
@@ -350,7 +407,7 @@ func checkNoSecretsInArgv(t *testing.T, reqs []sandbox.StartRequest) {
 	t.Helper()
 	for _, r := range reqs {
 		argv := strings.Join(r.Args, " ")
-		for _, s := range []string{testGitLabToken, testMCPToken, testAPIKey, testOAuthToken} {
+		for _, s := range []string{testGitLabToken, testAPIKey, testOAuthToken} {
 			if strings.Contains(argv, s) {
 				t.Errorf("secret %q in argv %q", s, argv)
 			}
@@ -384,7 +441,7 @@ func TestRunJobClosedBeforeStart(t *testing.T) {
 			"GIT_CONFIG_COUNT":    "2",
 			"GIT_CONFIG_KEY_0":    "credential.helper",
 			"GIT_CONFIG_VALUE_0":  "",
-			"GIT_CONFIG_KEY_1":    "credential.https://gitlab.example.com.helper",
+			"GIT_CONFIG_KEY_1":    "credential.https://gitlab.example.com/group/project.git.helper",
 			"GIT_CONFIG_VALUE_1":  credentialHelper,
 		}
 		if !maps.Equal(r.Env, wantEnv) {
@@ -466,9 +523,52 @@ func TestRunJobRejectsDashArgs(t *testing.T) {
 
 func TestRunJobCreateError(t *testing.T) {
 	cc := agent.NewClaudeCode([]string{"claude"}, "", 0)
-	r := NewRunner(&fakeProvider{createErr: errors.New("no space")}, cc, &fakeInbox{t: t}, testOpts)
+	tokens := &fakeTokens{}
+	r := NewRunner(&fakeProvider{createErr: errors.New("no space")}, cc, &fakeInbox{t: t}, tokens, testOpts)
 	if _, err := r.RunJob(context.Background(), makeIssueJob()); err == nil || !strings.Contains(err.Error(), "no space") {
 		t.Fatalf("RunJob err = %v, want create error", err)
+	}
+	tokens.checkRevoked(t)
+}
+
+// TestRunJobToken checks the job token's life: created for the job's project
+// before anything runs, used for git and the agent, and revoked once at the
+// end, after the sandbox is gone.
+func TestRunJobToken(t *testing.T) {
+	h := makeHarness(t, replyEach, inboxStep{msgs: []job.Message{mention("a", "x")}}, inboxStep{closed: true})
+	if _, err := h.runJob(t, context.Background(), makeIssueJob()); err != nil {
+		t.Fatalf("RunJob: %v", err)
+	}
+	if want := []string{"claude-copilot-job-43 project=7"}; !slices.Equal(h.tokens.created, want) {
+		t.Errorf("created tokens = %q, want %q", h.tokens.created, want)
+	}
+	h.sb.checkDestroyed(t)
+	h.tokens.checkRevoked(t)
+	for _, r := range h.sb.copyReqs() {
+		if r.Env["GITLAB_TOKEN"] != testGitLabToken {
+			t.Errorf("%v: GITLAB_TOKEN = %q, want the job token", r.Args, r.Env["GITLAB_TOKEN"])
+		}
+		if _, ok := r.Env["GITLAB_MCP_TOKEN"]; ok {
+			t.Errorf("%v: env has GITLAB_MCP_TOKEN", r.Args)
+		}
+	}
+}
+
+func TestRunJobTokenError(t *testing.T) {
+	h := makeHarness(t, replyEach)
+	h.tokens.createErr = errors.New("gitlab down")
+	_, err := h.runJob(t, context.Background(), makeIssueJob())
+	if err == nil || !strings.Contains(err.Error(), "create token: gitlab down") {
+		t.Fatalf("RunJob err = %v, want the token error", err)
+	}
+	h.sb.mu.Lock()
+	destroyed := h.sb.destroyed
+	h.sb.mu.Unlock()
+	if destroyed != 0 || len(h.sb.copyReqs()) != 0 {
+		t.Error("sandbox used without a token")
+	}
+	if len(h.tokens.revoked) != 0 {
+		t.Errorf("revoked %v, but no token was created", h.tokens.revoked)
 	}
 }
 
@@ -496,7 +596,6 @@ func TestRunJobOneTurn(t *testing.T) {
 		"ANTHROPIC_API_KEY":       testAPIKey,
 		"CLAUDE_CODE_OAUTH_TOKEN": testOAuthToken,
 		"GITLAB_TOKEN":            testGitLabToken,
-		"GITLAB_MCP_TOKEN":        testMCPToken,
 		"GIT_CONFIG_VALUE_1":      credentialHelper,
 		"GIT_CONFIG_COUNT":        "4",
 		"GIT_CONFIG_KEY_2":        "user.name",
@@ -651,13 +750,13 @@ func (f *fakeSandbox) claudeProcOrNil() *fakeProc {
 
 func TestMakeGitEnvScope(t *testing.T) {
 	for cloneURL, wantKey := range map[string]string{
-		"https://gitlab.example.com/g/p.git":      "credential.https://gitlab.example.com.helper",
-		"http://gitlab.local:8080/g/p.git":        "credential.http://gitlab.local:8080.helper",
+		"https://gitlab.example.com/g/p.git":      "credential.https://gitlab.example.com/g/p.git.helper",
+		"http://gitlab.local:8080/g/p.git":        "credential.http://gitlab.local:8080/g/p.git.helper",
 		"file:///srv/repo.git":                    "",
 		"ssh://git@gitlab.example.com/g/p.git":    "",
 		"git@gitlab.example.com:g/p.git":          "",
 		"https:///no-host":                        "",
-		"https://user@gitlab.example.com/g/p.git": "credential.https://gitlab.example.com.helper",
+		"https://user@gitlab.example.com/g/p.git": "credential.https://gitlab.example.com/g/p.git.helper",
 	} {
 		env := makeGitEnv(map[string]string{"A": "b"}, cloneURL, "")
 		if env["GIT_CONFIG_KEY_0"] != "credential.helper" || env["GIT_CONFIG_VALUE_0"] != "" {
@@ -779,7 +878,7 @@ func TestMakeGitEnvProtocol(t *testing.T) {
 }
 
 func TestMakeOutcomeRedacts(t *testing.T) {
-	res := agent.Result{Text: "token glpat-clone-secret-123 and sk-ant-secret-789xyz, short abc", SessionID: "s"}
+	res := agent.Result{Text: "token " + testGitLabToken + " and sk-ant-secret-789xyz, short abc", SessionID: "s"}
 	o := makeOutcome(res, testGitLabToken, "sk-ant-secret-789", "sk-ant-secret-789xyz", "abc", "")
 	want := "token [REDACTED] and [REDACTED], short abc"
 	if o.Summary != want {
@@ -789,14 +888,14 @@ func TestMakeOutcomeRedacts(t *testing.T) {
 
 func TestRunJobRedactsSummary(t *testing.T) {
 	script := func(int, string) ([]string, claudeAction) {
-		return []string{makeResultLine("leaked "+testAPIKey+" "+testOAuthToken+" "+testGitLabToken+" "+testMCPToken, 1, false)}, actReply
+		return []string{makeResultLine("leaked "+testAPIKey+" "+testOAuthToken+" "+testGitLabToken, 1, false)}, actReply
 	}
 	h := makeHarness(t, script, inboxStep{msgs: []job.Message{mention("a", "x")}}, inboxStep{closed: true})
 	o, err := h.runJob(t, context.Background(), makeIssueJob())
 	if err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
-	if want := "leaked [REDACTED] [REDACTED] [REDACTED] [REDACTED]"; o.Summary != want {
+	if want := "leaked [REDACTED] [REDACTED] [REDACTED]"; o.Summary != want {
 		t.Errorf("Summary = %q, want %q", o.Summary, want)
 	}
 }
@@ -805,7 +904,7 @@ func TestRunJobOmitsUnsetClaudeAuth(t *testing.T) {
 	h := makeHarness(t, replyEach, inboxStep{msgs: []job.Message{mention("a", "x")}}, inboxStep{closed: true})
 	opts := testOpts
 	opts.AnthropicAPIKey = ""
-	h.runner = NewRunner(&fakeProvider{sb: h.sb}, agent.NewClaudeCode([]string{"claude"}, "", 0), h.inbox, opts)
+	h.runner = NewRunner(&fakeProvider{sb: h.sb}, agent.NewClaudeCode([]string{"claude"}, "", 0), h.inbox, h.tokens, opts)
 	if _, err := h.runJob(t, context.Background(), makeIssueJob()); err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}

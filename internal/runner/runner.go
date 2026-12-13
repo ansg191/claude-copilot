@@ -17,20 +17,26 @@ import (
 
 	"github.com/ansg191/claude-copilot/internal/agent"
 	"github.com/ansg191/claude-copilot/internal/job"
+	"github.com/ansg191/claude-copilot/internal/jobtoken"
 	"github.com/ansg191/claude-copilot/internal/sandbox"
 	"github.com/ansg191/claude-copilot/internal/storage"
 )
 
-// Options holds credentials and settings. The runner builds the env for each
-// phase from them, per job, so narrower credentials can be added later without
-// changing any signatures.
+// Options holds credentials and settings. GitLab credentials are not here:
+// each job gets its own token from a TokenIssuer.
 type Options struct {
-	GitLabToken      string // git clone/push
 	GitLabMCPURL     string
-	GitLabMCPToken   string // fine-grained PAT for the MCP server
 	AnthropicAPIKey  string
 	ClaudeOAuthToken string // CLAUDE_CODE_OAUTH_TOKEN, used in place of AnthropicAPIKey
 	BotUsername      string
+}
+
+// TokenIssuer gives each job a GitLab token of the bot that works only in the
+// job's project, for both git and the GitLab MCP server. *jobtoken.Issuer
+// satisfies it.
+type TokenIssuer interface {
+	CreateProjectToken(ctx context.Context, name string, projectID int64) (jobtoken.Token, error)
+	RevokeToken(ctx context.Context, id int64) error
 }
 
 // Inbox is the part of storage the runner needs. storage.Store satisfies it.
@@ -46,13 +52,14 @@ type Runner struct {
 	sandboxes sandbox.Provider
 	claude    *agent.ClaudeCode
 	inbox     Inbox
+	tokens    TokenIssuer
 	opts      Options
 }
 
-// NewRunner returns a Runner using sandbox provider p, agent c, and inbox for
-// the job's messages.
-func NewRunner(p sandbox.Provider, c *agent.ClaudeCode, inbox Inbox, opts Options) *Runner {
-	return &Runner{sandboxes: p, claude: c, inbox: inbox, opts: opts}
+// NewRunner returns a Runner using sandbox provider p, agent c, inbox for the
+// job's messages, and tokens for each job's GitLab token.
+func NewRunner(p sandbox.Provider, c *agent.ClaudeCode, inbox Inbox, tokens TokenIssuer, opts Options) *Runner {
+	return &Runner{sandboxes: p, claude: c, inbox: inbox, tokens: tokens, opts: opts}
 }
 
 const (
@@ -65,19 +72,24 @@ const (
 	mrHeadRef = "refs/remotes/origin/merge-request-head"
 	// destroyTimeout bounds Destroy, which runs even after ctx is cancelled.
 	destroyTimeout = time.Minute
+	// revokeTimeout bounds RevokeToken, which runs even after ctx is
+	// cancelled.
+	revokeTimeout = time.Minute
 	// closeTimeout bounds Close of an idle session before it is killed.
 	closeTimeout = time.Minute
 )
 
 // RunJob does:
-//  1. Create a sandbox, then defer Destroy.
-//  2. cloneRepo, with env containing only GITLAB_TOKEN.
-//  3. msgs, closed := inbox.NextMessages. If closed, return done.
-//  4. sess := claude.Start with buildSystemPrompt, allowedTools,
-//     buildMCPConfig and env {GITLAB_TOKEN, GITLAB_MCP_TOKEN, plus
-//     ANTHROPIC_API_KEY and CLAUDE_CODE_OAUTH_TOKEN when set}; then
-//     sess.Send(buildPrompt(j, msgs)).
-//  5. Loop: res := sess.AwaitTurn; msgs, closed := inbox.NextMessages;
+//  1. Create the job's GitLab token, limited to j's project, then defer
+//     revoking it. It is the only GitLab credential the sandbox ever gets,
+//     so the agent cannot act in any other project.
+//  2. Create a sandbox, then defer Destroy.
+//  3. cloneRepo, with env containing only GITLAB_TOKEN.
+//  4. msgs, closed := inbox.NextMessages. If closed, return done.
+//  5. sess := claude.Start with buildSystemPrompt, allowedTools,
+//     buildMCPConfig and env {GITLAB_TOKEN, plus ANTHROPIC_API_KEY and
+//     CLAUDE_CODE_OAUTH_TOKEN when set}; then sess.Send(buildPrompt(j, msgs)).
+//  6. Loop: res := sess.AwaitTurn; msgs, closed := inbox.NextMessages;
 //     if closed, sess.Close and return an Outcome built from res; otherwise
 //     sess.Send(buildFollowUp(msgs)).
 //
@@ -89,12 +101,27 @@ const (
 // post an acknowledgement note first, then do the work, then reply
 // (README.md:41-42).
 //
-// Any error (sandbox, clone, agent, or NextMessages, including
+// Any error (token, sandbox, clone, agent, or NextMessages, including
 // storage.ErrLeaseLost) kills the session and is returned. A Close error
 // after the last turn is only logged: the turn's outcome stands. The sandbox
-// is destroyed on every path, with a context detached from ctx's
-// cancellation.
+// is destroyed and then the token revoked on every path, with a context
+// detached from ctx's cancellation. A failed revoke is only logged: the
+// token still expires on its own.
 func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
+	token, err := r.tokens.CreateProjectToken(ctx, "claude-copilot-job-"+strconv.FormatInt(j.ID, 10), j.Target.ProjectID)
+	if err != nil {
+		return job.Outcome{}, fmt.Errorf("runner: create token: %w", err)
+	}
+	// Deferred first, so it runs last: after the session is killed and the
+	// sandbox destroyed, nothing is left that could use the token.
+	defer func() {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
+		defer cancel()
+		if err := r.tokens.RevokeToken(rctx, token.ID); err != nil {
+			slog.Error("runner: revoke token", "job", j.ID, "token", token.ID, "err", err)
+		}
+	}()
+
 	sb, err := r.sandboxes.Create(ctx, sandbox.Spec{})
 	if err != nil {
 		return job.Outcome{}, fmt.Errorf("runner: create sandbox: %w", err)
@@ -107,7 +134,7 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 		}
 	}()
 
-	if err := cloneRepo(ctx, sb, j, map[string]string{"GITLAB_TOKEN": r.opts.GitLabToken}); err != nil {
+	if err := cloneRepo(ctx, sb, j, map[string]string{"GITLAB_TOKEN": token.Value}); err != nil {
 		return job.Outcome{}, err
 	}
 
@@ -126,10 +153,7 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 	// every early return. After a clean Close it is a no-op.
 	sessCtx, kill := context.WithCancel(ctx)
 	defer kill()
-	agentEnv := map[string]string{
-		"GITLAB_TOKEN":     r.opts.GitLabToken,
-		"GITLAB_MCP_TOKEN": r.opts.GitLabMCPToken,
-	}
+	agentEnv := map[string]string{"GITLAB_TOKEN": token.Value}
 	// Claude Code authenticates with whichever of these is set. An empty one
 	// is left out rather than passed as "".
 	if r.opts.AnthropicAPIKey != "" {
@@ -167,7 +191,7 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 				slog.Error("runner: close session", "job", j.ID, "err", err)
 			}
 			cancel()
-			return makeOutcome(res, r.opts.AnthropicAPIKey, r.opts.ClaudeOAuthToken, r.opts.GitLabToken, r.opts.GitLabMCPToken), nil
+			return makeOutcome(res, r.opts.AnthropicAPIKey, r.opts.ClaudeOAuthToken, token.Value), nil
 		}
 		if err != nil {
 			return job.Outcome{}, fmt.Errorf("runner: next messages: %w", err)
@@ -336,12 +360,18 @@ func parseCloneProtocol(cloneURL string) (string, error) {
 // (GIT_CONFIG_NOSYSTEM), transports limited by GIT_ALLOW_PROTOCOL to https
 // and the clone URL's own (scp-style URLs count as ssh, paths as file), and
 // credentialHelper configured through GIT_CONFIG_COUNT/KEY/VALUE, so neither
-// the token nor the helper is written to any file or argv. An empty helper entry first clears any inherited
-// helpers. The helper is added only for http(s) clone URLs with a host, and
-// scoped to that scheme and host, so the token is never offered to any other
-// host (for example one a prompt-injected agent clones from). Other URLs
-// (ssh, scp-style, file) never use a helper, so they get only the clearing
-// entry.
+// the token nor the helper is written to any file or argv. An empty helper
+// entry first clears any inherited helpers. The helper is added only for
+// http(s) clone URLs with a host, and scoped to the clone URL's scheme, host
+// and path, so git offers the token only for that one repository: never to
+// another host (for example one a prompt-injected agent clones from), nor to
+// another project on the same GitLab. Git matches the path after resolving
+// "." and "..". Other URLs (ssh, scp-style, file) never use a helper, so they
+// get only the clearing entry.
+//
+// The scoping only keeps git from using the token elsewhere by itself. The
+// agent can still read $GITLAB_TOKEN, so the real limit is the token: it
+// works only in the job's project (see RunJob).
 //
 // Consequences: the agent's git can only use https and the clone URL's
 // transport, so for an https job git:// or ssh submodules and dependencies,
@@ -366,7 +396,7 @@ func makeGitEnv(env map[string]string, cloneURL, botUsername string) map[string]
 	}
 	if u, err := url.Parse(cloneURL); err == nil {
 		if (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" {
-			cfg = append(cfg, [2]string{"credential." + u.Scheme + "://" + u.Host + ".helper", credentialHelper})
+			cfg = append(cfg, [2]string{"credential." + u.Scheme + "://" + u.Host + u.Path + ".helper", credentialHelper})
 		}
 		if u.Hostname() != "" {
 			host = u.Hostname()
@@ -398,11 +428,12 @@ func makeGitEnv(env map[string]string, cloneURL, botUsername string) map[string]
 // the key "gitlab":
 //
 //	{"mcpServers":{"gitlab":{"type":"http","url":<mcpURL>,
-//	  "headers":{"Authorization":"Bearer ${GITLAB_MCP_TOKEN}"}}}}
+//	  "headers":{"Authorization":"Bearer ${GITLAB_TOKEN}"}}}}
 //
 // The key must match the mcp__gitlab__* entries in allowedTools. Claude Code
-// expands ${GITLAB_MCP_TOKEN} from its env (verified for inline --mcp-config
-// with Claude Code 2.1.339), so the token never appears in argv.
+// expands ${GITLAB_TOKEN} from its env (verified for inline --mcp-config
+// with Claude Code 2.1.339), so the token never appears in argv. It is the
+// job's token, the same one git uses.
 func buildMCPConfig(mcpURL string) string {
 	type server struct {
 		Type    string            `json:"type"`
@@ -415,7 +446,7 @@ func buildMCPConfig(mcpURL string) string {
 		"gitlab": {
 			Type:    "http",
 			URL:     mcpURL,
-			Headers: map[string]string{"Authorization": "Bearer ${GITLAB_MCP_TOKEN}"},
+			Headers: map[string]string{"Authorization": "Bearer ${GITLAB_TOKEN}"},
 		},
 	}}
 	b, err := json.Marshal(cfg)

@@ -16,6 +16,7 @@ import (
 	"github.com/ansg191/claude-copilot/internal/agent"
 	"github.com/ansg191/claude-copilot/internal/config"
 	"github.com/ansg191/claude-copilot/internal/dispatch"
+	"github.com/ansg191/claude-copilot/internal/jobtoken"
 	"github.com/ansg191/claude-copilot/internal/runner"
 	"github.com/ansg191/claude-copilot/internal/sandbox"
 	"github.com/ansg191/claude-copilot/internal/sandbox/docker"
@@ -48,10 +49,13 @@ func main() {
 	}
 
 	claude := agent.NewClaudeCode(cfg.ClaudeCommand, cfg.Model, cfg.MaxTurns)
-	run := runner.NewRunner(sandboxes, claude, store, runner.Options{
-		GitLabToken:      cfg.GitLabToken,
+	// Each job token must outlive the longest job.
+	tokens, err := jobtoken.NewIssuer(cfg.GitLabURL, cfg.GitLabAdminToken, cfg.BotUsername, cfg.MaxJobDuration)
+	if err != nil {
+		log.Fatalf("create job token issuer: %v", err)
+	}
+	run := runner.NewRunner(sandboxes, claude, store, tokens, runner.Options{
 		GitLabMCPURL:     cfg.GitLabMCPURL,
-		GitLabMCPToken:   cfg.GitLabMCPToken,
 		AnthropicAPIKey:  cfg.AnthropicAPIKey,
 		ClaudeOAuthToken: cfg.ClaudeOAuthToken,
 		BotUsername:      cfg.BotUsername,

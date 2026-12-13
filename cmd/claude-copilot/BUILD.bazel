@@ -12,6 +12,7 @@ go_library(
         "//internal/agent",
         "//internal/config",
         "//internal/dispatch",
+        "//internal/jobtoken",
         "//internal/runner",
         "//internal/sandbox",
         "//internal/sandbox/docker",
