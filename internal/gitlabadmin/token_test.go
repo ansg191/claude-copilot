@@ -9,13 +9,31 @@ import (
 	"time"
 )
 
-func TestCreateProjectToken(t *testing.T) {
+// scope is a granular scope of a token-creation request.
+type scope struct {
+	Access      string   `json:"access"`
+	ProjectIDs  []int64  `json:"project_ids"`
+	Permissions []string `json:"permissions"`
+}
+
+// decodeScopes returns the granular scopes of a token-creation request.
+func decodeScopes(t *testing.T, body map[string]any) []scope {
+	t.Helper()
+	raw, _ := json.Marshal(body["granular_scopes"])
+	var scopes []scope
+	if err := json.Unmarshal(raw, &scopes); err != nil {
+		t.Fatal(err)
+	}
+	return scopes
+}
+
+func TestCreateJobToken(t *testing.T) {
 	f, url := startFakeGitLab(t)
 	c := makeClient(t, url, testAdminToken, "claude")
 
-	tok, err := c.CreateProjectToken(context.Background(), "claude-copilot-job-5", 7)
+	tok, err := c.CreateJobToken(context.Background(), "claude-copilot-job-5", 7, "alice")
 	if err != nil {
-		t.Fatalf("CreateProjectToken: %v", err)
+		t.Fatalf("CreateJobToken: %v", err)
 	}
 	if tok != (Token{ID: 99, Value: "glpat-job-secret"}) {
 		t.Errorf("token = %+v", tok)
@@ -31,19 +49,9 @@ func TestCreateProjectToken(t *testing.T) {
 		t.Error("request has legacy scopes")
 	}
 
-	// Round-trip the scopes through JSON to compare them as Go values.
-	type scope struct {
-		Access      string   `json:"access"`
-		ProjectIDs  []int64  `json:"project_ids"`
-		Permissions []string `json:"permissions"`
-	}
-	raw, _ := json.Marshal(f.createBody["granular_scopes"])
-	var scopes []scope
-	if err := json.Unmarshal(raw, &scopes); err != nil {
-		t.Fatal(err)
-	}
-	if len(scopes) != 2 {
-		t.Fatalf("granular_scopes = %+v, want 2", scopes)
+	scopes := decodeScopes(t, f.createBody)
+	if len(scopes) < 2 {
+		t.Fatalf("granular_scopes = %+v, want at least 2", scopes)
 	}
 	if scopes[0].Access != "user" || !slices.Equal(scopes[0].Permissions, []string{"execute_mcp_tool"}) {
 		t.Errorf("user scope = %+v", scopes[0])
@@ -57,25 +65,108 @@ func TestCreateProjectToken(t *testing.T) {
 			t.Errorf("project scope lacks %s", p)
 		}
 	}
+	for _, s := range scopes[2:] {
+		if s.Access != "selected_memberships" {
+			t.Errorf("read scope = %+v, want selected_memberships", s)
+		}
+		for _, p := range s.Permissions {
+			if !strings.HasPrefix(p, "read_") && p != "download_code" {
+				t.Errorf("read scope of projects %v has %s", s.ProjectIDs, p)
+			}
+		}
+	}
 }
 
-func TestCreateProjectTokenErrors(t *testing.T) {
+// TestCreateJobTokenReadAccess checks which other projects a job token may
+// read. See testProjects and testReporterOf for the setup.
+func TestCreateJobTokenReadAccess(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		projectID int64
+		asker     string
+		full      []int64 // read code, issues and merge requests
+		codeOnly  []int64 // read code only
+	}{
+		{
+			name: "private job project", projectID: 7, asker: "alice",
+			full:     []int64{20, 21},   // alice is a Reporter
+			codeOnly: []int64{8, 9, 22}, // public or internal; not 23 (private) or 24 (members-only code)
+		},
+		{
+			name: "external asker", projectID: 7, asker: "eve",
+			codeOnly: []int64{8, 21}, // public only
+		},
+		{
+			name: "internal job project", projectID: 9, asker: "alice",
+			full:     []int64{21},    // not 20: private
+			codeOnly: []int64{8, 22}, // not 7: private
+		},
+		{
+			name: "public job project", projectID: 8, asker: "alice",
+			full: []int64{21}, // the only other public project alice can read
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, url := startFakeGitLab(t)
+			c := makeClient(t, url, testAdminToken, "claude")
+			if _, err := c.CreateJobToken(context.Background(), "n", tc.projectID, tc.asker); err != nil {
+				t.Fatalf("CreateJobToken: %v", err)
+			}
+
+			var full, codeOnly []int64
+			for _, s := range decodeScopes(t, f.createBody)[2:] {
+				switch {
+				case slices.Equal(s.Permissions, readPermissions):
+					full = s.ProjectIDs
+				case slices.Equal(s.Permissions, codeReadPermissions):
+					codeOnly = s.ProjectIDs
+				default:
+					t.Errorf("unexpected scope %+v", s)
+				}
+			}
+			if !slices.Equal(full, tc.full) {
+				t.Errorf("full read access to %v, want %v", full, tc.full)
+			}
+			if !slices.Equal(codeOnly, tc.codeOnly) {
+				t.Errorf("code read access to %v, want %v", codeOnly, tc.codeOnly)
+			}
+		})
+	}
+}
+
+func TestCreateJobTokenErrors(t *testing.T) {
 	for name, tc := range map[string]struct {
 		bot, admin, reply string
+		asker             string
+		projectID         int64
 		want              string
 	}{
-		"unknown bot":   {bot: "nobody", admin: testAdminToken, want: `no bot user named "nobody"`},
-		"bad admin":     {bot: "claude", admin: "wrong", want: "401"},
-		"empty token":   {bot: "claude", admin: testAdminToken, reply: `{"id":99}`, want: "no token"},
-		"invalid reply": {bot: "claude", admin: testAdminToken, reply: `not json`, want: "create token"},
+		"unknown bot":     {bot: "nobody", want: `no bot user named "nobody"`},
+		"unknown asker":   {asker: "nobody", want: `no user named "nobody"`},
+		"unknown project": {projectID: 404, want: "get project 404"},
+		"bad admin":       {admin: "wrong", want: "401"},
+		"empty token":     {reply: `{"id":99}`, want: "no token"},
+		"invalid reply":   {reply: `not json`, want: "create token"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if tc.bot == "" {
+				tc.bot = "claude"
+			}
+			if tc.admin == "" {
+				tc.admin = testAdminToken
+			}
+			if tc.asker == "" {
+				tc.asker = "alice"
+			}
+			if tc.projectID == 0 {
+				tc.projectID = 7
+			}
 			f, url := startFakeGitLab(t)
 			if tc.reply != "" {
 				f.createReply = tc.reply
 			}
 			c := makeClient(t, url, tc.admin, tc.bot)
-			_, err := c.CreateProjectToken(context.Background(), "n", 7)
+			_, err := c.CreateJobToken(context.Background(), "n", tc.projectID, tc.asker)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want it to contain %q", err, tc.want)
 			}

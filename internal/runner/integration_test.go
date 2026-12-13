@@ -150,9 +150,9 @@ func TestRunJobLocalSandbox(t *testing.T) {
 }
 
 // TestCredentialHelperScope runs the real git credential machinery with the
-// env from makeGitEnv: the token goes only to the clone URL's repository, not
-// to another host or another project on the same host, and helpers from
-// system or global config are cleared.
+// env from makeGitEnv: the token goes to any repository on the clone URL's
+// host, never to another host, and helpers from system or global config are
+// cleared.
 func TestCredentialHelperScope(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
@@ -168,17 +168,18 @@ func TestCredentialHelperScope(t *testing.T) {
 		out, err := cmd.Output()
 		return string(out), err
 	}
-	out, err := fill("gitlab.example.com", "g/p.git")
-	if err != nil || !strings.Contains(out, "username=oauth2\n") || !strings.Contains(out, "password="+testGitLabToken+"\n") {
-		t.Errorf("fill for the clone URL = %q, %v; want oauth2 and the token", out, err)
+	for _, path := range []string{"g/p.git", "g/other.git", "other/project.git"} {
+		out, err := fill("gitlab.example.com", path)
+		if err != nil || !strings.Contains(out, "username=oauth2\n") || !strings.Contains(out, "password="+testGitLabToken+"\n") {
+			t.Errorf("fill for gitlab.example.com/%s = %q, %v; want oauth2 and the token", path, out, err)
+		}
 	}
 	for _, other := range [][2]string{
 		{"evil.example.com", "g/p.git"},
-		{"gitlab.example.com", "g/other.git"},
-		{"gitlab.example.com", "g/p.git/../other.git"},
-		{"gitlab.example.com", "g/p.gitx"},
+		{"gitlab.example.com.evil.com", "g/p.git"},
+		{"gitlab.example.com:8443", "g/p.git"},
 	} {
-		out, err = fill(other[0], other[1])
+		out, err := fill(other[0], other[1])
 		if err == nil || strings.Contains(out, testGitLabToken) {
 			t.Errorf("fill for %s/%s = %q, %v; want failure without the token", other[0], other[1], out, err)
 		}

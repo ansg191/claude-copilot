@@ -151,14 +151,15 @@ find_or_create_bot() {
   echo "$id"
 }
 
-# create_orchestrator_token prints a new root token with the api scope. The
-# orchestrator uses it to create and revoke each job's bot token. GitLab
-# gives it its longest allowed lifetime.
+# create_orchestrator_token prints a new root token with the api and sudo
+# scopes. The orchestrator uses it to check who may trigger the bot, to list
+# the projects a user can read (sudo), and to create and revoke each job's
+# bot token. GitLab gives it its longest allowed lifetime.
 create_orchestrator_token() {
   local root_id
   root_id=$(call_api GET /user | jq -r .id)
   call_api POST "/users/$root_id/personal_access_tokens" \
-    --data-urlencode "name=$ADMIN_TOKEN_NAME" --data 'scopes[]=api' | jq -r .token
+    --data-urlencode "name=$ADMIN_TOKEN_NAME" --data 'scopes[]=api' --data 'scopes[]=sudo' | jq -r .token
 }
 
 # find_or_create_project prints the ID of root/PROJECT_NAME, creating it

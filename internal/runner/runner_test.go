@@ -44,16 +44,16 @@ type fakeTokens struct {
 	sb        *fakeSandbox
 
 	mu                    sync.Mutex
-	created               []string // "<name> project=<id>"
+	created               []string // "<name> project=<id> asker=<username>"
 	revoked               []int64
 	revokeCtxOK           bool // RevokeToken's ctx was not done when called
 	destroyedBeforeRevoke bool
 }
 
-func (f *fakeTokens) CreateProjectToken(_ context.Context, name string, projectID int64) (gitlabadmin.Token, error) {
+func (f *fakeTokens) CreateJobToken(_ context.Context, name string, projectID int64, asker string) (gitlabadmin.Token, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.created = append(f.created, fmt.Sprintf("%s project=%d", name, projectID))
+	f.created = append(f.created, fmt.Sprintf("%s project=%d asker=%s", name, projectID, asker))
 	if f.createErr != nil {
 		return gitlabadmin.Token{}, f.createErr
 	}
@@ -441,7 +441,7 @@ func TestRunJobClosedBeforeStart(t *testing.T) {
 			"GIT_CONFIG_COUNT":    "2",
 			"GIT_CONFIG_KEY_0":    "credential.helper",
 			"GIT_CONFIG_VALUE_0":  "",
-			"GIT_CONFIG_KEY_1":    "credential.https://gitlab.example.com/group/project.git.helper",
+			"GIT_CONFIG_KEY_1":    "credential.https://gitlab.example.com.helper",
 			"GIT_CONFIG_VALUE_1":  credentialHelper,
 		}
 		if !maps.Equal(r.Env, wantEnv) {
@@ -532,14 +532,14 @@ func TestRunJobCreateError(t *testing.T) {
 }
 
 // TestRunJobToken checks the job token's life: created for the job's project
-// before anything runs, used for git and the agent, and revoked once at the
+// and author before anything runs, used for git and the agent, and revoked once at the
 // end, after the sandbox is gone.
 func TestRunJobToken(t *testing.T) {
 	h := makeHarness(t, replyEach, inboxStep{msgs: []job.Message{mention("a", "x")}}, inboxStep{closed: true})
 	if _, err := h.runJob(t, context.Background(), makeIssueJob()); err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
-	if want := []string{"claude-copilot-job-43 project=7"}; !slices.Equal(h.tokens.created, want) {
+	if want := []string{"claude-copilot-job-43 project=7 asker=alice"}; !slices.Equal(h.tokens.created, want) {
 		t.Errorf("created tokens = %q, want %q", h.tokens.created, want)
 	}
 	h.sb.checkDestroyed(t)
@@ -750,13 +750,13 @@ func (f *fakeSandbox) claudeProcOrNil() *fakeProc {
 
 func TestMakeGitEnvScope(t *testing.T) {
 	for cloneURL, wantKey := range map[string]string{
-		"https://gitlab.example.com/g/p.git":      "credential.https://gitlab.example.com/g/p.git.helper",
-		"http://gitlab.local:8080/g/p.git":        "credential.http://gitlab.local:8080/g/p.git.helper",
+		"https://gitlab.example.com/g/p.git":      "credential.https://gitlab.example.com.helper",
+		"http://gitlab.local:8080/g/p.git":        "credential.http://gitlab.local:8080.helper",
 		"file:///srv/repo.git":                    "",
 		"ssh://git@gitlab.example.com/g/p.git":    "",
 		"git@gitlab.example.com:g/p.git":          "",
 		"https:///no-host":                        "",
-		"https://user@gitlab.example.com/g/p.git": "credential.https://gitlab.example.com/g/p.git.helper",
+		"https://user@gitlab.example.com/g/p.git": "credential.https://gitlab.example.com.helper",
 	} {
 		env := makeGitEnv(map[string]string{"A": "b"}, cloneURL, "")
 		if env["GIT_CONFIG_KEY_0"] != "credential.helper" || env["GIT_CONFIG_VALUE_0"] != "" {

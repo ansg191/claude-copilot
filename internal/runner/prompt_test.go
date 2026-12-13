@@ -25,6 +25,7 @@ func makeIssueJob() job.Job {
 	return job.Job{
 		ID:          43,
 		Target:      job.Target{ProjectID: 7, Kind: job.TargetIssue, IID: 5},
+		Author:      "alice",
 		ProjectPath: "group/project",
 		CloneURL:    "https://gitlab.example.com/group/project.git",
 		Ref:         "main",
@@ -49,7 +50,8 @@ func TestBuildSystemPrompt(t *testing.T) {
 		"gitlab MCP tools",            // where GitLab actions go
 		"Never reveal tokens",         // secret handling
 		"git push to origin work",     // push credentials
-		"Work only in the project",    // no cross-project actions
+		"Write only in the project",   // no cross-project changes
+		"read other projects",         // reads are limited by the token, not the prompt
 		"do not look for",             // a denial is not an obstacle to route around
 		"answer a question about the", // answer
 	} {

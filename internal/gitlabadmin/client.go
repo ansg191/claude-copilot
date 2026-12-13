@@ -1,6 +1,7 @@
 // Package gitlabadmin calls the GitLab API as an administrator, for what the
 // orchestrator decides on the bot's behalf: who may trigger it, and the
-// short-lived token each job gets.
+// short-lived token each job gets, which can read only what both the bot and
+// the person who asked can read.
 package gitlabadmin
 
 import (
@@ -20,7 +21,7 @@ type Client struct {
 }
 
 // NewClient returns a Client for the GitLab at baseURL. adminToken is a
-// legacy token of an administrator with the api scope. minLifetime
+// legacy token of an administrator with the api and sudo scopes. minLifetime
 // is how long a job token must stay valid; pass the longest a job may run.
 func NewClient(baseURL, adminToken, botUsername string, minLifetime time.Duration) (*Client, error) {
 	api, err := gitlab.NewClient(adminToken, gitlab.WithBaseURL(baseURL))

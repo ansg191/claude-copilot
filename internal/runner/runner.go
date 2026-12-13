@@ -31,11 +31,12 @@ type Options struct {
 	BotUsername      string
 }
 
-// TokenIssuer gives each job a GitLab token of the bot that works only in the
-// job's project, for both git and the GitLab MCP server. *gitlabadmin.Client
-// satisfies it.
+// TokenIssuer gives each job a GitLab token of the bot, for both git and the
+// GitLab MCP server. *gitlabadmin.Client satisfies it.
 type TokenIssuer interface {
-	CreateProjectToken(ctx context.Context, name string, projectID int64) (gitlabadmin.Token, error)
+	// CreateJobToken creates a token that can work in project projectID and
+	// read the other projects both the bot and the user named asker can read.
+	CreateJobToken(ctx context.Context, name string, projectID int64, asker string) (gitlabadmin.Token, error)
 	RevokeToken(ctx context.Context, id int64) error
 }
 
@@ -80,9 +81,11 @@ const (
 )
 
 // RunJob does:
-//  1. Create the job's GitLab token, limited to j's project, then defer
-//     revoking it. It is the only GitLab credential the sandbox ever gets,
-//     so the agent cannot act in any other project.
+//  1. Create the job's GitLab token for j.Author, then defer revoking it.
+//     It can work in j's project and only read others: those both the bot
+//     and j.Author can read (gitlabadmin.CreateJobToken). It is the only
+//     GitLab credential the sandbox ever gets, so the agent cannot change
+//     any other project, nor read one j.Author cannot.
 //  2. Create a sandbox, then defer Destroy.
 //  3. cloneRepo, with env containing only GITLAB_TOKEN.
 //  4. msgs, closed := inbox.NextMessages. If closed, return done.
@@ -108,7 +111,7 @@ const (
 // detached from ctx's cancellation. A failed revoke is only logged: the
 // token still expires on its own.
 func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
-	token, err := r.tokens.CreateProjectToken(ctx, "claude-copilot-job-"+strconv.FormatInt(j.ID, 10), j.Target.ProjectID)
+	token, err := r.tokens.CreateJobToken(ctx, "claude-copilot-job-"+strconv.FormatInt(j.ID, 10), j.Target.ProjectID, j.Author)
 	if err != nil {
 		return job.Outcome{}, fmt.Errorf("runner: create token: %w", err)
 	}
@@ -362,16 +365,16 @@ func parseCloneProtocol(cloneURL string) (string, error) {
 // credentialHelper configured through GIT_CONFIG_COUNT/KEY/VALUE, so neither
 // the token nor the helper is written to any file or argv. An empty helper
 // entry first clears any inherited helpers. The helper is added only for
-// http(s) clone URLs with a host, and scoped to the clone URL's scheme, host
-// and path, so git offers the token only for that one repository: never to
-// another host (for example one a prompt-injected agent clones from), nor to
-// another project on the same GitLab. Git matches the path after resolving
-// "." and "..". Other URLs (ssh, scp-style, file) never use a helper, so they
-// get only the clearing entry.
+// http(s) clone URLs with a host, and scoped to the clone URL's scheme and
+// host, so git offers the token only to the job's GitLab, never to another
+// host (for example one a prompt-injected agent clones from). It is offered
+// for every project there, since the token may read other projects too.
+// Other URLs (ssh, scp-style, file) never use a helper, so they get only the
+// clearing entry.
 //
 // The scoping only keeps git from using the token elsewhere by itself. The
-// agent can still read $GITLAB_TOKEN, so the real limit is the token: it
-// works only in the job's project (see RunJob).
+// agent can still read $GITLAB_TOKEN, so the real limit is the token itself
+// (see RunJob).
 //
 // Consequences: the agent's git can only use https and the clone URL's
 // transport, so for an https job git:// or ssh submodules and dependencies,
@@ -396,7 +399,7 @@ func makeGitEnv(env map[string]string, cloneURL, botUsername string) map[string]
 	}
 	if u, err := url.Parse(cloneURL); err == nil {
 		if (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" {
-			cfg = append(cfg, [2]string{"credential." + u.Scheme + "://" + u.Host + u.Path + ".helper", credentialHelper})
+			cfg = append(cfg, [2]string{"credential." + u.Scheme + "://" + u.Host + ".helper", credentialHelper})
 		}
 		if u.Hostname() != "" {
 			host = u.Hostname()

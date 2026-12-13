@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
@@ -11,7 +12,8 @@ import (
 
 // projectPermissions are the fine-grained permissions a job token has in the
 // job's project: git clone and push (download_code, push_code), plus what the
-// GitLab MCP tools check. They are granted for that one project only.
+// GitLab MCP tools check. Other projects get at most read access (see
+// readaccess.go).
 var projectPermissions = []string{
 	"download_code", "push_code",
 	"read_project", "read_repository", "read_code", "read_commit", "read_branch", "read_label",
@@ -26,11 +28,13 @@ type Token struct {
 	Value string // the secret
 }
 
-// CreateProjectToken creates a fine-grained token of the bot user, named
-// name, that can use git and the GitLab MCP server in project projectID and
-// nowhere else. Revoke it with RevokeToken when the job ends; if that fails,
-// it still expires on its own (see makeExpiryDate).
-func (c *Client) CreateProjectToken(ctx context.Context, name string, projectID int64) (Token, error) {
+// CreateJobToken creates a fine-grained token of the bot user, named name,
+// for a job in project projectID that the user named asker started. With git
+// and the GitLab MCP server, the token can work in project projectID, and
+// read the other projects that both the bot and asker can read (see
+// findReadableProjects). Revoke it with RevokeToken when the job ends; if
+// that fails, it still expires on its own (see makeExpiryDate).
+func (c *Client) CreateJobToken(ctx context.Context, name string, projectID int64, asker string) (Token, error) {
 	bot, err := c.findUser(ctx, c.botUsername)
 	if err != nil {
 		return Token{}, err
@@ -38,6 +42,23 @@ func (c *Client) CreateProjectToken(ctx context.Context, name string, projectID 
 	if bot == nil {
 		return Token{}, fmt.Errorf("gitlabadmin: no bot user named %q", c.botUsername)
 	}
+	askerUser, err := c.findUser(ctx, asker)
+	if err != nil {
+		return Token{}, err
+	}
+	if askerUser == nil {
+		return Token{}, fmt.Errorf("gitlabadmin: no user named %q", asker)
+	}
+	project, _, err := c.api.Projects.GetProject(projectID, nil, gitlab.WithContext(ctx))
+	if err != nil {
+		return Token{}, fmt.Errorf("gitlabadmin: get project %d: %w", projectID, err)
+	}
+	readable, err := c.findReadableProjects(ctx, bot, askerUser, project)
+	if err != nil {
+		return Token{}, err
+	}
+	slog.Info("gitlabadmin: job token", "name", name, "project", projectID, "asker", asker,
+		"read_projects", readable.full, "code_read_projects", readable.codeOnly)
 
 	expiresAt := gitlab.ISOTime(makeExpiryDate(time.Now(), c.minLifetime))
 	opts := &gitlab.CreatePersonalAccessTokenOptions{
@@ -55,6 +76,21 @@ func (c *Client) CreateProjectToken(ctx context.Context, name string, projectID 
 				Permissions: projectPermissions,
 			},
 		},
+	}
+	// GitLab rejects a scope with no projects.
+	if len(readable.full) > 0 {
+		opts.GranularScopes = append(opts.GranularScopes, &gitlab.GranularScopeOptions{
+			Access:      new(gitlab.GranularScopeAccessSelectedMemberships),
+			ProjectIDs:  readable.full,
+			Permissions: readPermissions,
+		})
+	}
+	if len(readable.codeOnly) > 0 {
+		opts.GranularScopes = append(opts.GranularScopes, &gitlab.GranularScopeOptions{
+			Access:      new(gitlab.GranularScopeAccessSelectedMemberships),
+			ProjectIDs:  readable.codeOnly,
+			Permissions: codeReadPermissions,
+		})
 	}
 	created, _, err := c.api.Users.CreatePersonalAccessToken(bot.ID, opts, gitlab.WithContext(ctx))
 	if err != nil {

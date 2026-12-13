@@ -23,7 +23,8 @@ alternative to GitLab Duo.
    repository and the tools it needs.
 5. The agent acts through the GitLab API as the bot user: it comments, pushes
    branches, opens merge requests, and leaves review comments. It gets a
-   short-lived token that works only in the project it was called from (see
+   short-lived token that can change only the project it was called from,
+   and read only what both the bot and the person who asked can read (see
    [Job tokens](#job-tokens)).
 
 Because it acts through a normal user account, everything it does shows up in
@@ -96,7 +97,7 @@ bazel run //tools:setup-gitlab
 boot), prints the `root` password, and sets GitLab up for the bot:
 
 1. Creates the service account `@claude`.
-2. Creates a `root` token with the `api` scope for claude-copilot
+2. Creates a `root` token with the `api` and `sudo` scopes for claude-copilot
    (`GITLAB_ADMIN_TOKEN`, see [Job tokens](#job-tokens)).
 3. Creates the project `root/test` and adds `@claude` as a Developer.
 4. Allows webhooks to the local network and adds a project webhook to
@@ -130,25 +131,43 @@ bazel run //cmd/claude-copilot
 ### Job tokens
 
 The bot has no long-lived token. For each job, claude-copilot creates a
-fine-grained token of the bot that works only in the project the job came
-from, for both git and the GitLab MCP server. It revokes the token when the
-job ends, and the token expires a day after the longest a job may run
-(`MAX_JOB_DURATION`) in case the revoke fails. So even a prompt-injected agent
-cannot read or change any other project the bot is a member of.
+fine-grained token of the bot, for both git and the GitLab MCP server. The
+token can work in the project the job came from, and only read other
+projects: those that both the bot and the person who asked can read. It
+revokes the token when the job ends, and the token expires a day after the
+longest a job may run (`MAX_JOB_DURATION`) in case the revoke fails. So even a
+prompt-injected agent cannot change any other project, nor show the person
+who asked anything they could not already read.
 
-Creating a token for another user takes an administrator, so claude-copilot
-needs `GITLAB_ADMIN_TOKEN`: a legacy token of an administrator with the `api`
-scope. claude-copilot is trusted with it; it never goes into a sandbox. The
-setup script creates one for `root` on the local GitLab. For another
-instance, create it in the administrator's user settings.
+Creating a token for another user, and listing a user's projects, takes an
+administrator, so claude-copilot needs `GITLAB_ADMIN_TOKEN`: a legacy token
+of an administrator with the `api` and `sudo` scopes. claude-copilot is
+trusted with it; it never goes into a sandbox. The setup script creates one
+for `root` on the local GitLab. For another instance, create it in the
+administrator's user settings.
 
 A job token has `execute_mcp_tool` at the user level, which lets it call the
-MCP server at all, and these permissions in the job's project only:
+MCP server at all, and these permissions in the job's project:
 `download_code` and `push_code` for git, and the ones the MCP tools check
 (`create_work_item` covers issue comments, `create_merge_request` covers merge
 request comments). The list is `projectPermissions` in
 `internal/gitlabadmin/token.go`. The bot's membership and role in the project
 still limit what it can do.
+
+In another project where the bot is a Reporter or above, the token may also
+read (`internal/gitlabadmin/readaccess.go`):
+
+- code, issues and merge requests, if the person who asked is a Reporter or
+  above there;
+- only the code, if they can see the project only because it is public, or
+  internal and they are not an external user, and its repository is open to
+  everyone who can see it. Issues are left out because the bot could read
+  confidential ones that the person cannot.
+
+Projects more private than the job's project are left out, since what the
+bot reads may end up in a reply there: a job in a public project reads only
+public projects, and one in an internal project reads internal and public
+ones. git can also clone public projects without the token, as anyone can.
 
 ### Who can trigger the bot
 
@@ -178,7 +197,7 @@ claude-copilot executes code from the repositories it works on, and it acts
 with the permissions of its bot account. Before deploying it:
 
 - Give the bot account the least access it needs. Don't make it an
-  owner or admin. Each job's token works only in the job's project, but
+  owner or admin. Each job's token can change only the job's project, but
   inside it the bot can do whatever its role allows.
 - Keep `GITLAB_ADMIN_TOKEN` to claude-copilot itself. The docker sandbox never
   sees it; the local sandbox (`SANDBOX_KIND=local`) is not isolated from the
