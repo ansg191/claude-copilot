@@ -83,7 +83,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// Acknowledge: repeated 4xx responses can get GitLab to auto-disable
 		// the hook, and a payload we can't parse is not the sender's fault
-		// (e.g. a noteable type this client-go version doesn't know).
+		// (e.g. a noteable_type value this client-go version doesn't know).
 		slog.Warn("webhook: parse event", "kind", kind, "err", err)
 		w.WriteHeader(http.StatusAccepted)
 		return
