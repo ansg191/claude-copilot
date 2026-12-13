@@ -119,9 +119,9 @@ func submitMessage(t *testing.T, s *Store, iid int64, body, deliveryID string) s
 
 func claimJob(t *testing.T, s *Store) job.Job {
 	t.Helper()
-	j, ok, err := s.ClaimJob(context.Background())
-	if err != nil || !ok {
-		t.Fatalf("ClaimJob = ok %v, err %v; want a job", ok, err)
+	j, err := s.ClaimJob(context.Background())
+	if err != nil {
+		t.Fatalf("ClaimJob = %v; want a job", err)
 	}
 	return j
 }
@@ -294,8 +294,8 @@ func TestClaimJob(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 
-	if _, ok, err := s.ClaimJob(ctx); ok || err != nil {
-		t.Fatalf("ClaimJob on empty queue = ok %v, err %v; want ok false", ok, err)
+	if _, err := s.ClaimJob(ctx); !errors.Is(err, storage.ErrQueueEmpty) {
+		t.Fatalf("ClaimJob on empty queue = %v; want ErrQueueEmpty", err)
 	}
 
 	var want []int64
@@ -315,8 +315,8 @@ func TestClaimJob(t *testing.T) {
 			t.Errorf("status = %q; want running", st)
 		}
 	}
-	if _, ok, err := s.ClaimJob(ctx); ok || err != nil {
-		t.Fatalf("ClaimJob after draining = ok %v, err %v; want ok false", ok, err)
+	if _, err := s.ClaimJob(ctx); !errors.Is(err, storage.ErrQueueEmpty) {
+		t.Fatalf("ClaimJob after draining = %v; want ErrQueueEmpty", err)
 	}
 	if got := queryInt(t, s, "SELECT count(*) FROM jobs WHERE started_at IS NULL OR heartbeat_at IS NULL"); got != 0 {
 		t.Errorf("claimed jobs missing started_at/heartbeat_at: %d", got)
@@ -338,12 +338,12 @@ func TestClaimJobConcurrent(t *testing.T) {
 	for range workers {
 		wg.Go(func() {
 			for {
-				j, ok, err := s.ClaimJob(context.Background())
-				if err != nil {
-					t.Errorf("ClaimJob: %v", err)
+				j, err := s.ClaimJob(context.Background())
+				if errors.Is(err, storage.ErrQueueEmpty) {
 					return
 				}
-				if !ok {
+				if err != nil {
+					t.Errorf("ClaimJob: %v", err)
 					return
 				}
 				mu.Lock()
@@ -398,8 +398,8 @@ func TestStaleLeaseHandsOffUndelivered(t *testing.T) {
 		t.Errorf("FinishJob(expired) = %v; want ErrLeaseLost", err)
 	}
 	// An expired job stays expired: a second sweep changes nothing.
-	if _, ok, err := s.ClaimJob(ctx); ok || err != nil {
-		t.Errorf("ClaimJob = ok %v, err %v; want empty queue", ok, err)
+	if _, err := s.ClaimJob(ctx); !errors.Is(err, storage.ErrQueueEmpty) {
+		t.Errorf("ClaimJob = %v; want ErrQueueEmpty", err)
 	}
 	if got := queryInt(t, s, "SELECT count(*) FROM jobs"); got != 2 {
 		t.Errorf("jobs = %d; want 2", got)
@@ -414,8 +414,8 @@ func TestStaleLeaseNoEmptyReplacement(t *testing.T) {
 	takeMessages(t, s, j.ID)
 	backdateHeartbeat(t, s, j.ID)
 
-	if _, ok, err := s.ClaimJob(context.Background()); ok || err != nil {
-		t.Fatalf("ClaimJob = ok %v, err %v; want empty queue", ok, err)
+	if _, err := s.ClaimJob(context.Background()); !errors.Is(err, storage.ErrQueueEmpty) {
+		t.Fatalf("ClaimJob = %v; want ErrQueueEmpty", err)
 	}
 	if st := queryJobStatus(t, s, j.ID); st != "failed" {
 		t.Errorf("status = %q; want failed", st)
@@ -475,8 +475,8 @@ func TestHeartbeat(t *testing.T) {
 		t.Fatalf("Heartbeat(running) = %v", err)
 	}
 	// The refreshed lease survives a sweep.
-	if _, ok, err := s.ClaimJob(ctx); ok || err != nil {
-		t.Fatalf("ClaimJob = ok %v, err %v; want empty queue", ok, err)
+	if _, err := s.ClaimJob(ctx); !errors.Is(err, storage.ErrQueueEmpty) {
+		t.Fatalf("ClaimJob = %v; want ErrQueueEmpty", err)
 	}
 	if st := queryJobStatus(t, s, j.ID); st != "running" {
 		t.Fatalf("status after heartbeat and sweep = %q; want running", st)
@@ -760,7 +760,10 @@ func TestSubmitMessageRacesSweep(t *testing.T) {
 		return err
 	}
 	sweep := func(s *Store) error {
-		_, _, err := s.ClaimJob(ctx)
+		_, err := s.ClaimJob(ctx)
+		if errors.Is(err, storage.ErrQueueEmpty) {
+			return nil // the sweep ran; there was just nothing to claim
+		}
 		return err
 	}
 	t.Run("submit first", func(t *testing.T) { testSubmitMessageRacesSweep(t, submit, sweep) })

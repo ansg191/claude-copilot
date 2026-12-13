@@ -14,6 +14,9 @@ import (
 // stop the job's session.
 var ErrLeaseLost = errors.New("storage: job lease lost")
 
+// ErrQueueEmpty means ClaimJob found no queued job to claim.
+var ErrQueueEmpty = errors.New("storage: no queued job")
+
 // Store persists jobs and messages and hands jobs out to workers.
 // Implementations must be safe for concurrent use by multiple goroutines and
 // processes.
@@ -34,8 +37,9 @@ type Store interface {
 
 	// ClaimJob first expires running jobs with stale leases, then moves the
 	// oldest queued job to running (FOR UPDATE SKIP LOCKED) and sets
-	// started_at and heartbeat_at. ok is false when the queue is empty.
-	ClaimJob(ctx context.Context) (j job.Job, ok bool, err error)
+	// started_at and heartbeat_at. It returns ErrQueueEmpty when no job is
+	// queued.
+	ClaimJob(ctx context.Context) (job.Job, error)
 
 	// Heartbeat refreshes heartbeat_at for a running or finishing job, or
 	// returns ErrLeaseLost.

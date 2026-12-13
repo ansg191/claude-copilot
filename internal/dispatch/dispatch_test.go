@@ -43,7 +43,7 @@ type fakeStore struct {
 	queue       []job.Job
 	claimTimes  []time.Time
 	heartbeats  int
-	claimFn     func(ctx context.Context) (job.Job, bool, error)
+	claimFn     func(ctx context.Context) (job.Job, error)
 	heartbeatFn func(ctx context.Context, id int64, n int) error // n is the 1-based call count
 	finishFn    func(ctx context.Context, id int64, o job.Outcome) error
 	finishedCh  chan finishCall
@@ -57,20 +57,20 @@ func (s *fakeStore) SubmitMessage(context.Context, job.Job, job.Message, string)
 	return storage.SubmitResult{}, errors.New("unexpected SubmitMessage")
 }
 
-func (s *fakeStore) ClaimJob(ctx context.Context) (job.Job, bool, error) {
+func (s *fakeStore) ClaimJob(ctx context.Context) (job.Job, error) {
 	s.mu.Lock()
 	s.claimTimes = append(s.claimTimes, time.Now())
 	fn := s.claimFn
 	var j job.Job
-	ok := false
+	err := storage.ErrQueueEmpty
 	if fn == nil && len(s.queue) > 0 {
-		j, s.queue, ok = s.queue[0], s.queue[1:], true
+		j, s.queue, err = s.queue[0], s.queue[1:], nil
 	}
 	s.mu.Unlock()
 	if fn != nil {
 		return fn(ctx)
 	}
-	return j, ok, nil
+	return j, err
 }
 
 func (s *fakeStore) Heartbeat(ctx context.Context, id int64) error {
@@ -212,7 +212,7 @@ func TestRunnerPanicFailsJobAndWorkerContinues(t *testing.T) {
 func TestStorePanicIsRecoveredAndWorkerSleeps(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newFakeStore()
-		s.claimFn = func(context.Context) (job.Job, bool, error) { panic("claim kaboom") }
+		s.claimFn = func(context.Context) (job.Job, error) { panic("claim kaboom") }
 		d := newTestDispatcher(s, runnerFunc(blockUntilDone), 1)
 
 		ctx, cancel := context.WithCancel(context.Background())
@@ -231,8 +231,8 @@ func TestPollsWithoutBusyLoop(t *testing.T) {
 	cases := map[string]func(*fakeStore){
 		"empty queue": func(*fakeStore) {},
 		"claim error": func(s *fakeStore) {
-			s.claimFn = func(context.Context) (job.Job, bool, error) {
-				return job.Job{}, false, errors.New("db down")
+			s.claimFn = func(context.Context) (job.Job, error) {
+				return job.Job{}, errors.New("db down")
 			}
 		},
 	}

@@ -123,12 +123,12 @@ func (d *Dispatcher) runIteration(ctx context.Context) (busy bool) {
 		}
 	}()
 
-	j, ok, err := d.store.ClaimJob(ctx)
-	if err != nil {
-		slog.Error("dispatch: claim job", "err", err)
+	j, err := d.store.ClaimJob(ctx)
+	if errors.Is(err, storage.ErrQueueEmpty) {
 		return false
 	}
-	if !ok {
+	if err != nil {
+		slog.Error("dispatch: claim job", "err", err)
 		return false
 	}
 

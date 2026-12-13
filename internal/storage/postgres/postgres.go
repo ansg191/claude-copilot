@@ -258,11 +258,11 @@ func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, d
 }
 
 // ClaimJob expires dead jobs, then takes the oldest queued job and marks it
-// running. It returns false when no job is queued.
-func (s *Store) ClaimJob(ctx context.Context) (job.Job, bool, error) {
+// running. It returns storage.ErrQueueEmpty when no job is queued.
+func (s *Store) ClaimJob(ctx context.Context) (job.Job, error) {
 	var (
-		row sqlcdb.Job
-		ok  bool
+		row   sqlcdb.Job
+		found bool
 	)
 
 	err := s.runTx(ctx, func(q *sqlcdb.Queries) error {
@@ -279,30 +279,32 @@ func (s *Store) ClaimJob(ctx context.Context) (job.Job, bool, error) {
 
 		row, err = q.ClaimJob(ctx)
 		if errors.Is(err, pgx.ErrNoRows) {
+			// Return nil here, not ErrQueueEmpty: an error would roll back
+			// the expired jobs above.
 			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("claim job: %w", err)
 		}
 
-		ok = true
+		found = true
 		return nil
 	})
 
 	if err != nil {
-		return job.Job{}, false, fmt.Errorf("postgres: claim job: %w", err)
+		return job.Job{}, fmt.Errorf("postgres: claim job: %w", err)
 	}
 
-	if !ok {
-		return job.Job{}, false, nil
+	if !found {
+		return job.Job{}, storage.ErrQueueEmpty
 	}
 
 	j, err := decodeJob(row)
 	if err != nil {
-		return job.Job{}, false, fmt.Errorf("postgres: claim job: %w", err)
+		return job.Job{}, fmt.Errorf("postgres: claim job: %w", err)
 	}
 
-	return j, true, nil
+	return j, nil
 }
 
 // Heartbeat runs the sqlc Heartbeat query; 0 rows means ErrLeaseLost.
