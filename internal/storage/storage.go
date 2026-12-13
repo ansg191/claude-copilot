@@ -17,6 +17,10 @@ var ErrLeaseLost = errors.New("storage: job lease lost")
 // ErrQueueEmpty means ClaimJob found no queued job to claim.
 var ErrQueueEmpty = errors.New("storage: no queued job")
 
+// ErrJobClosed means NextMessages found no new messages, so it moved the job
+// to finishing. New messages for the target now go to a new job.
+var ErrJobClosed = errors.New("storage: job closed")
+
 // Store persists jobs and messages and hands jobs out to workers.
 // Implementations must be safe for concurrent use by multiple goroutines and
 // processes.
@@ -48,8 +52,8 @@ type Store interface {
 	// NextMessages locks the job, which must be running (else ErrLeaseLost),
 	// and takes all undelivered messages, oldest first, marking them
 	// delivered. If there are none, it sets the job to finishing and returns
-	// closed=true. The caller must only call it while the agent is idle.
-	NextMessages(ctx context.Context, jobID int64) (msgs []job.Message, closed bool, err error)
+	// ErrJobClosed. The caller must only call it while the agent is idle.
+	NextMessages(ctx context.Context, jobID int64) ([]job.Message, error)
 
 	// FinishJob records the outcome of a running or finishing job (else
 	// ErrLeaseLost), sets finished_at, and marks any undelivered messages

@@ -12,6 +12,7 @@ go_library(
         "//internal/agent",
         "//internal/job",
         "//internal/sandbox",
+        "//internal/storage",
     ],
 )
 
@@ -28,5 +29,6 @@ go_test(
         "//internal/job",
         "//internal/sandbox",
         "//internal/sandbox/local",
+        "//internal/storage",
     ],
 )

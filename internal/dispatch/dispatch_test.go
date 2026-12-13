@@ -85,8 +85,8 @@ func (s *fakeStore) Heartbeat(ctx context.Context, id int64) error {
 	return nil
 }
 
-func (s *fakeStore) NextMessages(context.Context, int64) ([]job.Message, bool, error) {
-	return nil, false, errors.New("unexpected NextMessages")
+func (s *fakeStore) NextMessages(context.Context, int64) ([]job.Message, error) {
+	return nil, errors.New("unexpected NextMessages")
 }
 
 func (s *fakeStore) FinishJob(ctx context.Context, id int64, o job.Outcome) error {

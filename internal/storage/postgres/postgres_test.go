@@ -128,7 +128,10 @@ func claimJob(t *testing.T, s *Store) job.Job {
 
 func takeMessages(t *testing.T, s *Store, jobID int64) ([]string, bool) {
 	t.Helper()
-	msgs, closed, err := s.NextMessages(context.Background(), jobID)
+	msgs, err := s.NextMessages(context.Background(), jobID)
+	if errors.Is(err, storage.ErrJobClosed) {
+		return nil, true
+	}
 	if err != nil {
 		t.Fatalf("NextMessages(%d): %v", jobID, err)
 	}
@@ -136,7 +139,7 @@ func takeMessages(t *testing.T, s *Store, jobID int64) ([]string, bool) {
 	for i, m := range msgs {
 		bodies[i] = m.Body
 	}
-	return bodies, closed
+	return bodies, false
 }
 
 // backdateHeartbeat makes a running job's lease stale.
@@ -391,7 +394,7 @@ func TestStaleLeaseHandsOffUndelivered(t *testing.T) {
 	if err := s.Heartbeat(ctx, old.ID); !errors.Is(err, storage.ErrLeaseLost) {
 		t.Errorf("Heartbeat(expired) = %v; want ErrLeaseLost", err)
 	}
-	if _, _, err := s.NextMessages(ctx, old.ID); !errors.Is(err, storage.ErrLeaseLost) {
+	if _, err := s.NextMessages(ctx, old.ID); !errors.Is(err, storage.ErrLeaseLost) {
 		t.Errorf("NextMessages(expired) = %v; want ErrLeaseLost", err)
 	}
 	if err := s.FinishJob(ctx, old.ID, job.Outcome{Status: job.StatusDone}); !errors.Is(err, storage.ErrLeaseLost) {
@@ -530,7 +533,7 @@ func TestNextMessages(t *testing.T) {
 	if st := queryJobStatus(t, s, j.ID); st != "finishing" {
 		t.Fatalf("status = %q; want finishing", st)
 	}
-	if _, _, err := s.NextMessages(ctx, j.ID); !errors.Is(err, storage.ErrLeaseLost) {
+	if _, err := s.NextMessages(ctx, j.ID); !errors.Is(err, storage.ErrLeaseLost) {
 		t.Errorf("NextMessages(finishing) = %v; want ErrLeaseLost", err)
 	}
 
@@ -551,7 +554,7 @@ func TestNextMessages(t *testing.T) {
 func TestNextMessagesLeaseLost(t *testing.T) {
 	s := openTestStore(t)
 	queued := submitMessage(t, s, 1, "m1", "")
-	if _, _, err := s.NextMessages(context.Background(), queued.JobID); !errors.Is(err, storage.ErrLeaseLost) {
+	if _, err := s.NextMessages(context.Background(), queued.JobID); !errors.Is(err, storage.ErrLeaseLost) {
 		t.Errorf("NextMessages(queued) = %v; want ErrLeaseLost", err)
 	}
 	if got := queryInt(t, s, "SELECT count(*) FROM job_messages WHERE delivered_at IS NOT NULL"); got != 0 {
@@ -716,14 +719,13 @@ func TestNextMessagesWaitsForSubmit(t *testing.T) {
 		t.Fatal(err)
 	}
 	type result struct {
-		msgs   []job.Message
-		closed bool
-		err    error
+		msgs []job.Message
+		err  error
 	}
 	done := make(chan result, 1)
 	go func() {
-		msgs, closed, err := s.NextMessages(ctx, j.ID)
-		done <- result{msgs, closed, err}
+		msgs, err := s.NextMessages(ctx, j.ID)
+		done <- result{msgs, err}
 	}()
 	waitForLockWaiters(t, s, 1)
 	if err := tx.Commit(ctx); err != nil {
@@ -731,8 +733,8 @@ func TestNextMessagesWaitsForSubmit(t *testing.T) {
 	}
 
 	res := receiveWithin(t, done)
-	if res.err != nil || res.closed || len(res.msgs) != 1 || res.msgs[0].Body != "m2" {
-		t.Fatalf("NextMessages = %+v, closed %v, %v; want [m2]", res.msgs, res.closed, res.err)
+	if res.err != nil || len(res.msgs) != 1 || res.msgs[0].Body != "m2" {
+		t.Fatalf("NextMessages = %+v, %v; want [m2]", res.msgs, res.err)
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/ansg191/claude-copilot/internal/agent"
 	"github.com/ansg191/claude-copilot/internal/job"
 	"github.com/ansg191/claude-copilot/internal/sandbox"
+	"github.com/ansg191/claude-copilot/internal/storage"
 )
 
 // Options holds credentials and settings. The runner builds the env for each
@@ -31,12 +32,12 @@ type Options struct {
 	BotUsername     string
 }
 
-// Inbox is the part of storage the runner needs. It is defined here, at the
-// consumer, so runner does not import storage; storage.Store satisfies it.
+// Inbox is the part of storage the runner needs. storage.Store satisfies it.
 type Inbox interface {
 	// NextMessages takes the job's undelivered messages, or moves the job to
-	// finishing and reports closed when there are none. See storage.Store.
-	NextMessages(ctx context.Context, jobID int64) (msgs []job.Message, closed bool, err error)
+	// finishing and returns storage.ErrJobClosed when there are none. See
+	// storage.Store.
+	NextMessages(ctx context.Context, jobID int64) ([]job.Message, error)
 }
 
 // Runner runs jobs.
@@ -108,12 +109,12 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 		return job.Outcome{}, err
 	}
 
-	msgs, closed, err := r.inbox.NextMessages(ctx, j.ID)
+	msgs, err := r.inbox.NextMessages(ctx, j.ID)
+	if errors.Is(err, storage.ErrJobClosed) {
+		return job.Outcome{Status: job.StatusDone}, nil
+	}
 	if err != nil {
 		return job.Outcome{}, fmt.Errorf("runner: next messages: %w", err)
-	}
-	if closed {
-		return job.Outcome{Status: job.StatusDone}, nil
 	}
 	if len(msgs) == 0 {
 		return job.Outcome{}, errors.New("runner: next messages: none and not closed")
@@ -147,11 +148,8 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 		if err != nil {
 			return job.Outcome{}, fmt.Errorf("runner: await turn: %w", preferCause(ctx, err))
 		}
-		msgs, closed, err := r.inbox.NextMessages(ctx, j.ID)
-		if err != nil {
-			return job.Outcome{}, fmt.Errorf("runner: next messages: %w", err)
-		}
-		if closed {
+		msgs, err := r.inbox.NextMessages(ctx, j.ID)
+		if errors.Is(err, storage.ErrJobClosed) {
 			// The last turn already finished (and replied on GitLab), so a
 			// Close failure is logged, not allowed to discard its outcome.
 			cctx, cancel := context.WithTimeout(ctx, closeTimeout)
@@ -160,6 +158,9 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 			}
 			cancel()
 			return makeOutcome(res, r.opts.AnthropicAPIKey, r.opts.GitLabToken, r.opts.GitLabMCPToken), nil
+		}
+		if err != nil {
+			return job.Outcome{}, fmt.Errorf("runner: next messages: %w", err)
 		}
 		if len(msgs) == 0 {
 			return job.Outcome{}, errors.New("runner: next messages: none and not closed")

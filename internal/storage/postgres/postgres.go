@@ -322,8 +322,8 @@ func (s *Store) Heartbeat(ctx context.Context, jobID int64) error {
 }
 
 // NextMessages returns the job's new messages, oldest first. If there are
-// none, it marks the job finishing and returns closed = true.
-func (s *Store) NextMessages(ctx context.Context, jobID int64) ([]job.Message, bool, error) {
+// none, it marks the job finishing and returns storage.ErrJobClosed.
+func (s *Store) NextMessages(ctx context.Context, jobID int64) ([]job.Message, error) {
 	var msgs []job.Message
 
 	err := s.runTx(ctx, func(q *sqlcdb.Queries) error {
@@ -345,6 +345,8 @@ func (s *Store) NextMessages(ctx context.Context, jobID int64) ([]job.Message, b
 			if err := q.SetFinishing(ctx, jobID); err != nil {
 				return fmt.Errorf("set finishing: %w", err)
 			}
+			// Return nil here, not ErrJobClosed: an error would roll back
+			// SetFinishing.
 			return nil
 		}
 
@@ -363,14 +365,18 @@ func (s *Store) NextMessages(ctx context.Context, jobID int64) ([]job.Message, b
 	})
 
 	if errors.Is(err, storage.ErrLeaseLost) {
-		return nil, false, err
+		return nil, err
 	}
 
 	if err != nil {
-		return nil, false, fmt.Errorf("postgres: next messages: %w", err)
+		return nil, fmt.Errorf("postgres: next messages: %w", err)
 	}
 
-	return msgs, len(msgs) == 0, nil
+	if len(msgs) == 0 {
+		return nil, storage.ErrJobClosed
+	}
+
+	return msgs, nil
 }
 
 // FinishJob rejects any status other than done or failed, so a job never

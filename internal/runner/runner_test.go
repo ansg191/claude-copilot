@@ -18,6 +18,7 @@ import (
 	"github.com/ansg191/claude-copilot/internal/agent"
 	"github.com/ansg191/claude-copilot/internal/job"
 	"github.com/ansg191/claude-copilot/internal/sandbox"
+	"github.com/ansg191/claude-copilot/internal/storage"
 )
 
 const (
@@ -252,6 +253,7 @@ func (p *fakeProc) checkKilled() bool {
 }
 
 // inboxStep is one scripted NextMessages answer. before, if set, runs first.
+// closed makes NextMessages return storage.ErrJobClosed.
 type inboxStep struct {
 	msgs   []job.Message
 	closed bool
@@ -267,20 +269,23 @@ type fakeInbox struct {
 	calls int
 }
 
-func (f *fakeInbox) NextMessages(ctx context.Context, jobID int64) ([]job.Message, bool, error) {
+func (f *fakeInbox) NextMessages(ctx context.Context, jobID int64) ([]job.Message, error) {
 	f.mu.Lock()
 	n := f.calls
 	f.calls++
 	f.mu.Unlock()
 	if n >= len(f.steps) {
 		f.t.Errorf("unexpected NextMessages call %d", n+1)
-		return nil, false, errors.New("no more steps")
+		return nil, errors.New("no more steps")
 	}
 	s := f.steps[n]
 	if s.before != nil {
 		s.before()
 	}
-	return s.msgs, s.closed, s.err
+	if s.closed {
+		return nil, storage.ErrJobClosed
+	}
+	return s.msgs, s.err
 }
 
 func (f *fakeInbox) countCalls() int {
