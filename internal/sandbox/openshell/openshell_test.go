@@ -9,7 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -109,13 +109,15 @@ func runTests(m *testing.M) int {
 	// shares it with its VM.
 	dir, err := os.MkdirTemp("/tmp", "openshell-test-")
 	if err != nil {
-		log.Fatal(err)
+		slog.Error("make temp dir", "err", err)
+		os.Exit(1)
 	}
 	defer removeDir(ctx, dir)
 
 	ports, err := findFreePorts(3)
 	if err != nil {
-		log.Fatal(err)
+		slog.Error("find free ports", "err", err)
+		os.Exit(1)
 	}
 	issuerPort, gatewayPort, healthPort := ports[0], ports[1], ports[2]
 	gatewayAddr = fmt.Sprintf("127.0.0.1:%d", gatewayPort)
@@ -124,7 +126,7 @@ func runTests(m *testing.M) int {
 	sandboxLabel = "claude-copilot-test-" + strings.ToLower(rand.Text()[:8])
 
 	if err := generateCerts(ctx, dir); err != nil {
-		log.Printf("generate gateway certificates: %v", err)
+		slog.Error("generate gateway certificates", "err", err)
 		return 1
 	}
 
@@ -133,7 +135,7 @@ func runTests(m *testing.M) int {
 		defer terminate(oidcServer)
 	}
 	if err != nil {
-		log.Printf("start OIDC issuer: %v", err)
+		slog.Error("start OIDC issuer", "err", err)
 		return 1
 	}
 
@@ -143,23 +145,23 @@ func runTests(m *testing.M) int {
 	}
 	defer removeSandboxContainers(ctx)
 	if err != nil {
-		log.Printf("start gateway: %v", err)
+		slog.Error("start gateway", "err", err)
 		return 1
 	}
 
 	if err := createTemplate(ctx); err != nil {
-		log.Printf("create template: %v", err)
+		slog.Error("create template", "err", err)
 		return 1
 	}
 
 	echo, err := startEcho()
 	if err != nil {
-		log.Printf("start echo server: %v", err)
+		slog.Error("start echo server", "err", err)
 		return 1
 	}
 	defer echo.Close()
 	if err := importProfiles(ctx); err != nil {
-		log.Printf("import profiles: %v", err)
+		slog.Error("import profiles", "err", err)
 		return 1
 	}
 	return m.Run()
@@ -459,7 +461,7 @@ func importProfiles(ctx context.Context) error {
 // terminate stops and removes ctr, logging any error.
 func terminate(ctr testcontainers.Container) {
 	if err := testcontainers.TerminateContainer(ctr); err != nil {
-		log.Printf("remove container: %v", err)
+		slog.Error("remove container", "err", err)
 	}
 }
 
@@ -468,7 +470,7 @@ func terminate(ctr testcontainers.Container) {
 func removeSandboxContainers(ctx context.Context) {
 	cli, err := testcontainers.NewDockerClientWithOpts(ctx)
 	if err != nil {
-		log.Printf("remove sandbox containers: %v", err)
+		slog.Error("remove sandbox containers", "err", err)
 		return
 	}
 	defer cli.Close()
@@ -476,22 +478,22 @@ func removeSandboxContainers(ctx context.Context) {
 	filter := make(client.Filters).Add("label", "openshell.ai/sandbox-namespace="+sandboxLabel)
 	containers, err := cli.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: filter})
 	if err != nil {
-		log.Printf("list sandbox containers: %v", err)
+		slog.Error("list sandbox containers", "err", err)
 	} else {
 		for _, c := range containers.Items {
 			if _, err := cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true}); err != nil {
-				log.Printf("remove sandbox container %s: %v", c.ID, err)
+				slog.Error("remove sandbox container", "id", c.ID, "err", err)
 			}
 		}
 	}
 	volumes, err := cli.VolumeList(ctx, client.VolumeListOptions{Filters: filter})
 	if err != nil {
-		log.Printf("list sandbox volumes: %v", err)
+		slog.Error("list sandbox volumes", "err", err)
 		return
 	}
 	for _, v := range volumes.Items {
 		if _, err := cli.VolumeRemove(ctx, v.Name, client.VolumeRemoveOptions{Force: true}); err != nil {
-			log.Printf("remove sandbox volume %s: %v", v.Name, err)
+			slog.Error("remove sandbox volume", "volume", v.Name, "err", err)
 		}
 	}
 }
@@ -508,10 +510,10 @@ func removeDir(ctx context.Context, dir string) {
 		terminate(ctr)
 	}
 	if err != nil {
-		log.Printf("empty %s: %v", dir, err)
+		slog.Error("empty dir", "dir", dir, "err", err)
 	}
 	if err := os.RemoveAll(dir); err != nil {
-		log.Printf("remove %s: %v", dir, err)
+		slog.Error("remove dir", "dir", dir, "err", err)
 	}
 }
 

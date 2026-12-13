@@ -11,6 +11,7 @@ import (
 
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 
+	"github.com/ansg191/claude-copilot/internal/logging"
 	"github.com/ansg191/claude-copilot/internal/storage"
 	"github.com/ansg191/claude-copilot/internal/trigger"
 )
@@ -70,7 +71,17 @@ func NewHandler(secret, botUsername string, s storage.Store, checker TriggerChec
 // A delivery that passes steps 1-3 gets 202, ignored or not, unless the
 // check or storing its message fails (500, so GitLab redelivers it).
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	deliveryID := r.Header.Get("webhook-id")
+	if deliveryID == "" {
+		deliveryID = r.Header.Get("Idempotency-Key")
+	}
+	kind := gitlab.HookEventType(r)
+	ctx := logging.AddAttrs(r.Context(), "delivery_id", deliveryID, "event", kind)
+	log := logging.Get(ctx)
+	log.Debug("webhook: received", "remote_addr", r.RemoteAddr, "method", r.Method)
+
 	if r.Method != http.MethodPost {
+		log.Warn("webhook: rejected: method not allowed", "method", r.Method)
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -78,6 +89,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	token := r.Header.Get("X-Gitlab-Token")
 	if h.secret == "" || subtle.ConstantTimeCompare([]byte(token), []byte(h.secret)) != 1 {
+		log.Warn("webhook: rejected: wrong or missing X-Gitlab-Token", "remote_addr", r.RemoteAddr)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -87,15 +99,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			log.Warn("webhook: rejected: body too large", "max_bytes", maxBodyBytes)
 			http.Error(w, "body too large", http.StatusRequestEntityTooLarge)
 			return
 		}
+		log.Warn("webhook: rejected: read body", "err", err)
 		http.Error(w, "read body", http.StatusBadRequest)
 		return
 	}
 
-	kind := gitlab.HookEventType(r)
 	if !handledEvents[kind] {
+		log.Debug("webhook: ignored: event kind is not handled")
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
@@ -105,34 +119,52 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Acknowledge: repeated 4xx responses can get GitLab to auto-disable
 		// the hook, and a payload we can't parse is not the sender's fault
 		// (e.g. a noteable_type value this client-go version doesn't know).
-		slog.Warn("webhook: parse event", "kind", kind, "err", err)
+		log.Warn("webhook: ignored: parse event", "err", err, "body_bytes", len(body))
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
 
-	if j, m, ok := trigger.DetectJob(event, h.botUsername); ok {
-		allowed, err := h.checker.CanTrigger(r.Context(), j.Target.ProjectID, m.Author)
-		if err != nil {
-			slog.Error("webhook: check author", "project", j.Target.ProjectID, "author", m.Author, "err", err)
-			http.Error(w, "check author", http.StatusInternalServerError)
-			return
-		}
-		if !allowed {
-			slog.Info("webhook: author may not trigger the bot", "project", j.Target.ProjectID, "author", m.Author)
-			w.WriteHeader(http.StatusAccepted)
-			return
-		}
-
-		deliveryID := r.Header.Get("webhook-id")
-		if deliveryID == "" {
-			deliveryID = r.Header.Get("Idempotency-Key")
-		}
-		if _, err := h.store.SubmitMessage(r.Context(), j, m, deliveryID); err != nil {
-			slog.Error("webhook: submit message", "delivery_id", deliveryID, "err", err)
-			http.Error(w, "submit message", http.StatusInternalServerError)
-			return
-		}
+	j, m, ok := trigger.DetectJob(event, h.botUsername)
+	if !ok {
+		log.Debug("webhook: ignored: event does not address the bot")
+		w.WriteHeader(http.StatusAccepted)
+		return
 	}
 
+	log = log.With("target", j.Target, "author", m.Author, "reason", m.Reason)
+	log.Debug("webhook: event addresses the bot", "note_id", m.NoteID, "discussion_id", m.DiscussionID)
+
+	allowed, err := h.checker.CanTrigger(ctx, j.Target.ProjectID, m.Author)
+	if err != nil {
+		log.Error("webhook: check author", "err", err)
+		http.Error(w, "check author", http.StatusInternalServerError)
+		return
+	}
+	if !allowed {
+		log.Info("webhook: ignored: author may not trigger the bot")
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+
+	res, err := h.store.SubmitMessage(ctx, j, m, deliveryID)
+	if err != nil {
+		log.Error("webhook: submit message", "err", err)
+		http.Error(w, "submit message", http.StatusInternalServerError)
+		return
+	}
+	logSubmitResult(log, res)
+
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// logSubmitResult logs what storing a message did with it.
+func logSubmitResult(log *slog.Logger, res storage.SubmitResult) {
+	switch {
+	case res.Duplicate:
+		log.Info("webhook: ignored: delivery already stored")
+	case res.CreatedJob:
+		log.Info("webhook: queued a new job", "job", res.JobID)
+	default:
+		log.Info("webhook: added a message to an active job", "job", res.JobID)
+	}
 }

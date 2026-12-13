@@ -9,6 +9,7 @@ go_library(
     importpath = "github.com/ansg191/claude-copilot/internal/sandbox/openshell",
     visibility = ["//:__subpackages__"],
     deps = [
+        "//internal/logging",
         "//internal/sandbox",
         "@com_github_ai_openshell_sdk_go//openshell/v1:openshell",
         "@com_github_ai_openshell_sdk_go//openshell/v1/oidc",

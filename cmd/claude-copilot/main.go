@@ -7,7 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -17,6 +17,7 @@ import (
 	"github.com/ansg191/claude-copilot/internal/config"
 	"github.com/ansg191/claude-copilot/internal/dispatch"
 	"github.com/ansg191/claude-copilot/internal/gitlabadmin"
+	"github.com/ansg191/claude-copilot/internal/logging"
 	"github.com/ansg191/claude-copilot/internal/runner"
 	"github.com/ansg191/claude-copilot/internal/sandbox"
 	"github.com/ansg191/claude-copilot/internal/sandbox/docker"
@@ -33,28 +34,36 @@ func main() {
 
 	cfg, err := config.Load()
 	if err != nil {
-		log.Fatalf("load config: %v", err)
+		exitWithError("load config", err)
 	}
+
+	// Set the logger up first, so everything after logs in the right format.
+	logger, err := logging.New(os.Stderr, cfg.LogLevel, cfg.LogFormat)
+	if err != nil {
+		exitWithError("set up logging", err)
+	}
+	slog.SetDefault(logger)
+	logConfig(cfg)
 
 	store, err := postgres.Open(ctx, cfg.DatabaseURL, cfg.LeaseTimeout)
 	if err != nil {
-		log.Fatalf("open database: %v", err)
+		exitWithError("open database", err)
 	}
 	defer func() { _ = store.Close() }()
 	if err := store.Migrate(ctx); err != nil {
-		log.Fatalf("migrate database: %v", err)
+		exitWithError("migrate database", err)
 	}
 
 	sandboxes, err := newSandboxProvider(ctx, cfg.SandboxKind)
 	if err != nil {
-		log.Fatalf("create sandbox provider: %v", err)
+		exitWithError("create sandbox provider", err)
 	}
 
 	claude := agent.NewClaudeCode(cfg.ClaudeCommand, cfg.Model, cfg.MaxTurns)
 	// Each job token must outlive the longest job.
 	admin, err := gitlabadmin.NewClient(cfg.GitLabURL, cfg.GitLabAdminToken, cfg.BotUsername, cfg.MaxJobDuration)
 	if err != nil {
-		log.Fatalf("create GitLab admin client: %v", err)
+		exitWithError("create GitLab admin client", err)
 	}
 	run := runner.NewRunner(sandboxes, claude, store, admin, runner.Options{
 		GitLabMCPURL:     cfg.GitLabMCPURL,
@@ -74,16 +83,53 @@ func main() {
 	// workers observe the same ctx.
 	go func() {
 		<-ctx.Done()
+		slog.Info("shutting down: no new webhooks; waiting for running jobs")
 		stop() // a second signal force-exits while workers drain
 		_ = srv.Shutdown(context.Background())
 	}()
 
-	log.Printf("listening on %s", cfg.ListenAddr)
+	slog.Info("listening for webhooks", "addr", cfg.ListenAddr)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatal(err)
+		exitWithError("serve webhooks", err)
 	}
 	// Let in-flight jobs record their outcome before exiting.
 	dispatcher.Wait()
+	slog.Info("stopped")
+}
+
+// exitWithError logs msg and err, then exits with status 1.
+func exitWithError(msg string, err error) {
+	slog.Error(msg, "err", err)
+	os.Exit(1)
+}
+
+// logConfig logs the settings the service runs with. Secrets are left out:
+// it only says whether each one is set.
+func logConfig(cfg config.Config) {
+	slog.Info("starting claude-copilot",
+		"listen_addr", cfg.ListenAddr,
+		"gitlab_url", cfg.GitLabURL,
+		"gitlab_mcp_url", cfg.GitLabMCPURL,
+		"bot_username", cfg.BotUsername,
+		"sandbox_kind", cfg.SandboxKind,
+		"model", cfg.Model,
+		"max_turns", cfg.MaxTurns,
+		"workers", cfg.Workers,
+		"poll_interval", cfg.PollInterval,
+		"lease_timeout", cfg.LeaseTimeout,
+		"max_job_duration", cfg.MaxJobDuration,
+		"log_level", cfg.LogLevel,
+		"has_gitlab_admin_token", cfg.GitLabAdminToken != "",
+		"has_webhook_secret", cfg.WebhookSecret != "",
+		"has_anthropic_api_key", cfg.AnthropicAPIKey != "",
+		"has_claude_oauth_token", cfg.ClaudeOAuthToken != "",
+	)
+	if cfg.WebhookSecret == "" {
+		slog.Warn("WEBHOOK_SECRET is not set: every webhook will be rejected")
+	}
+	if cfg.AnthropicAPIKey == "" && cfg.ClaudeOAuthToken == "" {
+		slog.Warn("neither ANTHROPIC_API_KEY nor CLAUDE_CODE_OAUTH_TOKEN is set: Claude Code may fail to log in")
+	}
 }
 
 // newSandboxProvider builds the sandbox provider named by kind. This is the

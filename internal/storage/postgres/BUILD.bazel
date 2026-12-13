@@ -41,6 +41,7 @@ go_library(
     deps = [
         ":sqlcdb",
         "//internal/job",
+        "//internal/logging",
         "//internal/storage",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

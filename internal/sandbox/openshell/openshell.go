@@ -26,6 +26,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
 
+	"github.com/ansg191/claude-copilot/internal/logging"
 	"github.com/ansg191/claude-copilot/internal/sandbox"
 )
 
@@ -244,6 +245,8 @@ func (p *Provider) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandb
 		p.cleanUp(name, providers)
 		return nil, fmt.Errorf("create sandbox: %w", err)
 	}
+	logging.Get(ctx).Info("openshell sandbox: created", "sandbox", name, "providers", providers,
+		"workspace", p.workspace, "template", p.template)
 	return &openshellSandbox{provider: p, name: name, providers: providers}, nil
 }
 
@@ -395,5 +398,6 @@ func (s *openshellSandbox) Destroy(ctx context.Context) error {
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("destroy sandbox: %w", err)
 	}
+	logging.Get(ctx).Debug("openshell sandbox: deleted", "sandbox", s.name, "providers", s.providers)
 	return nil
 }

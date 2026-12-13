@@ -25,6 +25,7 @@ import (
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
 
+	"github.com/ansg191/claude-copilot/internal/logging"
 	"github.com/ansg191/claude-copilot/internal/sandbox"
 )
 
@@ -115,6 +116,7 @@ func (p *Provider) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandb
 	if err != nil {
 		return nil, fmt.Errorf("create sandbox volume: %w", err)
 	}
+	logging.Get(ctx).Info("docker sandbox: created volume", "volume", res.Volume.Name, "image", p.cfg.Image)
 	return &dockerSandbox{
 		cli:        p.cli,
 		cfg:        p.cfg,
@@ -286,6 +288,7 @@ func (s *dockerSandbox) Destroy(ctx context.Context) error {
 	if err != nil && !cerrdefs.IsNotFound(err) {
 		errs = append(errs, fmt.Errorf("remove sandbox volume: %w", err))
 	}
+	logging.Get(ctx).Debug("docker sandbox: removed", "volume", s.volume, "containers", len(ids))
 	return errors.Join(errs...)
 }
 

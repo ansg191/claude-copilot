@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/ansg191/claude-copilot/internal/sandbox/docker",
     visibility = ["//:__subpackages__"],
     deps = [
+        "//internal/logging",
         "//internal/sandbox",
         "@com_github_containerd_errdefs//:errdefs",
         "@com_github_moby_moby_api//pkg/stdcopy",

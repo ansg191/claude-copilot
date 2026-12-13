@@ -18,6 +18,7 @@ import (
 	"github.com/ansg191/claude-copilot/internal/agent"
 	"github.com/ansg191/claude-copilot/internal/gitlabadmin"
 	"github.com/ansg191/claude-copilot/internal/job"
+	"github.com/ansg191/claude-copilot/internal/logging"
 	"github.com/ansg191/claude-copilot/internal/sandbox"
 	"github.com/ansg191/claude-copilot/internal/storage"
 )
@@ -112,39 +113,58 @@ const (
 // is destroyed and then the token revoked on every path, with a context
 // detached from ctx's cancellation. A failed revoke is only logged: the
 // token still expires on its own.
+//
+// Each step is logged with ctx's logger, with the job's token and the Claude
+// credentials hidden (logging.HideSecrets).
 func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
+	start := time.Now()
 	token, err := r.tokens.CreateJobToken(ctx, "claude-copilot-job-"+strconv.FormatInt(j.ID, 10), j.Target.ProjectID, j.Author)
 	if err != nil {
 		return job.Outcome{}, fmt.Errorf("runner: create token: %w", err)
 	}
+	// Nothing logged for this job may show its secrets, whatever Claude does.
+	ctx = logging.HideSecrets(ctx, token.Value, r.opts.AnthropicAPIKey, r.opts.ClaudeOAuthToken)
+	log := logging.Get(ctx)
+	log.Info("runner: created job token", "token_id", token.ID, "took", time.Since(start))
+
 	// Deferred first, so it runs last: after the session is killed and the
 	// sandbox destroyed, nothing is left that could use the token.
 	defer func() {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
 		defer cancel()
 		if err := r.tokens.RevokeToken(rctx, token.ID); err != nil {
-			slog.Error("runner: revoke token", "job", j.ID, "token", token.ID, "err", err)
+			log.Error("runner: revoke token", "token_id", token.ID, "err", err)
+			return
 		}
+		log.Debug("runner: revoked job token", "token_id", token.ID)
 	}()
 
+	start = time.Now()
 	sb, err := r.sandboxes.Create(ctx, sandbox.Spec{Secrets: r.makeSecrets(token.Value)})
 	if err != nil {
 		return job.Outcome{}, fmt.Errorf("runner: create sandbox: %w", err)
 	}
+	log.Info("runner: created sandbox", "took", time.Since(start))
 	defer func() {
 		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), destroyTimeout)
 		defer cancel()
+		start := time.Now()
 		if err := sb.Destroy(dctx); err != nil {
-			slog.Error("runner: destroy sandbox", "job", j.ID, "err", err)
+			log.Error("runner: destroy sandbox", "err", err)
+			return
 		}
+		log.Debug("runner: destroyed sandbox", "took", time.Since(start))
 	}()
 
+	start = time.Now()
 	if err := cloneRepo(ctx, sb, j, token.Value); err != nil {
 		return job.Outcome{}, err
 	}
+	log.Info("runner: cloned repo", "clone_url", j.CloneURL, "ref", j.Ref, "took", time.Since(start))
 
 	msgs, err := r.inbox.NextMessages(ctx, j.ID)
 	if errors.Is(err, storage.ErrJobClosed) {
+		log.Info("runner: no messages to answer; job done")
 		return job.Outcome{Status: job.StatusDone}, nil
 	}
 	if err != nil {
@@ -158,6 +178,7 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 	// every early return. After a clean Close it is a no-op.
 	sessCtx, kill := context.WithCancel(ctx)
 	defer kill()
+	log.Info("runner: starting Claude Code session", "dir", repoDir)
 	sess, err := r.claude.Start(sessCtx, sb, agent.Request{
 		Dir:                repoDir,
 		AppendSystemPrompt: buildSystemPrompt(r.opts.BotUsername),
@@ -170,7 +191,10 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 	}
 
 	text := buildPrompt(j, msgs)
-	for {
+	for turn := 1; ; turn++ {
+		logMessages(log, turn, msgs)
+		log.Debug("runner: sending prompt", "turn", turn, "prompt", logging.Shorten(text, maxLoggedText))
+		turnStart := time.Now()
 		if err := sess.Send(ctx, text); err != nil {
 			return job.Outcome{}, fmt.Errorf("runner: send: %w", preferCause(ctx, err))
 		}
@@ -178,13 +202,16 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 		if err != nil {
 			return job.Outcome{}, fmt.Errorf("runner: await turn: %w", preferCause(ctx, err))
 		}
-		msgs, err := r.inbox.NextMessages(ctx, j.ID)
+		logTurn(log, turn, res, time.Since(turnStart))
+
+		msgs, err = r.inbox.NextMessages(ctx, j.ID)
 		if errors.Is(err, storage.ErrJobClosed) {
+			log.Info("runner: no new messages; closing session", "turns", turn)
 			// The last turn already finished (and replied on GitLab), so a
 			// Close failure is logged, not allowed to discard its outcome.
 			cctx, cancel := context.WithTimeout(ctx, closeTimeout)
 			if err := sess.Close(cctx); err != nil {
-				slog.Error("runner: close session", "job", j.ID, "err", err)
+				log.Error("runner: close session", "err", err)
 			}
 			cancel()
 			return makeOutcome(res, r.opts.AnthropicAPIKey, r.opts.ClaudeOAuthToken, token.Value), nil
@@ -197,6 +224,41 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 		}
 		text = buildFollowUp(msgs)
 	}
+}
+
+// maxLoggedText caps how much of a prompt, message or reply is logged.
+const maxLoggedText = 4000
+
+// logMessages logs the messages a turn answers: their IDs and reasons at
+// info, and where each came from at debug. Their text is in the prompt,
+// which RunJob logs at debug.
+func logMessages(log *slog.Logger, turn int, msgs []job.Message) {
+	ids := make([]int64, len(msgs))
+	reasons := make([]string, len(msgs))
+	for i, m := range msgs {
+		ids[i] = m.ID
+		reasons[i] = string(m.Reason)
+	}
+	log.Info("runner: delivering messages", "turn", turn, "count", len(msgs), "message_ids", ids, "reasons", reasons)
+
+	for _, m := range msgs {
+		log.Debug("runner: message",
+			"turn", turn, "message_id", m.ID, "reason", m.Reason, "author", m.Author,
+			"note_id", m.NoteID, "discussion_id", m.DiscussionID, "on_diff", m.DiffLine != nil)
+	}
+}
+
+// logTurn logs how a turn ended: as info if it succeeded, as a warning with
+// Claude's text if it failed.
+func logTurn(log *slog.Logger, turn int, res agent.Result, took time.Duration) {
+	log = log.With("turn", turn, "took", took, "subtype", res.Subtype,
+		"session_id", res.SessionID, "cost_usd", res.CostUSD)
+	if res.IsError {
+		log.Warn("runner: turn failed", "result", logging.Shorten(res.Text, maxLoggedText))
+		return
+	}
+	log.Info("runner: turn finished")
+	log.Debug("runner: turn result", "result", logging.Shorten(res.Text, maxLoggedText))
 }
 
 // makeSecrets returns the secrets for a job's sandbox: the job's GitLab
@@ -279,12 +341,15 @@ func cloneRepo(ctx context.Context, sb sandbox.Sandbox, j job.Job, token string)
 		return fmt.Errorf("runner: clone: %w", err)
 	}
 	env := makeGitEnv(nil, j.CloneURL, "")
+	log := logging.Get(ctx)
 	git := func(dir string, args ...string) error {
+		start := time.Now()
 		res, err := sandbox.Run(ctx, sb, sandbox.ExecRequest{
 			Args: append([]string{"git"}, args...),
 			Dir:  dir,
 			Env:  env,
 		})
+		log.Debug("runner: git", "args", args, "dir", dir, "exit_code", res.ExitCode, "err", err, "took", time.Since(start))
 		if err == nil && res.ExitCode == 0 {
 			return nil
 		}

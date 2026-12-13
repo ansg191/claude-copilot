@@ -9,6 +9,7 @@ go_library(
     importpath = "github.com/ansg191/claude-copilot/internal/sandbox/k8s",
     visibility = ["//:__subpackages__"],
     deps = [
+        "//internal/logging",
         "//internal/sandbox",
         "@com_github_go_logr_logr//:logr",
         "@io_k8s_client_go//tools/clientcmd",

@@ -7,9 +7,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -32,33 +33,39 @@ func main() {
 	parallel := flag.Int("parallel", 4, "run up to this many tests at once")
 	keep := flag.Bool("keep", false, "leave the stack running after the tests")
 	flag.Parse()
-	log.SetFlags(0)
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 
 	selected, err := selectTests(*run)
 	if err != nil {
-		log.Fatal(err)
+		exitWithError(err)
 	}
 	if *parallel < 1 {
-		log.Fatal("-parallel must be at least 1")
+		exitWithError(errors.New("-parallel must be at least 1"))
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	if err := loadImage(ctx, *load); err != nil {
-		log.Fatal(err)
+		exitWithError(err)
 	}
 	// `bazel run` starts the program in its runfiles; work in the source tree.
 	if dir := os.Getenv("BUILD_WORKSPACE_DIRECTORY"); dir != "" {
 		if err := os.Chdir(dir); err != nil {
-			log.Fatal(err)
+			exitWithError(err)
 		}
 	}
 
 	failed := runTests(ctx, selected, *parallel, *keep)
 	if failed > 0 {
-		log.Printf("FAIL: %d of %d tests failed", failed, len(selected))
+		slog.Error("FAIL", "failed", failed, "tests", len(selected))
 		os.Exit(1)
 	}
-	log.Print("PASS")
+	slog.Info("PASS", "tests", len(selected))
+}
+
+// exitWithError logs err and exits with status 1.
+func exitWithError(err error) {
+	slog.Error("integration tests could not run", "err", err)
+	os.Exit(1)
 }
 
 // selectTests returns the tests whose names match the regexp pattern.
@@ -91,7 +98,7 @@ func loadImage(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	log.Print("Loading the bot's image into Docker...")
+	slog.Info("loading the bot's image into Docker")
 	cmd := exec.CommandContext(ctx, path)
 	cmd.Env = append(os.Environ(), "RUNFILES_DIR="+self+".runfiles")
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
@@ -107,12 +114,13 @@ func loadImage(ctx context.Context, path string) error {
 func runTests(ctx context.Context, selected []tests.Test, parallel int, keep bool) int {
 	defer func() {
 		if keep {
-			log.Printf("The stack is still running; remove it with: docker compose --project-name %s down --volumes", stack.ComposeProject)
+			slog.Info("the stack is still running; remove it with docker compose down",
+				"command", "docker compose --project-name "+stack.ComposeProject+" down --volumes")
 			return
 		}
 		// Remove the stack even after Ctrl-C, which cancels ctx.
 		if err := stack.Stop(context.Background()); err != nil {
-			log.Print(err)
+			slog.Error("remove the stack", "err", err)
 		}
 	}()
 
@@ -120,7 +128,7 @@ func runTests(ctx context.Context, selected []tests.Test, parallel int, keep boo
 	// gets twice as many workers as tests run at once.
 	s, err := stack.Start(ctx, 2*parallel)
 	if err != nil {
-		log.Print(err)
+		slog.Error("start the stack", "err", err)
 		return len(selected)
 	}
 
@@ -130,7 +138,7 @@ func runTests(ctx context.Context, selected []tests.Test, parallel int, keep boo
 	slots := make(chan struct{}, parallel) // one per test running
 	for _, t := range selected {
 		if t.NeedsClaude && !hasClaude {
-			log.Printf("--- SKIP %s: needs ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN", t.Name)
+			slog.Warn("--- SKIP", "test", t.Name, "reason", "needs ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN")
 			continue
 		}
 
@@ -139,7 +147,7 @@ func runTests(ctx context.Context, selected []tests.Test, parallel int, keep boo
 		case <-ctx.Done():
 		}
 		if ctx.Err() != nil {
-			log.Print("Interrupted; skipping the remaining tests")
+			slog.Warn("interrupted; skipping the remaining tests")
 			break
 		}
 
@@ -156,7 +164,7 @@ func runTests(ctx context.Context, selected []tests.Test, parallel int, keep boo
 
 // runTest runs t, logs the result, and reports whether t passed.
 func runTest(ctx context.Context, t tests.Test, s *stack.Stack) bool {
-	log.Printf("=== RUN  %s", t.Name)
+	slog.Info("=== RUN", "test", t.Name)
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, testTimeout)
 	defer cancel()
@@ -168,9 +176,9 @@ func runTest(ctx context.Context, t tests.Test, s *stack.Stack) bool {
 
 	took := time.Since(start).Round(time.Second)
 	if err != nil {
-		log.Printf("--- FAIL %s (%s): %v", t.Name, took, err)
+		slog.Error("--- FAIL", "test", t.Name, "took", took, "err", err)
 		return false
 	}
-	log.Printf("--- PASS %s (%s)", t.Name, took)
+	slog.Info("--- PASS", "test", t.Name, "took", took)
 	return true
 }

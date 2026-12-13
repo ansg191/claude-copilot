@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -93,7 +93,8 @@ func TestMain(m *testing.M) {
 func runTests(m *testing.M) int {
 	dir, err := os.MkdirTemp("", "k8s-sandbox-test-")
 	if err != nil {
-		log.Fatal(err)
+		slog.Error("make temp dir", "err", err)
+		os.Exit(1)
 	}
 	defer os.RemoveAll(dir)
 
@@ -102,7 +103,7 @@ func runTests(m *testing.M) int {
 	name := "claude-copilot-test-" + strings.ToLower(rand.Text()[:8])
 	kind := cluster.NewProvider()
 
-	log.Printf("creating kind cluster %s", name)
+	slog.Info("creating kind cluster", "name", name)
 	err = kind.Create(name,
 		cluster.CreateWithKubeconfigPath(kubeconfigPath),
 		cluster.CreateWithWaitForReady(3*time.Minute),
@@ -110,26 +111,27 @@ func runTests(m *testing.M) int {
 		cluster.CreateWithDisplaySalutation(false),
 	)
 	if err != nil {
-		log.Fatalf("create kind cluster: %v", err)
+		slog.Error("create kind cluster", "err", err)
+		os.Exit(1)
 	}
 	defer func() {
 		if err := kind.Delete(name, kubeconfigPath); err != nil {
-			log.Printf("delete kind cluster %s: %v", name, err)
+			slog.Error("delete kind cluster", "name", name, "err", err)
 		}
 	}()
 
 	ctx := context.Background()
 	if err := installAgentSandbox(ctx); err != nil {
-		log.Printf("install agent-sandbox: %v", err)
+		slog.Error("install agent-sandbox", "err", err)
 		return 1
 	}
 	if err := createWarmPool(ctx); err != nil {
-		log.Printf("create warm pool: %v", err)
+		slog.Error("create warm pool", "err", err)
 		return 1
 	}
 	providerKubeconfigPath = filepath.Join(dir, "provider-kubeconfig")
 	if err := createServiceAccount(ctx, providerKubeconfigPath); err != nil {
-		log.Printf("create service account: %v", err)
+		slog.Error("create service account", "err", err)
 		return 1
 	}
 	return m.Run()

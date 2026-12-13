@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/ansg191/claude-copilot/internal/logging"
 	"github.com/ansg191/claude-copilot/internal/sandbox"
 )
 
@@ -130,21 +132,29 @@ func (c *ClaudeCode) buildArgs(req Request) []string {
 // process. Cancelling ctx kills the process (the sandbox's job) and makes
 // AwaitTurn return. Values in req.Env (8 bytes or longer) are redacted from
 // the stderr text embedded in errors.
+//
+// Every event Claude Code prints, and each line of its stderr, is logged
+// with ctx's logger (see logEvent).
 func (c *ClaudeCode) Start(ctx context.Context, sb sandbox.Sandbox, req Request) (*Session, error) {
+	log := logging.Get(ctx)
 	pr, pw := io.Pipe()
 	s := &Session{
-		stderr:   &tailBuffer{max: stderrTailSize},
-		notify:   make(chan struct{}, 1),
-		exited:   make(chan struct{}),
-		startCtx: ctx,
-		secrets:  collectSecrets(req.Env),
+		log:       log,
+		stderr:    &tailBuffer{max: stderrTailSize},
+		stderrLog: &lineLogger{log: log, msg: "agent: Claude Code stderr"},
+		notify:    make(chan struct{}, 1),
+		exited:    make(chan struct{}),
+		startCtx:  ctx,
+		secrets:   collectSecrets(req.Env),
 	}
+	log.Debug("agent: starting Claude Code", "command", c.command, "model", c.model,
+		"max_turns", c.maxTurns, "allowed_tools", req.AllowedTools, "dir", req.Dir)
 	proc, err := sb.Start(ctx, sandbox.StartRequest{
 		Args:   c.buildArgs(req),
 		Dir:    req.Dir,
 		Env:    req.Env,
 		Stdout: pw,
-		Stderr: s.stderr,
+		Stderr: io.MultiWriter(s.stderr, s.stderrLog),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("agent: start claude code: %w", err)
@@ -159,10 +169,12 @@ func (c *ClaudeCode) Start(ctx context.Context, sb sandbox.Sandbox, req Request)
 // while idle, then AwaitTurn. The caller must Close it or cancel Start's
 // ctx; otherwise the process and its goroutines live on.
 type Session struct {
-	proc     sandbox.Process
-	stderr   *tailBuffer
-	startCtx context.Context // Start's ctx; its cancellation ends the session
-	secrets  []string        // redacted from stderr in errors, longest first
+	proc      sandbox.Process
+	log       *slog.Logger
+	stderrLog *lineLogger // logs each line of stderr
+	stderr    *tailBuffer
+	startCtx  context.Context // Start's ctx; its cancellation ends the session
+	secrets   []string        // redacted from stderr in errors, longest first
 
 	mu     sync.Mutex
 	queue  []Result // decoded results not yet returned by AwaitTurn
@@ -180,6 +192,8 @@ type Session struct {
 func (s *Session) waitProcess(pw *io.PipeWriter) {
 	code, err := s.proc.Wait()
 	s.exitCode, s.waitErr = code, err
+	s.stderrLog.flush()
+	s.log.Debug("agent: Claude Code exited", "exit_code", code, "err", err)
 	close(s.exited)
 	_ = pw.Close() // a PipeWriter's Close always returns nil
 }
@@ -191,6 +205,7 @@ func (s *Session) decodeEvents(r io.Reader) {
 	br := bufio.NewReaderSize(r, 64<<10)
 	for {
 		line, err := br.ReadBytes('\n')
+		logEvent(s.log, line)
 		if res, ok := parseResult(line); ok {
 			s.mu.Lock()
 			s.queue = append(s.queue, res)
@@ -319,6 +334,7 @@ func (s *Session) Send(ctx context.Context, text string) error {
 	if _, err := s.proc.Write(line); err != nil {
 		return fmt.Errorf("agent: write user message: %w", err)
 	}
+	s.log.Debug("agent: sent user message", "bytes", len(line))
 	return nil
 }
 

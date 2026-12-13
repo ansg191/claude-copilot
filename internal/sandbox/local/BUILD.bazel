@@ -5,7 +5,10 @@ go_library(
     srcs = ["local.go"],
     importpath = "github.com/ansg191/claude-copilot/internal/sandbox/local",
     visibility = ["//:__subpackages__"],
-    deps = ["//internal/sandbox"],
+    deps = [
+        "//internal/logging",
+        "//internal/sandbox",
+    ],
 )
 
 go_test(

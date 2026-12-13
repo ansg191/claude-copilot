@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ansg191/claude-copilot/internal/logging"
 	"github.com/ansg191/claude-copilot/internal/sandbox"
 )
 
@@ -76,6 +77,7 @@ func (p *Provider) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandb
 		_ = os.RemoveAll(dir)
 		return nil, fmt.Errorf("create sandbox dir: %w", err)
 	}
+	logging.Get(ctx).Info("local sandbox: created dir", "dir", abs)
 	return &localSandbox{dir: abs, secrets: spec.Secrets, procs: map[*process]struct{}{}}, nil
 }
 

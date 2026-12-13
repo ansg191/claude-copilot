@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"sync/atomic"
 	"time"
@@ -17,6 +16,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	agentsandbox "sigs.k8s.io/agent-sandbox/clients/go/sandbox"
 
+	"github.com/ansg191/claude-copilot/internal/logging"
 	"github.com/ansg191/claude-copilot/internal/sandbox"
 )
 
@@ -106,7 +106,7 @@ func NewProvider(ctx context.Context, cfg Config) (*Provider, error) {
 		}
 	}
 
-	log := logr.FromSlogHandler(slog.Default().Handler())
+	log := logr.FromSlogHandler(logging.Get(ctx).Handler())
 	k8s, err := agentsandbox.NewK8sHelper(restConfig, log)
 	if err != nil {
 		return nil, fmt.Errorf("k8s sandbox: %w", err)
@@ -143,6 +143,8 @@ func (p *Provider) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandb
 	if err := sb.Open(ctx); err != nil {
 		return nil, fmt.Errorf("create sandbox: %w", err)
 	}
+	logging.Get(ctx).Info("k8s sandbox: claimed a sandbox from the warm pool",
+		"claim", sb.ClaimName(), "sandbox", sb.SandboxName(), "pod", sb.PodName())
 	return &k8sSandbox{sb: sb, secrets: spec.Secrets}, nil
 }
 
@@ -165,5 +167,6 @@ func (s *k8sSandbox) Destroy(ctx context.Context) error {
 	if err := s.sb.Close(ctx); err != nil {
 		return fmt.Errorf("destroy sandbox: %w", err)
 	}
+	logging.Get(ctx).Debug("k8s sandbox: deleted claim", "claim", s.sb.ClaimName())
 	return nil
 }

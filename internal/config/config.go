@@ -28,6 +28,8 @@ type Config struct {
 	PollInterval     time.Duration // POLL_INTERVAL, default 1s: idle wait between job claims
 	LeaseTimeout     time.Duration // LEASE_TIMEOUT, default 2m: a running job with no heartbeat this long is dead
 	MaxJobDuration   time.Duration // MAX_JOB_DURATION, default 1h: hard limit on one job
+	LogLevel         string        // LOG_LEVEL: debug, info, warn or error; default "info"
+	LogFormat        string        // LOG_FORMAT: text or json; default "text"
 }
 
 // Load reads the configuration from environment variables and applies
@@ -52,6 +54,8 @@ func Load() (Config, error) {
 		PollInterval:     getEnvDuration("POLL_INTERVAL", time.Second),
 		LeaseTimeout:     getEnvDuration("LEASE_TIMEOUT", 2*time.Minute),
 		MaxJobDuration:   getEnvDuration("MAX_JOB_DURATION", time.Hour),
+		LogLevel:         getEnvDefault("LOG_LEVEL", "info"),
+		LogFormat:        getEnvDefault("LOG_FORMAT", "text"),
 	}
 	mcpDefault := ""
 	if cfg.GitLabURL != "" {

@@ -493,6 +493,25 @@ _To be written._ Configuration will cover:
 - Which projects or groups the bot answers in.
 - Workspace sandboxing and resource limits.
 
+### Logs
+
+claude-copilot logs to stderr with Go's `log/slog`. `LOG_FORMAT` picks
+`text` (the default) or `json`. `LOG_LEVEL` picks how much:
+
+| Level | What is logged |
+| --- | --- |
+| `error` | Failures: a job that errored, a lost lease, a token that would not revoke. |
+| `warn` | Plus problems that do not stop the bot: rejected webhooks, failed jobs and turns, an MCP server that did not connect, a tool call that `--allowedTools` denied. |
+| `info` (default) | Plus each webhook that addresses the bot, each step of a job (token, sandbox, clone, every turn with its cost), and each tool call Claude makes. |
+| `debug` | Plus everything: ignored webhooks, each git command, every message and prompt, Claude's text and thinking, every tool's output, and Claude Code's stderr. |
+
+Every line logged for a job carries `job`, `target` and `author`, and lines
+from a worker carry `worker`, so `job=42` finds a job's whole story. Each
+job's GitLab token and the Claude credentials are replaced with `[REDACTED]`
+in every line, whatever Claude prints. Debug logs still hold the code and
+issue text Claude reads, so treat them as being as private as the projects
+the bot works in.
+
 ## Security
 
 claude-copilot executes code from the repositories it works on, and it acts

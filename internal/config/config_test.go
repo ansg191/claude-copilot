@@ -12,6 +12,7 @@ var envVars = []string{
 	"CLAUDE_CODE_OAUTH_TOKEN",
 	"CLAUDE_MODEL", "CLAUDE_MAX_TURNS", "CLAUDE_COMMAND", "SANDBOX_KIND",
 	"WORKERS", "POLL_INTERVAL", "LEASE_TIMEOUT", "MAX_JOB_DURATION",
+	"LOG_LEVEL", "LOG_FORMAT",
 }
 
 func TestEnvVarsCoverConfig(t *testing.T) {
@@ -52,6 +53,8 @@ func TestLoadDefaults(t *testing.T) {
 		PollInterval:   time.Second,
 		LeaseTimeout:   2 * time.Minute,
 		MaxJobDuration: time.Hour,
+		LogLevel:       "info",
+		LogFormat:      "text",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Load() = %+v, want %+v", got, want)
@@ -77,6 +80,8 @@ func TestLoadParsesEachVar(t *testing.T) {
 		"POLL_INTERVAL":           "250ms",
 		"LEASE_TIMEOUT":           "30s",
 		"MAX_JOB_DURATION":        "90m",
+		"LOG_LEVEL":               "debug",
+		"LOG_FORMAT":              "json",
 	})
 	want := Config{
 		ListenAddr:       "127.0.0.1:9000",
@@ -96,6 +101,8 @@ func TestLoadParsesEachVar(t *testing.T) {
 		PollInterval:     250 * time.Millisecond,
 		LeaseTimeout:     30 * time.Second,
 		MaxJobDuration:   90 * time.Minute,
+		LogLevel:         "debug",
+		LogFormat:        "json",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Load() = %+v, want %+v", got, want)

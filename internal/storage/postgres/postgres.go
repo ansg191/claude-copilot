@@ -25,6 +25,7 @@ import (
 	"github.com/pressly/goose/v3/lock"
 
 	"github.com/ansg191/claude-copilot/internal/job"
+	"github.com/ansg191/claude-copilot/internal/logging"
 	"github.com/ansg191/claude-copilot/internal/storage"
 	"github.com/ansg191/claude-copilot/internal/storage/postgres/sqlcdb"
 )
@@ -125,8 +126,16 @@ func (s *Store) Migrate(ctx context.Context) error {
 	// migrations have already run (or failed) by then.
 	defer func() { _ = p.Close() }()
 
-	if _, err := p.Up(ctx); err != nil {
+	results, err := p.Up(ctx)
+	if err != nil {
 		return fmt.Errorf("postgres: migrate: %w", err)
+	}
+	log := logging.Get(ctx)
+	for _, r := range results {
+		log.Info("postgres: applied migration", "version", r.Source.Version, "path", r.Source.Path, "took", r.Duration)
+	}
+	if len(results) == 0 {
+		log.Debug("postgres: database schema is up to date")
 	}
 	return nil
 }
@@ -149,6 +158,7 @@ func (s *Store) SubmitMessage(ctx context.Context, j job.Job, m job.Message, del
 // submitMessageTx is one attempt of SubmitMessage.
 func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, deliveryID string) (storage.SubmitResult, error) {
 	var res storage.SubmitResult
+	var expiredID int64 // a job this transaction expired, logged once it commits
 	did := pgtype.Text{String: deliveryID, Valid: deliveryID != ""}
 
 	kind, err := encodeTargetKind(j.Target.Kind)
@@ -158,6 +168,7 @@ func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, d
 
 	err = s.runTx(ctx, func(q *sqlcdb.Queries) error {
 		res = storage.SubmitResult{}
+		expiredID = 0
 
 		if did.Valid {
 			exists, err := q.DeliveryExists(ctx, did)
@@ -186,6 +197,9 @@ func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, d
 			expired, err := s.expireJob(ctx, q, active.ID)
 			if err != nil {
 				return err
+			}
+			if expired {
+				expiredID = active.ID
 			}
 			// A replacement, if any, is picked up by the insert/lock below.
 			found = !expired
@@ -266,7 +280,17 @@ func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, d
 		return storage.SubmitResult{}, fmt.Errorf("postgres: submit message: %w", err)
 	}
 
+	if expiredID != 0 {
+		logExpiredJob(ctx, expiredID)
+	}
 	return res, nil
+}
+
+// logExpiredJob logs that the job with the given ID was expired: its worker
+// stopped heartbeating, so it was failed and its unread messages moved to a
+// new job. Call it only after the transaction that expired it commits.
+func logExpiredJob(ctx context.Context, jobID int64) {
+	logging.Get(ctx).Warn("postgres: expired a job whose lease ran out", "expired_job", jobID)
 }
 
 // ClaimJob expires dead jobs, then takes the oldest queued job whose target
@@ -274,19 +298,25 @@ func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, d
 // when there is no such job.
 func (s *Store) ClaimJob(ctx context.Context) (job.Job, error) {
 	var (
-		row   sqlcdb.Job
-		found bool
+		row     sqlcdb.Job
+		found   bool
+		expired []int64 // jobs this transaction expired, logged once it commits
 	)
 
 	err := s.runTx(ctx, func(q *sqlcdb.Queries) error {
+		expired = nil
 		stale, err := q.ListStaleJobs(ctx, s.leaseTimeout)
 		if err != nil {
 			return fmt.Errorf("list stale jobs: %w", err)
 		}
 
 		for _, id := range stale {
-			if _, err := s.expireJob(ctx, q, id); err != nil {
+			ok, err := s.expireJob(ctx, q, id)
+			if err != nil {
 				return err
+			}
+			if ok {
+				expired = append(expired, id)
 			}
 		}
 
@@ -312,6 +342,10 @@ func (s *Store) ClaimJob(ctx context.Context) (job.Job, error) {
 
 	if err != nil {
 		return job.Job{}, fmt.Errorf("postgres: claim job: %w", err)
+	}
+
+	for _, id := range expired {
+		logExpiredJob(ctx, id)
 	}
 
 	if !found {

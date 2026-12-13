@@ -1,0 +1,18 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "logging",
+    srcs = [
+        "logging.go",
+        "secrets.go",
+    ],
+    importpath = "github.com/ansg191/claude-copilot/internal/logging",
+    visibility = ["//:__subpackages__"],
+)
+
+go_test(
+    name = "logging_test",
+    size = "small",
+    srcs = ["logging_test.go"],
+    embed = [":logging"],
+)

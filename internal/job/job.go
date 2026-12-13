@@ -1,6 +1,11 @@
 // Package job defines the unit of work the orchestrator queues and runs.
 package job
 
+import (
+	"log/slog"
+	"strconv"
+)
+
 // TargetKind says what kind of GitLab object a Target refers to.
 type TargetKind int
 
@@ -11,12 +16,32 @@ const (
 	TargetMergeRequest
 )
 
+// String returns "issue" or "merge_request".
+func (k TargetKind) String() string {
+	switch k {
+	case TargetIssue:
+		return "issue"
+	case TargetMergeRequest:
+		return "merge_request"
+	}
+	return "unknown(" + strconv.Itoa(int(k)) + ")"
+}
+
 // Target identifies the issue or merge request a job is about. It is the key
 // for the one-active-job-per-target invariant.
 type Target struct {
 	ProjectID int64
 	Kind      TargetKind
 	IID       int64
+}
+
+// LogValue makes slog log a Target as a group: project, kind and iid.
+func (t Target) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.Int64("project", t.ProjectID),
+		slog.String("kind", t.Kind.String()),
+		slog.Int64("iid", t.IID),
+	)
 }
 
 // Reason records why the bot was addressed. It is context for the prompt

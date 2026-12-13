@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/url"
 	"os"
 	"reflect"
@@ -34,17 +34,19 @@ func TestMain(m *testing.M) {
 	ctx := context.Background()
 	ctr, err := tcpostgres.Run(ctx, "postgres:17-alpine", tcpostgres.BasicWaitStrategies())
 	if err != nil {
-		log.Fatalf("start postgres container: %v", err)
+		slog.Error("start postgres container", "err", err)
+		os.Exit(1)
 	}
 	adminURL, err = ctr.ConnectionString(ctx, "sslmode=disable")
 	if err != nil {
-		log.Fatalf("get postgres connection string: %v", err)
+		slog.Error("get postgres connection string", "err", err)
+		os.Exit(1)
 	}
 
 	code := m.Run()
 
 	if err := testcontainers.TerminateContainer(ctr); err != nil {
-		log.Printf("stop postgres container: %v", err)
+		slog.Error("stop postgres container", "err", err)
 	}
 	os.Exit(code)
 }

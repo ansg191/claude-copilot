@@ -6,7 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -50,7 +50,7 @@ type Stack struct {
 // Start starts GitLab and Postgres, sets GitLab up, and starts the bot with
 // workers workers.
 func Start(ctx context.Context, workers int) (*Stack, error) {
-	log.Print("Starting GitLab and Postgres (GitLab takes a few minutes)...")
+	slog.Info("starting GitLab and Postgres (GitLab takes a few minutes)")
 	err := runCompose(ctx, nil, "up", "--detach", "--wait", "--wait-timeout", "900", "gitlab", "postgres")
 	if err != nil {
 		return nil, err
@@ -64,7 +64,7 @@ func Start(ctx context.Context, workers int) (*Stack, error) {
 		return nil, err
 	}
 
-	log.Print("Setting GitLab up...")
+	slog.Info("setting GitLab up")
 	s := &Stack{}
 	if s.AdminToken, err = createAdminToken(ctx); err != nil {
 		return nil, err
@@ -95,7 +95,7 @@ func Start(ctx context.Context, workers int) (*Stack, error) {
 		return nil, err
 	}
 
-	log.Print("Starting the bot...")
+	slog.Info("starting the bot", "workers", workers)
 	env := []string{
 		"BOT_USERNAME=" + BotUsername,
 		"GITLAB_ADMIN_TOKEN=" + s.AdminToken,
@@ -116,7 +116,7 @@ func Start(ctx context.Context, workers int) (*Stack, error) {
 
 // Stop removes the stack's containers and volumes.
 func Stop(ctx context.Context) error {
-	log.Print("Removing the stack...")
+	slog.Info("removing the stack")
 	return runCompose(ctx, nil, "down", "--volumes", "--remove-orphans")
 }
 

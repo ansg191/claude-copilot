@@ -4,10 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"time"
 
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
+
+	"github.com/ansg191/claude-copilot/internal/logging"
 )
 
 // projectPermissions are the fine-grained permissions a job token has in the
@@ -57,7 +58,8 @@ func (c *Client) CreateJobToken(ctx context.Context, name string, projectID int6
 	if err != nil {
 		return Token{}, err
 	}
-	slog.Info("gitlabadmin: job token", "name", name, "project", projectID, "asker", asker,
+	logging.Get(ctx).Info("gitlabadmin: creating job token", "name", name, "project", projectID, "asker", asker,
+		"bot_user_id", bot.ID, "asker_user_id", askerUser.ID,
 		"read_projects", readable.full, "code_read_projects", readable.codeOnly)
 
 	expiresAt := gitlab.ISOTime(makeExpiryDate(time.Now(), c.minLifetime))

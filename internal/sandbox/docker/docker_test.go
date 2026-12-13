@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"os"
 	"testing"
 	"time"
@@ -34,22 +34,25 @@ func TestMain(m *testing.M) {
 	ctx := context.Background()
 	ctr, err := dind.Run(ctx, "docker:29-dind")
 	if err != nil {
-		log.Fatalf("start dind container: %v", err)
+		slog.Error("start dind container", "err", err)
+		os.Exit(1)
 	}
 	// The Docker client can dial "tcp://", but not the "http://" that
 	// ctr.Host returns.
 	dockerHost, err = ctr.PortEndpoint(ctx, "2375/tcp", "tcp")
 	if err != nil {
-		log.Fatalf("get dind address: %v", err)
+		slog.Error("get dind address", "err", err)
+		os.Exit(1)
 	}
 	if err := pullImage(ctx, testImage); err != nil {
-		log.Fatalf("pull %s into dind: %v", testImage, err)
+		slog.Error("pull image into dind", "image", testImage, "err", err)
+		os.Exit(1)
 	}
 
 	code := m.Run()
 
 	if err := testcontainers.TerminateContainer(ctr); err != nil {
-		log.Printf("stop dind container: %v", err)
+		slog.Error("stop dind container", "err", err)
 	}
 	os.Exit(code)
 }

@@ -22,3 +22,6 @@ services:
       SANDBOX_DOCKER_IMAGE: ${SANDBOX_DOCKER_IMAGE:-sbx/claude}
       # Set by the runner from -parallel.
       WORKERS: ${WORKERS:-8}
+      # Debug by default, so `docker compose logs claude-copilot` after a
+      # failed test (run with -keep) shows everything the bot and Claude did.
+      LOG_LEVEL: ${LOG_LEVEL:-debug}

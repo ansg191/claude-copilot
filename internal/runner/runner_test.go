@@ -2,11 +2,13 @@ package runner
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"math"
 	"slices"
@@ -18,6 +20,7 @@ import (
 	"github.com/ansg191/claude-copilot/internal/agent"
 	"github.com/ansg191/claude-copilot/internal/gitlabadmin"
 	"github.com/ansg191/claude-copilot/internal/job"
+	"github.com/ansg191/claude-copilot/internal/logging"
 	"github.com/ansg191/claude-copilot/internal/sandbox"
 	"github.com/ansg191/claude-copilot/internal/storage"
 )
@@ -942,5 +945,62 @@ func TestRunJobRejectsCloneScheme(t *testing.T) {
 			t.Errorf("%s: %d processes started", cloneURL, n)
 		}
 		h.sb.checkDestroyed(t)
+	}
+}
+
+// lockedBuffer is a bytes.Buffer that is safe to write from several
+// goroutines, for capturing logs.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// TestRunJobLogsNoSecrets checks that secrets Claude prints, in a tool call,
+// a tool's output or its reply, are hidden from the job's debug logs.
+func TestRunJobLogsNoSecrets(t *testing.T) {
+	secrets := testGitLabToken + " " + testAPIKey + " " + testOAuthToken
+	script := func(n int, _ string) ([]string, claudeAction) {
+		return []string{
+			`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"echo ` + secrets + `"}}]}}`,
+			`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"` + secrets + `"}]}}`,
+			makeResultLine("done: "+secrets, 0.1, false),
+		}, actReply
+	}
+	h := makeHarness(t, script, inboxStep{msgs: []job.Message{mention("alice", "hi")}}, inboxStep{closed: true})
+
+	var logs lockedBuffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	ctx := logging.Put(context.Background(), logger)
+	if _, err := h.runJob(t, ctx, makeMRJob()); err != nil {
+		t.Fatalf("RunJob: %v", err)
+	}
+
+	got := logs.String()
+	for _, s := range []string{testGitLabToken, testAPIKey, testOAuthToken} {
+		if strings.Contains(got, s) {
+			t.Errorf("secret %q in logs:\n%s", s, got)
+		}
+	}
+	for _, want := range []string{
+		`msg="agent: tool call" tool=Bash`,
+		`msg="agent: tool result"`,
+		`msg="runner: turn finished" turn=1`,
+		`[REDACTED] [REDACTED] [REDACTED]`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("logs lack %s:\n%s", want, got)
+		}
 	}
 }
