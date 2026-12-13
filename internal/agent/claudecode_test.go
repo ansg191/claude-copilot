@@ -504,7 +504,7 @@ func TestParseResult(t *testing.T) {
 		},
 		{name: "mistyped cost", line: `{"type":"result","result":"e","total_cost_usd":"0.25"}`, wantOK: true, errSub: "total_cost_usd"},
 		{name: "mistyped result", line: `{"type":"result","result":42}`, wantOK: true, errSub: "decode result event"},
-		{name: "mistyped origin", line: `{"type":"result","result":"f","origin":"human"}`, wantOK: true, errSub: "decode result event"},
+		{name: "mistyped origin kept", line: `{"type":"result","result":"f","origin":"human"}`, want: Result{Text: "f"}, wantOK: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

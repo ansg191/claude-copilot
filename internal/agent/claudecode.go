@@ -4,7 +4,6 @@ package agent
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -209,35 +208,46 @@ func (s *Session) decodeEvents(r io.Reader) {
 	}
 }
 
-// parseResult decodes line and reports whether it is a "result" event that
-// answers a message we sent. Lines that are not JSON objects and events of
-// other types are skipped. So are results of turns Claude Code starts by
-// itself, without a message from us: origin.kind "task-notification" (for
-// example a finished background task) and "auto-continuation". Only those
-// kinds are skipped, not everything but "human": an unknown origin must not
-// make AwaitTurn wait forever. The kind is read leniently, before the full
-// decode, so a malformed synthetic result is still skipped. A "result" event
-// whose fields fail to decode yields an IsError Result carrying the decode
-// error, so the turn still ends.
+// parseResult reads one line of Claude Code's output. It returns the Result
+// and true if the line ends a turn we are waiting for. For any other line it
+// returns false.
 func parseResult(line []byte) (Result, bool) {
-	line = bytes.TrimSpace(line)
-	if len(line) == 0 {
-		return Result{}, false
-	}
+	// First read only the event's type and origin.
 	var head struct {
 		Type   string          `json:"type"`
 		Origin json.RawMessage `json:"origin"`
 	}
-	if err := json.Unmarshal(line, &head); err != nil || head.Type != "result" {
+	if err := json.Unmarshal(line, &head); err != nil {
+		return Result{}, false // not JSON
+	}
+	if head.Type != "result" {
+		return Result{}, false // some other event
+	}
+	if isSelfStartedTurn(head.Origin) {
 		return Result{}, false
 	}
-	var origin struct {
+	return decodeResult(line), true
+}
+
+// isSelfStartedTurn reports whether a result belongs to a turn that Claude
+// Code started by itself, without a message from us (for example, when a
+// background task finishes). Nobody is waiting for those results.
+//
+// We only check for the kinds we know about. If we skipped every kind except
+// "human", a new kind from a future Claude Code version would be skipped too,
+// and AwaitTurn would wait forever.
+func isSelfStartedTurn(origin json.RawMessage) bool {
+	var o struct {
 		Kind string `json:"kind"`
 	}
-	_ = json.Unmarshal(head.Origin, &origin) // best effort; kind stays "" on error
-	if origin.Kind == "task-notification" || origin.Kind == "auto-continuation" {
-		return Result{}, false
-	}
+	// If origin is missing or broken, Kind stays "" and the result is kept.
+	_ = json.Unmarshal(origin, &o)
+	return o.Kind == "task-notification" || o.Kind == "auto-continuation"
+}
+
+// decodeResult reads the fields of a "result" event. If they do not decode,
+// it returns an error Result instead, so the turn still ends.
+func decodeResult(line []byte) Result {
 	var ev struct {
 		Subtype      string   `json:"subtype"`
 		Result       string   `json:"result"`
@@ -245,13 +255,12 @@ func parseResult(line []byte) (Result, bool) {
 		SessionID    string   `json:"session_id"`
 		TotalCostUSD float64  `json:"total_cost_usd"`
 		IsError      bool     `json:"is_error"`
-		Origin       *struct {
-			Kind string `json:"kind"`
-		} `json:"origin"`
 	}
 	if err := json.Unmarshal(line, &ev); err != nil {
-		return Result{Text: "agent: decode result event: " + err.Error(), IsError: true}, true
+		return Result{Text: "agent: decode result event: " + err.Error(), IsError: true}
 	}
+
+	// Failed turns have no "result" text, so use their "errors" instead.
 	text := ev.Result
 	if text == "" {
 		text = strings.Join(ev.Errors, "; ")
@@ -262,7 +271,7 @@ func parseResult(line []byte) (Result, bool) {
 		SessionID: ev.SessionID,
 		CostUSD:   ev.TotalCostUSD,
 		IsError:   ev.IsError,
-	}, true
+	}
 }
 
 // signal wakes a waiting AwaitTurn without blocking.
