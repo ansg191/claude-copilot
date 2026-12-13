@@ -5,14 +5,13 @@ load("@rules_go//go:def.bzl", "go_binary", "go_library")
 
 go_library(
     name = "integration_lib",
-    srcs = [
-        "main.go",
-        "stack.go",
-        "tests.go",
-    ],
+    srcs = ["main.go"],
     importpath = "github.com/ansg191/claude-copilot/integration",
     visibility = ["//visibility:private"],
-    deps = ["@com_gitlab_gitlab_org_api_client_go_v3//:client-go"],
+    deps = [
+        "//integration/stack",
+        "//integration/tests",
+    ],
 )
 
 go_binary(

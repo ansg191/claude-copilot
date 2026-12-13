@@ -1,4 +1,4 @@
-package main
+package stack
 
 import (
 	"bytes"
@@ -17,13 +17,13 @@ import (
 )
 
 const (
-	// composeProject keeps the test stack's containers and volumes apart
+	// ComposeProject keeps the test stack's containers and volumes apart
 	// from the development stack's.
-	composeProject = "claude-copilot-integration"
+	ComposeProject = "claude-copilot-integration"
 	gitlabURL      = "http://host.docker.internal:8929"
-	botUsername    = "claude"
-	// webhookURL is where GitLab reaches the bot, by its compose service name.
-	webhookURL = "http://claude-copilot:8080/"
+	BotUsername    = "claude"
+	// WebhookURL is where GitLab reaches the bot, by its compose service name.
+	WebhookURL = "http://claude-copilot:8080/"
 	// bootTimeout is how long GitLab and the bot may take to start.
 	bootTimeout = 15 * time.Minute
 )
@@ -34,11 +34,11 @@ type Stack struct {
 	AdminToken    string         // root's token, scopes api and sudo; the bot uses it too
 	Admin         *gitlab.Client // the GitLab API as root
 	Bot           *gitlab.User   // the bot's service account
-	WebhookSecret string         // the secret the bot expects on webhooks to webhookURL
+	WebhookSecret string         // the secret the bot expects on webhooks to WebhookURL
 }
 
-// startStack starts GitLab and Postgres, sets GitLab up, and starts the bot.
-func startStack(ctx context.Context) (*Stack, error) {
+// Start starts GitLab and Postgres, sets GitLab up, and starts the bot.
+func Start(ctx context.Context) (*Stack, error) {
 	log.Print("Starting GitLab and Postgres (GitLab takes a few minutes)...")
 	err := runCompose(ctx, nil, "up", "--detach", "--wait", "--wait-timeout", "900", "gitlab", "postgres")
 	if err != nil {
@@ -46,10 +46,10 @@ func startStack(ctx context.Context) (*Stack, error) {
 	}
 	// On first boot GitLab reports healthy while `gitlab-ctl reconfigure` is
 	// still restarting its services, so wait for that and for the API too.
-	if err := waitFor(ctx, "gitlab-ctl reconfigure to finish", isReconfigureDone); err != nil {
+	if err := WaitFor(ctx, "gitlab-ctl reconfigure to finish", isReconfigureDone); err != nil {
 		return nil, err
 	}
-	if err := waitFor(ctx, "the GitLab API", isAPIUp); err != nil {
+	if err := WaitFor(ctx, "the GitLab API", isAPIUp); err != nil {
 		return nil, err
 	}
 
@@ -62,7 +62,7 @@ func startStack(ctx context.Context) (*Stack, error) {
 		return nil, err
 	}
 	s.Bot, _, err = s.Admin.Users.CreateServiceAccountUser(&gitlab.CreateServiceAccountUserOptions{
-		Username: new(botUsername),
+		Username: new(BotUsername),
 		Name:     new("Claude"),
 	}, gitlab.WithContext(ctx))
 	if err != nil {
@@ -79,21 +79,21 @@ func startStack(ctx context.Context) (*Stack, error) {
 
 	log.Print("Starting the bot...")
 	env := []string{
-		"BOT_USERNAME=" + botUsername,
+		"BOT_USERNAME=" + BotUsername,
 		"GITLAB_ADMIN_TOKEN=" + s.AdminToken,
 		"WEBHOOK_SECRET=" + s.WebhookSecret,
 	}
 	if err := runCompose(ctx, env, "up", "--detach", "--wait", "claude-copilot"); err != nil {
 		return nil, err
 	}
-	if err := waitFor(ctx, "the bot", isBotUp); err != nil {
+	if err := WaitFor(ctx, "the bot", isBotUp); err != nil {
 		return nil, err
 	}
 	return s, nil
 }
 
-// stopStack removes the stack's containers and volumes.
-func stopStack(ctx context.Context) error {
+// Stop removes the stack's containers and volumes.
+func Stop(ctx context.Context) error {
 	log.Print("Removing the stack...")
 	return runCompose(ctx, nil, "down", "--volumes", "--remove-orphans")
 }
@@ -139,7 +139,7 @@ func runCompose(ctx context.Context, env []string, args ...string) error {
 // files compose.yaml and integration/compose.yaml, and no .env.
 func makeComposeCmd(ctx context.Context, env []string, args ...string) *exec.Cmd {
 	base := []string{
-		"compose", "--project-name", composeProject, "--env-file", os.DevNull,
+		"compose", "--project-name", ComposeProject, "--env-file", os.DevNull,
 		"--file", "compose.yaml", "--file", "integration/compose.yaml",
 	}
 	cmd := exec.CommandContext(ctx, "docker", append(base, args...)...)
@@ -148,9 +148,9 @@ func makeComposeCmd(ctx context.Context, env []string, args ...string) *exec.Cmd
 	return cmd
 }
 
-// waitFor calls isReady every 5 seconds until it returns true, giving up
+// WaitFor calls isReady every 5 seconds until it returns true, giving up
 // after bootTimeout.
-func waitFor(ctx context.Context, what string, isReady func(context.Context) bool) error {
+func WaitFor(ctx context.Context, what string, isReady func(context.Context) bool) error {
 	ctx, cancel := context.WithTimeout(ctx, bootTimeout)
 	defer cancel()
 	for !isReady(ctx) {

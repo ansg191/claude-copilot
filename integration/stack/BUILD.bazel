@@ -1,0 +1,12 @@
+load("@rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "stack",
+    srcs = [
+        "helpers.go",
+        "stack.go",
+    ],
+    importpath = "github.com/ansg191/claude-copilot/integration/stack",
+    visibility = ["//visibility:public"],
+    deps = ["@com_gitlab_gitlab_org_api_client_go_v3//:client-go"],
+)

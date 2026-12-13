@@ -15,7 +15,7 @@ The runner:
    service account `@claude`, and allows webhooks to local addresses, and
    nothing else;
 4. starts the bot with that token and a new webhook secret;
-5. runs the tests in `tests.go`, one at a time;
+5. runs the tests listed in `tests/tests.go`, one at a time;
 6. removes the stack, volumes included.
 
 The stack is a compose project of its own (`claude-copilot-integration`), so
@@ -45,12 +45,12 @@ These tests call the real API, so they cost money and take minutes.
 
 ## Writing a test
 
-Put each test in a file of its own and add it to the list in `tests.go`. A
-test gets the running `Stack`: an admin GitLab client (`root`, with `sudo`),
-the bot's user, and the webhook secret. It creates what it needs, such as
-users, a project with the bot as a member and a webhook to the bot
-(`webhookURL`), triggers the bot, and returns an error if what the bot did
-is wrong.
+Put each test in a file of its own in `tests/` and add it to the list in
+`tests/tests.go`. A test gets the running `stack.Stack`: an admin GitLab
+client (`root`, with `sudo`), the bot's user, and the webhook secret. It
+creates what it needs, such as users or a project the bot works in
+(`Stack.CreateProject` in `stack/helpers.go`), triggers the bot, and returns
+an error if what the bot did is wrong.
 
 Tests share the stack and nothing is cleaned up between them, so name what a
 test creates after the test.

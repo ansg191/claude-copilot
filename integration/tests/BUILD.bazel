@@ -1,0 +1,15 @@
+load("@rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "tests",
+    srcs = [
+        "reply_to_mention.go",
+        "tests.go",
+    ],
+    importpath = "github.com/ansg191/claude-copilot/integration/tests",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//integration/stack",
+        "@com_gitlab_gitlab_org_api_client_go_v3//:client-go",
+    ],
+)

@@ -1,6 +1,16 @@
 # Changes to compose.yaml for the integration tests (see README.md). The test
 # runner sets these variables; the bot ignores .env, which is for development.
 services:
+  gitlab:
+    environment:
+      # As in compose.yaml, plus no settings cache: each GitLab process keeps
+      # application settings for 60 seconds, so without this, webhooks sent
+      # right after the runner allows local requests are still blocked.
+      GITLAB_OMNIBUS_CONFIG: |
+        external_url 'http://host.docker.internal:8929'
+        gitlab_rails['gitlab_shell_ssh_port'] = 2424
+        gitlab_rails['application_settings_cache_seconds'] = 0
+
   claude-copilot:
     env_file: !reset []
     environment:

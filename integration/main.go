@@ -1,6 +1,6 @@
 // Command integration runs the integration tests: it starts a fresh stack
-// from compose.yaml (GitLab, Postgres and the bot), runs the tests in tests.go
-// against it, and removes the stack. See README.md.
+// from compose.yaml (GitLab, Postgres and the bot), runs the tests listed in
+// tests/tests.go against it, and removes the stack. See README.md.
 //
 //	bazel run //integration [-- -run REGEXP] [-- -keep]
 package main
@@ -16,6 +16,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"time"
+
+	"github.com/ansg191/claude-copilot/integration/stack"
+	"github.com/ansg191/claude-copilot/integration/tests"
 )
 
 // testTimeout is how long one test may take.
@@ -53,14 +56,14 @@ func main() {
 }
 
 // selectTests returns the tests whose names match the regexp pattern.
-func selectTests(pattern string) ([]test, error) {
+func selectTests(pattern string) ([]tests.Test, error) {
 	re, err := regexp.Compile(pattern)
 	if err != nil {
 		return nil, fmt.Errorf("-run: %w", err)
 	}
-	var selected []test
-	for _, t := range tests {
-		if re.MatchString(t.name) {
+	var selected []tests.Test
+	for _, t := range tests.All {
+		if re.MatchString(t.Name) {
 			selected = append(selected, t)
 		}
 	}
@@ -95,19 +98,19 @@ func loadImage(ctx context.Context, path string) error {
 // runTests starts the stack, runs the tests on it one at a time, and removes
 // the stack unless keep is set. It returns how many tests failed; a stack
 // that does not start counts as every test failing.
-func runTests(ctx context.Context, selected []test, keep bool) int {
+func runTests(ctx context.Context, selected []tests.Test, keep bool) int {
 	defer func() {
 		if keep {
-			log.Printf("The stack is still running; remove it with: docker compose --project-name %s down --volumes", composeProject)
+			log.Printf("The stack is still running; remove it with: docker compose --project-name %s down --volumes", stack.ComposeProject)
 			return
 		}
 		// Remove the stack even after Ctrl-C, which cancels ctx.
-		if err := stopStack(context.Background()); err != nil {
+		if err := stack.Stop(context.Background()); err != nil {
 			log.Print(err)
 		}
 	}()
 
-	s, err := startStack(ctx)
+	s, err := stack.Start(ctx)
 	if err != nil {
 		log.Print(err)
 		return len(selected)
@@ -116,22 +119,22 @@ func runTests(ctx context.Context, selected []test, keep bool) int {
 	hasClaude := os.Getenv("ANTHROPIC_API_KEY") != "" || os.Getenv("CLAUDE_CODE_OAUTH_TOKEN") != ""
 	failed := 0
 	for _, t := range selected {
-		if t.needsClaude && !hasClaude {
-			log.Printf("--- SKIP %s: needs ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN", t.name)
+		if t.NeedsClaude && !hasClaude {
+			log.Printf("--- SKIP %s: needs ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN", t.Name)
 			continue
 		}
-		log.Printf("=== RUN  %s", t.name)
+		log.Printf("=== RUN  %s", t.Name)
 		start := time.Now()
 		testCtx, cancel := context.WithTimeout(ctx, testTimeout)
-		err := t.run(testCtx, s)
+		err := t.Run(testCtx, s)
 		cancel()
 		took := time.Since(start).Round(time.Second)
 		if err != nil {
-			log.Printf("--- FAIL %s (%s): %v", t.name, took, err)
+			log.Printf("--- FAIL %s (%s): %v", t.Name, took, err)
 			failed++
 			continue
 		}
-		log.Printf("--- PASS %s (%s)", t.name, took)
+		log.Printf("--- PASS %s (%s)", t.Name, took)
 	}
 	return failed
 }
