@@ -257,8 +257,8 @@ func (p *Provider) createProviders(ctx context.Context, name string, secrets map
 	}
 	var names []string
 	for _, profile := range p.profiles {
-		credentials := groups[profile]
-		if len(credentials) == 0 {
+		group := groups[profile]
+		if len(group) == 0 {
 			continue
 		}
 		providerName := fmt.Sprintf("%s-%d", name, len(names)+1)
@@ -272,7 +272,7 @@ func (p *Provider) createProviders(ctx context.Context, name string, secrets map
 				// then globally.
 				ProfileWorkspace: p.workspace,
 				// Keyed by env var, as the profile declares them.
-				Credentials: credentials,
+				Credentials: group,
 			},
 		})
 		if err != nil {
