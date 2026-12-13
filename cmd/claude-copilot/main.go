@@ -16,7 +16,7 @@ import (
 	"github.com/ansg191/claude-copilot/internal/agent"
 	"github.com/ansg191/claude-copilot/internal/config"
 	"github.com/ansg191/claude-copilot/internal/dispatch"
-	"github.com/ansg191/claude-copilot/internal/jobtoken"
+	"github.com/ansg191/claude-copilot/internal/gitlabadmin"
 	"github.com/ansg191/claude-copilot/internal/runner"
 	"github.com/ansg191/claude-copilot/internal/sandbox"
 	"github.com/ansg191/claude-copilot/internal/sandbox/docker"
@@ -50,11 +50,11 @@ func main() {
 
 	claude := agent.NewClaudeCode(cfg.ClaudeCommand, cfg.Model, cfg.MaxTurns)
 	// Each job token must outlive the longest job.
-	tokens, err := jobtoken.NewIssuer(cfg.GitLabURL, cfg.GitLabAdminToken, cfg.BotUsername, cfg.MaxJobDuration)
+	admin, err := gitlabadmin.NewClient(cfg.GitLabURL, cfg.GitLabAdminToken, cfg.BotUsername, cfg.MaxJobDuration)
 	if err != nil {
-		log.Fatalf("create job token issuer: %v", err)
+		log.Fatalf("create GitLab admin client: %v", err)
 	}
-	run := runner.NewRunner(sandboxes, claude, store, tokens, runner.Options{
+	run := runner.NewRunner(sandboxes, claude, store, admin, runner.Options{
 		GitLabMCPURL:     cfg.GitLabMCPURL,
 		AnthropicAPIKey:  cfg.AnthropicAPIKey,
 		ClaudeOAuthToken: cfg.ClaudeOAuthToken,
@@ -66,7 +66,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:    cfg.ListenAddr,
-		Handler: webhook.NewHandler(cfg.WebhookSecret, cfg.BotUsername, store),
+		Handler: webhook.NewHandler(cfg.WebhookSecret, cfg.BotUsername, store, admin),
 	}
 	// Stop accepting webhooks once SIGINT/SIGTERM cancels ctx; the dispatcher
 	// workers observe the same ctx.

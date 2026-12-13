@@ -1,77 +1,19 @@
-package jobtoken
+package gitlabadmin
 
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-const testAdminToken = "glpat-admin-secret"
-
-// fakeGitLab answers the three API calls the Issuer makes, and records the
-// token-creation request body and the revoked token IDs.
-type fakeGitLab struct {
-	t           *testing.T
-	createBody  map[string]any
-	revoked     []string
-	createReply string // JSON reply to the create call
-}
-
-func (f *fakeGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	if r.Header.Get("PRIVATE-TOKEN") != testAdminToken {
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"message":"401 Unauthorized"}`))
-		return
-	}
-	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v4/users":
-		if r.URL.Query().Get("username") == "claude" {
-			_, _ = w.Write([]byte(`[{"id":12,"username":"claude"}]`))
-		} else {
-			_, _ = w.Write([]byte(`[]`))
-		}
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v4/users/12/personal_access_tokens":
-		if err := json.NewDecoder(r.Body).Decode(&f.createBody); err != nil {
-			f.t.Errorf("create: decode body: %v", err)
-		}
-		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(f.createReply))
-	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v4/personal_access_tokens/"):
-		f.revoked = append(f.revoked, strings.TrimPrefix(r.URL.Path, "/api/v4/personal_access_tokens/"))
-		w.WriteHeader(http.StatusNoContent)
-	default:
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"message":"404 Not Found"}`))
-	}
-}
-
-func startFakeGitLab(t *testing.T) (*fakeGitLab, string) {
-	f := &fakeGitLab{t: t, createReply: `{"id":99,"token":"glpat-job-secret"}`}
-	srv := httptest.NewServer(f)
-	t.Cleanup(srv.Close)
-	return f, srv.URL
-}
-
-func makeIssuer(t *testing.T, url, adminToken, botUsername string) *Issuer {
-	t.Helper()
-	i, err := NewIssuer(url, adminToken, botUsername, time.Hour)
-	if err != nil {
-		t.Fatalf("NewIssuer: %v", err)
-	}
-	return i
-}
-
 func TestCreateProjectToken(t *testing.T) {
 	f, url := startFakeGitLab(t)
-	i := makeIssuer(t, url, testAdminToken, "claude")
+	c := makeClient(t, url, testAdminToken, "claude")
 
-	tok, err := i.CreateProjectToken(context.Background(), "claude-copilot-job-5", 7)
+	tok, err := c.CreateProjectToken(context.Background(), "claude-copilot-job-5", 7)
 	if err != nil {
 		t.Fatalf("CreateProjectToken: %v", err)
 	}
@@ -122,7 +64,7 @@ func TestCreateProjectTokenErrors(t *testing.T) {
 		bot, admin, reply string
 		want              string
 	}{
-		"unknown bot":   {bot: "nobody", admin: testAdminToken, want: `no user named "nobody"`},
+		"unknown bot":   {bot: "nobody", admin: testAdminToken, want: `no bot user named "nobody"`},
 		"bad admin":     {bot: "claude", admin: "wrong", want: "401"},
 		"empty token":   {bot: "claude", admin: testAdminToken, reply: `{"id":99}`, want: "no token"},
 		"invalid reply": {bot: "claude", admin: testAdminToken, reply: `not json`, want: "create token"},
@@ -132,8 +74,8 @@ func TestCreateProjectTokenErrors(t *testing.T) {
 			if tc.reply != "" {
 				f.createReply = tc.reply
 			}
-			i := makeIssuer(t, url, tc.admin, tc.bot)
-			_, err := i.CreateProjectToken(context.Background(), "n", 7)
+			c := makeClient(t, url, tc.admin, tc.bot)
+			_, err := c.CreateProjectToken(context.Background(), "n", 7)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want it to contain %q", err, tc.want)
 			}
@@ -146,14 +88,14 @@ func TestCreateProjectTokenErrors(t *testing.T) {
 
 func TestRevokeToken(t *testing.T) {
 	f, url := startFakeGitLab(t)
-	if err := makeIssuer(t, url, testAdminToken, "claude").RevokeToken(context.Background(), 99); err != nil {
+	if err := makeClient(t, url, testAdminToken, "claude").RevokeToken(context.Background(), 99); err != nil {
 		t.Fatalf("RevokeToken: %v", err)
 	}
 	if !slices.Equal(f.revoked, []string{"99"}) {
 		t.Errorf("revoked = %v, want [99]", f.revoked)
 	}
 
-	err := makeIssuer(t, url, "wrong", "claude").RevokeToken(context.Background(), 99)
+	err := makeClient(t, url, "wrong", "claude").RevokeToken(context.Background(), 99)
 	if err == nil || !strings.Contains(err.Error(), "401") {
 		t.Errorf("RevokeToken with a bad admin token: err = %v, want 401", err)
 	}

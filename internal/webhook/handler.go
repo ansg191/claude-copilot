@@ -2,6 +2,7 @@
 package webhook
 
 import (
+	"context"
 	"crypto/subtle"
 	"errors"
 	"io"
@@ -27,18 +28,28 @@ var handledEvents = map[gitlab.EventType]bool{
 	gitlab.EventTypeMergeRequest:  true,
 }
 
+// TriggerChecker decides who may trigger the bot. *gitlabadmin.Client
+// satisfies it.
+type TriggerChecker interface {
+	// CanTrigger reports whether the user named username may trigger the bot
+	// in project projectID.
+	CanTrigger(ctx context.Context, projectID int64, username string) (bool, error)
+}
+
 // Handler is the http.Handler for GitLab webhooks. It authenticates the
 // delivery, parses the event, and submits a message when the event addresses
-// the bot.
+// the bot and its author may trigger it.
 type Handler struct {
 	secret, botUsername string
 	store               storage.Store
+	checker             TriggerChecker
 }
 
 // NewHandler returns a Handler that checks deliveries against secret, detects
-// mentions of botUsername, and submits messages to s.
-func NewHandler(secret, botUsername string, s storage.Store) *Handler {
-	return &Handler{secret: secret, botUsername: botUsername, store: s}
+// mentions of botUsername, asks checker whether the author may trigger the
+// bot, and submits messages to s.
+func NewHandler(secret, botUsername string, s storage.Store, checker TriggerChecker) *Handler {
+	return &Handler{secret: secret, botUsername: botUsername, store: s, checker: checker}
 }
 
 // ServeHTTP handles one webhook delivery, in this order:
@@ -49,12 +60,15 @@ func NewHandler(secret, botUsername string, s storage.Store) *Handler {
 //  3. The body may be at most maxBodyBytes (else 413).
 //  4. Event kinds not in handledEvents are ignored.
 //  5. The event is parsed. A body we cannot parse is logged and ignored.
-//  6. If the event addresses the bot (trigger.DetectJob), the message goes to
-//     storage, which adds it to the target's active job or starts a new one.
-//     Its dedup key is the webhook-id header, else Idempotency-Key.
+//  6. If the event addresses the bot (trigger.DetectJob), the checker decides
+//     whether its author may trigger the bot in the project. If not, the
+//     event is logged and ignored, without a reply.
+//  7. The message goes to storage, which adds it to the target's active job
+//     or starts a new one. Its dedup key is the webhook-id header, else
+//     Idempotency-Key.
 //
-// A delivery that passes steps 1-3 gets 202, ignored or not, unless storing
-// its message fails (500).
+// A delivery that passes steps 1-3 gets 202, ignored or not, unless the
+// check or storing its message fails (500, so GitLab redelivers it).
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
@@ -97,6 +111,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if j, m, ok := trigger.DetectJob(event, h.botUsername); ok {
+		allowed, err := h.checker.CanTrigger(r.Context(), j.Target.ProjectID, m.Author)
+		if err != nil {
+			slog.Error("webhook: check author", "project", j.Target.ProjectID, "author", m.Author, "err", err)
+			http.Error(w, "check author", http.StatusInternalServerError)
+			return
+		}
+		if !allowed {
+			slog.Info("webhook: author may not trigger the bot", "project", j.Target.ProjectID, "author", m.Author)
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+
 		deliveryID := r.Header.Get("webhook-id")
 		if deliveryID == "" {
 			deliveryID = r.Header.Get("Idempotency-Key")

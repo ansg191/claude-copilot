@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/ansg191/claude-copilot/internal/agent"
+	"github.com/ansg191/claude-copilot/internal/gitlabadmin"
 	"github.com/ansg191/claude-copilot/internal/job"
-	"github.com/ansg191/claude-copilot/internal/jobtoken"
 	"github.com/ansg191/claude-copilot/internal/sandbox"
 	"github.com/ansg191/claude-copilot/internal/storage"
 )
@@ -50,14 +50,14 @@ type fakeTokens struct {
 	destroyedBeforeRevoke bool
 }
 
-func (f *fakeTokens) CreateProjectToken(_ context.Context, name string, projectID int64) (jobtoken.Token, error) {
+func (f *fakeTokens) CreateProjectToken(_ context.Context, name string, projectID int64) (gitlabadmin.Token, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.created = append(f.created, fmt.Sprintf("%s project=%d", name, projectID))
 	if f.createErr != nil {
-		return jobtoken.Token{}, f.createErr
+		return gitlabadmin.Token{}, f.createErr
 	}
-	return jobtoken.Token{ID: testTokenID, Value: testGitLabToken}, nil
+	return gitlabadmin.Token{ID: testTokenID, Value: testGitLabToken}, nil
 }
 
 func (f *fakeTokens) RevokeToken(ctx context.Context, id int64) error {

@@ -147,8 +147,16 @@ MCP server at all, and these permissions in the job's project only:
 `download_code` and `push_code` for git, and the ones the MCP tools check
 (`create_work_item` covers issue comments, `create_merge_request` covers merge
 request comments). The list is `projectPermissions` in
-`internal/jobtoken/jobtoken.go`. The bot's membership and role in the project
+`internal/gitlabadmin/token.go`. The bot's membership and role in the project
 still limit what it can do.
+
+### Who can trigger the bot
+
+Only project members with at least the Developer role, directly or through a
+group, can trigger the bot in a project: by mentioning it, assigning it an
+issue, or requesting its review. claude-copilot asks GitLab with
+`GITLAB_ADMIN_TOKEN` when the webhook arrives. Anyone else is ignored without
+a reply, and the webhook is logged.
 
 ## Configuration
 
@@ -157,7 +165,6 @@ _To be written._ Configuration will cover:
 - GitLab connection: instance URL, administrator token, and webhook secret.
 - Anthropic API key and model selection.
 - Which projects or groups the bot answers in.
-- Who may trigger the bot (for example, only project members).
 - Workspace sandboxing and resource limits.
 
 ## Security
@@ -173,8 +180,9 @@ with the permissions of its bot account. Before deploying it:
   host, so use it only for development.
 - Run agent workspaces in a sandbox, isolated from the host and from each
   other.
-- Restrict who can trigger the bot. A mention from an outside contributor
-  should not be able to make it push code or reveal secrets.
+- Only Developers and above can trigger the bot (see
+  [Who can trigger the bot](#who-can-trigger-the-bot)), so a mention from an
+  outside contributor does nothing.
 - Treat issue and MR content as untrusted input. It may contain prompt
   injection.
 - Require human approval before the bot's MRs are merged.

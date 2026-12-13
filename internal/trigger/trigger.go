@@ -39,8 +39,8 @@ import (
 //   - Every match produces the same generic job and one message. The agent
 //     decides whether to answer, change code, open an MR, or review
 //     (README.md:30-39).
-//   - TODO (deferred): restrict which authors may trigger the bot
-//     (README.md:90-91).
+//   - Whether the author may trigger the bot is not decided here: the
+//     webhook handler asks GitLab (webhook.TriggerChecker).
 //   - TODO (deferred): carry the confidential flag of issues and notes
 //     (needs a schema change).
 func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {

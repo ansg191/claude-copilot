@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/ansg191/claude-copilot/internal/agent"
+	"github.com/ansg191/claude-copilot/internal/gitlabadmin"
 	"github.com/ansg191/claude-copilot/internal/job"
-	"github.com/ansg191/claude-copilot/internal/jobtoken"
 	"github.com/ansg191/claude-copilot/internal/sandbox"
 	"github.com/ansg191/claude-copilot/internal/storage"
 )
@@ -32,10 +32,10 @@ type Options struct {
 }
 
 // TokenIssuer gives each job a GitLab token of the bot that works only in the
-// job's project, for both git and the GitLab MCP server. *jobtoken.Issuer
+// job's project, for both git and the GitLab MCP server. *gitlabadmin.Client
 // satisfies it.
 type TokenIssuer interface {
-	CreateProjectToken(ctx context.Context, name string, projectID int64) (jobtoken.Token, error)
+	CreateProjectToken(ctx context.Context, name string, projectID int64) (gitlabadmin.Token, error)
 	RevokeToken(ctx context.Context, id int64) error
 }
 

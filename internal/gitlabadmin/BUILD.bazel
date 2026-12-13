@@ -1,0 +1,24 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "gitlabadmin",
+    srcs = [
+        "client.go",
+        "token.go",
+        "trigger.go",
+    ],
+    importpath = "github.com/ansg191/claude-copilot/internal/gitlabadmin",
+    visibility = ["//:__subpackages__"],
+    deps = ["@com_gitlab_gitlab_org_api_client_go_v3//:client-go"],
+)
+
+go_test(
+    name = "gitlabadmin_test",
+    size = "small",
+    srcs = [
+        "client_test.go",
+        "token_test.go",
+        "trigger_test.go",
+    ],
+    embed = [":gitlabadmin"],
+)

@@ -3,9 +3,11 @@ package webhook
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -35,6 +37,25 @@ type fakeStore struct {
 func (f *fakeStore) SubmitMessage(_ context.Context, j job.Job, m job.Message, deliveryID string) (storage.SubmitResult, error) {
 	f.calls = append(f.calls, submitCall{j, m, deliveryID})
 	return storage.SubmitResult{}, f.err
+}
+
+// fakeChecker lets everyone trigger the bot except deniedAuthor, and fails
+// for errorAuthor. It records the (project, author) pairs it was asked about.
+type fakeChecker struct {
+	asked []string
+}
+
+const (
+	deniedAuthor = "guest"
+	errorAuthor  = "broken"
+)
+
+func (f *fakeChecker) CanTrigger(_ context.Context, projectID int64, username string) (bool, error) {
+	f.asked = append(f.asked, fmt.Sprintf("%d/%s", projectID, username))
+	if username == errorAuthor {
+		return false, errors.New("gitlab down")
+	}
+	return username != deniedAuthor, nil
 }
 
 func notePayload(noteableType, author, note string) string {
@@ -91,7 +112,7 @@ func serveReader(t *testing.T, secret string, store *fakeStore, rq request, body
 		r.Header.Set(k, v)
 	}
 	w := httptest.NewRecorder()
-	NewHandler(secret, testBot, store).ServeHTTP(w, r)
+	NewHandler(secret, testBot, store, &fakeChecker{}).ServeHTTP(w, r)
 	return w
 }
 
@@ -125,6 +146,10 @@ func TestServeHTTP(t *testing.T) {
 		{"handled but non-matching", testSecret, request{token: testSecret, event: "Note Hook", body: notePayload("Issue", "alice", "no mention")}, nil, 202, 0},
 		{"self-authored", testSecret, request{token: testSecret, event: "Note Hook", body: notePayload("Issue", "claude", "@claude hi")}, nil, 202, 0},
 		{"store error", testSecret, request{token: testSecret, event: "Note Hook", body: mention}, errors.New("db down"), 500, 1},
+		{"author may not trigger", testSecret, request{token: testSecret, event: "Note Hook", body: notePayload("Issue", deniedAuthor, "@claude hi")}, nil, 202, 0},
+		{"assigner may not trigger", testSecret, request{token: testSecret, event: "Issue Hook", body: issuePayload(deniedAuthor)}, nil, 202, 0},
+		{"reviewer requester may not trigger", testSecret, request{token: testSecret, event: "Merge Request Hook", body: mergeRequestPayload(deniedAuthor)}, nil, 202, 0},
+		{"author check error", testSecret, request{token: testSecret, event: "Note Hook", body: notePayload("Issue", errorAuthor, "@claude hi")}, nil, 500, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -137,6 +162,24 @@ func TestServeHTTP(t *testing.T) {
 				t.Errorf("SubmitMessage calls = %d, want %d", len(store.calls), tt.wantCalls)
 			}
 		})
+	}
+}
+
+// TestServeHTTPChecksAuthor checks that the handler asks about the event's
+// author in the event's project, and only for events that address the bot.
+func TestServeHTTPChecksAuthor(t *testing.T) {
+	checker := &fakeChecker{}
+	for _, body := range []string{
+		notePayload("Issue", "alice", "@claude fix it"),
+		notePayload("Issue", "alice", "no mention"),
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(body))
+		r.Header.Set("X-Gitlab-Token", testSecret)
+		r.Header.Set("X-Gitlab-Event", "Note Hook")
+		NewHandler(testSecret, testBot, &fakeStore{}, checker).ServeHTTP(httptest.NewRecorder(), r)
+	}
+	if want := []string{"5/alice"}; !slices.Equal(checker.asked, want) {
+		t.Errorf("checker asked about %q, want %q", checker.asked, want)
 	}
 }
 
