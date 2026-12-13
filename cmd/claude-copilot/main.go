@@ -49,11 +49,12 @@ func main() {
 
 	claude := agent.NewClaudeCode(cfg.ClaudeCommand, cfg.Model, cfg.MaxTurns)
 	run := runner.NewRunner(sandboxes, claude, store, runner.Options{
-		GitLabToken:     cfg.GitLabToken,
-		GitLabMCPURL:    cfg.GitLabMCPURL,
-		GitLabMCPToken:  cfg.GitLabMCPToken,
-		AnthropicAPIKey: cfg.AnthropicAPIKey,
-		BotUsername:     cfg.BotUsername,
+		GitLabToken:      cfg.GitLabToken,
+		GitLabMCPURL:     cfg.GitLabMCPURL,
+		GitLabMCPToken:   cfg.GitLabMCPToken,
+		AnthropicAPIKey:  cfg.AnthropicAPIKey,
+		ClaudeOAuthToken: cfg.ClaudeOAuthToken,
+		BotUsername:      cfg.BotUsername,
 	})
 
 	dispatcher := dispatch.NewDispatcher(store, run, cfg.Workers, cfg.PollInterval, cfg.LeaseTimeout, cfg.MaxJobDuration)

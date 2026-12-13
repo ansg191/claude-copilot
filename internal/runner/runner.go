@@ -25,11 +25,12 @@ import (
 // phase from them, per job, so narrower credentials can be added later without
 // changing any signatures.
 type Options struct {
-	GitLabToken     string // git clone/push
-	GitLabMCPURL    string
-	GitLabMCPToken  string // fine-grained PAT for the MCP server
-	AnthropicAPIKey string
-	BotUsername     string
+	GitLabToken      string // git clone/push
+	GitLabMCPURL     string
+	GitLabMCPToken   string // fine-grained PAT for the MCP server
+	AnthropicAPIKey  string
+	ClaudeOAuthToken string // CLAUDE_CODE_OAUTH_TOKEN, used in place of AnthropicAPIKey
+	BotUsername      string
 }
 
 // Inbox is the part of storage the runner needs. storage.Store satisfies it.
@@ -73,8 +74,9 @@ const (
 //  2. cloneRepo, with env containing only GITLAB_TOKEN.
 //  3. msgs, closed := inbox.NextMessages. If closed, return done.
 //  4. sess := claude.Start with buildSystemPrompt, allowedTools,
-//     buildMCPConfig and env {ANTHROPIC_API_KEY, GITLAB_TOKEN,
-//     GITLAB_MCP_TOKEN}; then sess.Send(buildPrompt(j, msgs)).
+//     buildMCPConfig and env {GITLAB_TOKEN, GITLAB_MCP_TOKEN, plus
+//     ANTHROPIC_API_KEY and CLAUDE_CODE_OAUTH_TOKEN when set}; then
+//     sess.Send(buildPrompt(j, msgs)).
 //  5. Loop: res := sess.AwaitTurn; msgs, closed := inbox.NextMessages;
 //     if closed, sess.Close and return an Outcome built from res; otherwise
 //     sess.Send(buildFollowUp(msgs)).
@@ -124,16 +126,24 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 	// every early return. After a clean Close it is a no-op.
 	sessCtx, kill := context.WithCancel(ctx)
 	defer kill()
+	agentEnv := map[string]string{
+		"GITLAB_TOKEN":     r.opts.GitLabToken,
+		"GITLAB_MCP_TOKEN": r.opts.GitLabMCPToken,
+	}
+	// Claude Code authenticates with whichever of these is set. An empty one
+	// is left out rather than passed as "".
+	if r.opts.AnthropicAPIKey != "" {
+		agentEnv["ANTHROPIC_API_KEY"] = r.opts.AnthropicAPIKey
+	}
+	if r.opts.ClaudeOAuthToken != "" {
+		agentEnv["CLAUDE_CODE_OAUTH_TOKEN"] = r.opts.ClaudeOAuthToken
+	}
 	sess, err := r.claude.Start(sessCtx, sb, agent.Request{
 		Dir:                repoDir,
 		AppendSystemPrompt: buildSystemPrompt(r.opts.BotUsername),
 		AllowedTools:       allowedTools,
 		MCPConfig:          buildMCPConfig(r.opts.GitLabMCPURL),
-		Env: makeGitEnv(map[string]string{
-			"ANTHROPIC_API_KEY": r.opts.AnthropicAPIKey,
-			"GITLAB_TOKEN":      r.opts.GitLabToken,
-			"GITLAB_MCP_TOKEN":  r.opts.GitLabMCPToken,
-		}, j.CloneURL, r.opts.BotUsername),
+		Env:                makeGitEnv(agentEnv, j.CloneURL, r.opts.BotUsername),
 	})
 	if err != nil {
 		return job.Outcome{}, fmt.Errorf("runner: %w", err)
@@ -157,7 +167,7 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 				slog.Error("runner: close session", "job", j.ID, "err", err)
 			}
 			cancel()
-			return makeOutcome(res, r.opts.AnthropicAPIKey, r.opts.GitLabToken, r.opts.GitLabMCPToken), nil
+			return makeOutcome(res, r.opts.AnthropicAPIKey, r.opts.ClaudeOAuthToken, r.opts.GitLabToken, r.opts.GitLabMCPToken), nil
 		}
 		if err != nil {
 			return job.Outcome{}, fmt.Errorf("runner: next messages: %w", err)

@@ -25,14 +25,16 @@ const (
 	testGitLabToken = "glpat-clone-secret-123"
 	testMCPToken    = "glpat-mcp-secret-456"
 	testAPIKey      = "sk-ant-secret-789"
+	testOAuthToken  = "sk-ant-oat-secret-012"
 )
 
 var testOpts = Options{
-	GitLabToken:     testGitLabToken,
-	GitLabMCPURL:    "https://gitlab.example.com/api/v4/mcp",
-	GitLabMCPToken:  testMCPToken,
-	AnthropicAPIKey: testAPIKey,
-	BotUsername:     "claude-bot",
+	GitLabToken:      testGitLabToken,
+	GitLabMCPURL:     "https://gitlab.example.com/api/v4/mcp",
+	GitLabMCPToken:   testMCPToken,
+	AnthropicAPIKey:  testAPIKey,
+	ClaudeOAuthToken: testOAuthToken,
+	BotUsername:      "claude-bot",
 }
 
 // claudeAction is what the fake Claude Code does after reading one stdin line.
@@ -348,7 +350,7 @@ func checkNoSecretsInArgv(t *testing.T, reqs []sandbox.StartRequest) {
 	t.Helper()
 	for _, r := range reqs {
 		argv := strings.Join(r.Args, " ")
-		for _, s := range []string{testGitLabToken, testMCPToken, testAPIKey} {
+		for _, s := range []string{testGitLabToken, testMCPToken, testAPIKey, testOAuthToken} {
 			if strings.Contains(argv, s) {
 				t.Errorf("secret %q in argv %q", s, argv)
 			}
@@ -491,15 +493,16 @@ func TestRunJobOneTurn(t *testing.T) {
 		t.Errorf("agent Dir = %q, want %q", req.Dir, repoDir)
 	}
 	for k, v := range map[string]string{
-		"ANTHROPIC_API_KEY":  testAPIKey,
-		"GITLAB_TOKEN":       testGitLabToken,
-		"GITLAB_MCP_TOKEN":   testMCPToken,
-		"GIT_CONFIG_VALUE_1": credentialHelper,
-		"GIT_CONFIG_COUNT":   "4",
-		"GIT_CONFIG_KEY_2":   "user.name",
-		"GIT_CONFIG_VALUE_2": "claude-bot",
-		"GIT_CONFIG_KEY_3":   "user.email",
-		"GIT_CONFIG_VALUE_3": "claude-bot@noreply.gitlab.example.com",
+		"ANTHROPIC_API_KEY":       testAPIKey,
+		"CLAUDE_CODE_OAUTH_TOKEN": testOAuthToken,
+		"GITLAB_TOKEN":            testGitLabToken,
+		"GITLAB_MCP_TOKEN":        testMCPToken,
+		"GIT_CONFIG_VALUE_1":      credentialHelper,
+		"GIT_CONFIG_COUNT":        "4",
+		"GIT_CONFIG_KEY_2":        "user.name",
+		"GIT_CONFIG_VALUE_2":      "claude-bot",
+		"GIT_CONFIG_KEY_3":        "user.email",
+		"GIT_CONFIG_VALUE_3":      "claude-bot@noreply.gitlab.example.com",
 	} {
 		if req.Env[k] != v {
 			t.Errorf("agent env %s = %q, want %q", k, req.Env[k], v)
@@ -786,15 +789,35 @@ func TestMakeOutcomeRedacts(t *testing.T) {
 
 func TestRunJobRedactsSummary(t *testing.T) {
 	script := func(int, string) ([]string, claudeAction) {
-		return []string{makeResultLine("leaked "+testAPIKey+" "+testGitLabToken+" "+testMCPToken, 1, false)}, actReply
+		return []string{makeResultLine("leaked "+testAPIKey+" "+testOAuthToken+" "+testGitLabToken+" "+testMCPToken, 1, false)}, actReply
 	}
 	h := makeHarness(t, script, inboxStep{msgs: []job.Message{mention("a", "x")}}, inboxStep{closed: true})
 	o, err := h.runJob(t, context.Background(), makeIssueJob())
 	if err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
-	if want := "leaked [REDACTED] [REDACTED] [REDACTED]"; o.Summary != want {
+	if want := "leaked [REDACTED] [REDACTED] [REDACTED] [REDACTED]"; o.Summary != want {
 		t.Errorf("Summary = %q, want %q", o.Summary, want)
+	}
+}
+
+func TestRunJobOmitsUnsetClaudeAuth(t *testing.T) {
+	h := makeHarness(t, replyEach, inboxStep{msgs: []job.Message{mention("a", "x")}}, inboxStep{closed: true})
+	opts := testOpts
+	opts.AnthropicAPIKey = ""
+	h.runner = NewRunner(&fakeProvider{sb: h.sb}, agent.NewClaudeCode([]string{"claude"}, "", 0), h.inbox, opts)
+	if _, err := h.runJob(t, context.Background(), makeIssueJob()); err != nil {
+		t.Fatalf("RunJob: %v", err)
+	}
+	req, ok := h.sb.claudeReq()
+	if !ok {
+		t.Fatal("agent not started")
+	}
+	if v, ok := req.Env["ANTHROPIC_API_KEY"]; ok {
+		t.Errorf("agent env has ANTHROPIC_API_KEY = %q, want it unset", v)
+	}
+	if got := req.Env["CLAUDE_CODE_OAUTH_TOKEN"]; got != testOAuthToken {
+		t.Errorf("agent env CLAUDE_CODE_OAUTH_TOKEN = %q, want %q", got, testOAuthToken)
 	}
 }
 
