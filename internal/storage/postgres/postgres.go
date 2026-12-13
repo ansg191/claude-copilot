@@ -71,14 +71,17 @@ func Open(ctx context.Context, dsn string, leaseTimeout time.Duration) (*Store, 
 	if leaseTimeout <= 0 {
 		return nil, fmt.Errorf("postgres: lease timeout must be positive, got %v", leaseTimeout)
 	}
+
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: create pool: %w", err)
 	}
+
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("postgres: ping: %w", err)
 	}
+
 	return &Store{
 		pool:         pool,
 		q:            sqlcdb.New(pool),
@@ -101,10 +104,12 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("postgres: migrations fs: %w", err)
 	}
+
 	locker, err := lock.NewPostgresSessionLocker()
 	if err != nil {
 		return fmt.Errorf("postgres: migration locker: %w", err)
 	}
+
 	// goose needs a database/sql handle. This one borrows connections from
 	// our pool; closing it does not close the pool.
 	db := stdlib.OpenDBFromPool(s.pool)
@@ -113,9 +118,11 @@ func (s *Store) Migrate(ctx context.Context) error {
 		_ = db.Close()
 		return fmt.Errorf("postgres: goose provider: %w", err)
 	}
+
 	// Closing the provider also closes db. Its error does not matter: the
 	// migrations have already run (or failed) by then.
 	defer func() { _ = p.Close() }()
+
 	if _, err := p.Up(ctx); err != nil {
 		return fmt.Errorf("postgres: migrate: %w", err)
 	}
@@ -132,6 +139,7 @@ func (s *Store) SubmitMessage(ctx context.Context, j job.Job, m job.Message, del
 	if isUniqueViolation(err) || errors.Is(err, errRetry) {
 		res, err = s.submitMessageTx(ctx, j, m, deliveryID)
 	}
+
 	return res, err
 }
 
@@ -139,12 +147,15 @@ func (s *Store) SubmitMessage(ctx context.Context, j job.Job, m job.Message, del
 func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, deliveryID string) (storage.SubmitResult, error) {
 	var res storage.SubmitResult
 	did := pgtype.Text{String: deliveryID, Valid: deliveryID != ""}
+
 	kind, err := encodeTargetKind(j.Target.Kind)
 	if err != nil {
 		return res, err
 	}
+
 	err = s.runTx(ctx, func(q *sqlcdb.Queries) error {
 		res = storage.SubmitResult{}
+
 		if did.Valid {
 			exists, err := q.DeliveryExists(ctx, did)
 			if err != nil {
@@ -166,6 +177,7 @@ func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, d
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("lock active job: %w", err)
 		}
+
 		if found && active.Status == string(job.StatusRunning) {
 			expired, err := s.expireJob(ctx, q, active.ID)
 			if err != nil {
@@ -188,6 +200,7 @@ func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, d
 				SourceBranch: j.SourceBranch,
 				TargetBranch: j.TargetBranch,
 			})
+
 			switch {
 			case err == nil:
 				res.JobID, res.CreatedJob = id, true
@@ -199,6 +212,7 @@ func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, d
 				if errors.Is(err, pgx.ErrNoRows) {
 					return errRetry
 				}
+
 				if err != nil {
 					return fmt.Errorf("lock active job: %w", err)
 				}
@@ -220,19 +234,24 @@ func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, d
 		if err != nil {
 			return fmt.Errorf("insert message: %w", err)
 		}
+
 		if n == 0 {
 			// A concurrent submit stored the same deliveryID first: undo any
 			// job created above.
 			return errDuplicate
 		}
+
 		return nil
 	})
+
 	if errors.Is(err, errDuplicate) {
 		return storage.SubmitResult{Duplicate: true}, nil
 	}
+
 	if err != nil {
 		return storage.SubmitResult{}, fmt.Errorf("postgres: submit message: %w", err)
 	}
+
 	return res, nil
 }
 
@@ -243,16 +262,19 @@ func (s *Store) ClaimJob(ctx context.Context) (job.Job, bool, error) {
 		row sqlcdb.Job
 		ok  bool
 	)
+
 	err := s.runTx(ctx, func(q *sqlcdb.Queries) error {
 		stale, err := q.ListStaleJobs(ctx, s.leaseTimeout)
 		if err != nil {
 			return fmt.Errorf("list stale jobs: %w", err)
 		}
+
 		for _, id := range stale {
 			if _, err := s.expireJob(ctx, q, id); err != nil {
 				return err
 			}
 		}
+
 		row, err = q.ClaimJob(ctx)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -260,19 +282,24 @@ func (s *Store) ClaimJob(ctx context.Context) (job.Job, bool, error) {
 		if err != nil {
 			return fmt.Errorf("claim job: %w", err)
 		}
+
 		ok = true
 		return nil
 	})
+
 	if err != nil {
 		return job.Job{}, false, fmt.Errorf("postgres: claim job: %w", err)
 	}
+
 	if !ok {
 		return job.Job{}, false, nil
 	}
+
 	j, err := decodeJob(row)
 	if err != nil {
 		return job.Job{}, false, fmt.Errorf("postgres: claim job: %w", err)
 	}
+
 	return j, true, nil
 }
 
@@ -282,9 +309,11 @@ func (s *Store) Heartbeat(ctx context.Context, jobID int64) error {
 	if err != nil {
 		return fmt.Errorf("postgres: heartbeat: %w", err)
 	}
+
 	if n == 0 {
 		return storage.ErrLeaseLost
 	}
+
 	return nil
 }
 
@@ -292,24 +321,29 @@ func (s *Store) Heartbeat(ctx context.Context, jobID int64) error {
 // none, it marks the job finishing and returns closed = true.
 func (s *Store) NextMessages(ctx context.Context, jobID int64) ([]job.Message, bool, error) {
 	var msgs []job.Message
+
 	err := s.runTx(ctx, func(q *sqlcdb.Queries) error {
 		msgs = nil
+
 		if _, err := q.LockRunningJob(ctx, jobID); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return storage.ErrLeaseLost
 			}
 			return fmt.Errorf("lock running job: %w", err)
 		}
+
 		rows, err := q.TakeUndelivered(ctx, jobID)
 		if err != nil {
 			return fmt.Errorf("take undelivered: %w", err)
 		}
+
 		if len(rows) == 0 {
 			if err := q.SetFinishing(ctx, jobID); err != nil {
 				return fmt.Errorf("set finishing: %w", err)
 			}
 			return nil
 		}
+
 		for _, r := range rows {
 			msgs = append(msgs, job.Message{
 				ID:           r.ID,
@@ -320,14 +354,18 @@ func (s *Store) NextMessages(ctx context.Context, jobID int64) ([]job.Message, b
 				DiscussionID: r.DiscussionID,
 			})
 		}
+
 		return nil
 	})
+
 	if errors.Is(err, storage.ErrLeaseLost) {
 		return nil, false, err
 	}
+
 	if err != nil {
 		return nil, false, fmt.Errorf("postgres: next messages: %w", err)
 	}
+
 	return msgs, len(msgs) == 0, nil
 }
 
@@ -338,6 +376,7 @@ func (s *Store) FinishJob(ctx context.Context, id int64, o job.Outcome) error {
 	if o.Status != job.StatusDone && o.Status != job.StatusFailed {
 		return fmt.Errorf("postgres: finish job: invalid status %q", o.Status)
 	}
+
 	err := s.runTx(ctx, func(q *sqlcdb.Queries) error {
 		n, err := q.FinishJob(ctx, sqlcdb.FinishJobParams{
 			ID:        id,
@@ -349,20 +388,26 @@ func (s *Store) FinishJob(ctx context.Context, id int64, o job.Outcome) error {
 		if err != nil {
 			return fmt.Errorf("finish job: %w", err)
 		}
+
 		if n == 0 {
 			return storage.ErrLeaseLost
 		}
+
 		if err := q.ConsumeUndelivered(ctx, id); err != nil {
 			return fmt.Errorf("consume undelivered: %w", err)
 		}
+
 		return nil
 	})
+
 	if errors.Is(err, storage.ErrLeaseLost) {
 		return err
 	}
+
 	if err != nil {
 		return fmt.Errorf("postgres: finish job: %w", err)
 	}
+
 	return nil
 }
 
@@ -375,23 +420,29 @@ func (s *Store) expireJob(ctx context.Context, q *sqlcdb.Queries, jobID int64) (
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
+
 	if err != nil {
 		return false, fmt.Errorf("expire job %d: %w", jobID, err)
 	}
+
 	n, err := q.CountUndelivered(ctx, jobID)
 	if err != nil {
 		return true, fmt.Errorf("count undelivered of job %d: %w", jobID, err)
 	}
+
 	if n == 0 {
 		return true, nil
 	}
+
 	newID, err := q.InsertQueuedJobFrom(ctx, jobID)
 	if err != nil {
 		return true, fmt.Errorf("insert replacement for job %d: %w", jobID, err)
 	}
+
 	if err := q.MoveUndelivered(ctx, sqlcdb.MoveUndeliveredParams{ToJobID: newID, FromJobID: jobID}); err != nil {
 		return true, fmt.Errorf("move undelivered of job %d: %w", jobID, err)
 	}
+
 	return true, nil
 }
 
@@ -438,6 +489,7 @@ func decodeJob(r sqlcdb.Job) (job.Job, error) {
 	if err != nil {
 		return job.Job{}, err
 	}
+
 	return job.Job{
 		ID:           r.ID,
 		Target:       job.Target{ProjectID: r.ProjectID, Kind: kind, IID: r.TargetIid},
