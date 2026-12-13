@@ -69,9 +69,21 @@ type Message struct {
 	ID           int64 // assigned by storage
 	Reason       Reason
 	Author       string
-	Body         string // mentions: the full note text, trimmed; empty for assigned/review_requested
-	NoteID       int64  // mentions: the mentioning note
-	DiscussionID string // mentions: thread to answer in
+	Body         string    // mentions: the full note text, trimmed; empty for assigned/review_requested
+	NoteID       int64     // mentions: the mentioning note
+	DiscussionID string    // mentions: thread to answer in
+	DiffLine     *DiffLine // mentions in a thread on an MR's diff; nil otherwise
+}
+
+// DiffLine is the place in a merge request's diff that a thread is on, as
+// GitLab gives it. A nil field means that side is missing: an added line has
+// no OldLine, a removed line no NewLine, and a thread on a whole file has
+// paths but no lines. At least one path is set.
+type DiffLine struct {
+	OldPath *string
+	OldLine *int64
+	NewPath *string
+	NewLine *int64
 }
 
 // Outcome is the recorded result of running a Job.

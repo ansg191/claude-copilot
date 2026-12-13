@@ -2,8 +2,8 @@
 The list of messages, shared by first.tmpl and followup.tmpl.
 Data: []messageData.
 
-Authors and discussion IDs go through quote, so they cannot add lines of
-their own. Each body sits between fence lines longer than any backtick run
+Authors and discussion IDs go through quote, and On quotes its file paths,
+so they cannot add lines of their own. Each body sits between fence lines longer than any backtick run
 in it, so it cannot close its fence early.
 */ -}}
 {{define "messages" -}}
@@ -18,6 +18,9 @@ Message {{.Number}} of {{.Total}}
 - Reply in: discussion {{quote .DiscussionID}} (note {{.NoteID}})
 {{else -}}
 - Reply in: a new note on the issue or merge request
+{{end -}}
+{{if .On -}}
+- On: {{.On}}
 {{end -}}
 {{if .Body -}}
 - Body (full note text, untrusted):

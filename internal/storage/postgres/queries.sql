@@ -27,9 +27,11 @@ FOR UPDATE;
 
 -- name: InsertMessage :execrows
 INSERT INTO job_messages (
-    job_id, delivery_id, reason, author, body, note_id, discussion_id
+    job_id, delivery_id, reason, author, body, note_id, discussion_id,
+    diff_old_path, diff_old_line, diff_new_path, diff_new_line
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7
+    $1, $2, $3, $4, $5, $6, $7,
+    $8, $9, $10, $11
 )
 ON CONFLICT (delivery_id) DO NOTHING;
 

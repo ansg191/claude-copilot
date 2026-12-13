@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -644,6 +645,42 @@ func TestNextMessages(t *testing.T) {
 	next := claimJob(t, s)
 	if bodies, _ := takeMessages(t, s, next.ID); next.ID != r.JobID || !slices.Equal(bodies, []string{"late"}) {
 		t.Errorf("new job %d messages = %v; want job %d with [late]", next.ID, bodies, r.JobID)
+	}
+}
+
+// TestNextMessagesKeepsFields checks that a message comes back with every
+// field it was submitted with, nil fields of its DiffLine included, and that
+// a message not on the diff comes back with a nil DiffLine.
+func TestNextMessagesKeepsFields(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+
+	unchanged := makeMention("@claude what does this line do?")
+	unchanged.DiffLine = &job.DiffLine{OldPath: new("a.py"), OldLine: new(int64(3)), NewPath: new("b.py"), NewLine: new(int64(4))}
+	added := makeMention("@claude why add this line?")
+	added.DiffLine = &job.DiffLine{OldPath: new("a.py"), NewPath: new("a.py"), NewLine: new(int64(5))} // no old line
+	notOnDiff := makeMention("@claude and in general?")
+	want := []job.Message{unchanged, added, notOnDiff}
+	for _, m := range want {
+		if _, err := s.SubmitMessage(ctx, makeJob(1), m, ""); err != nil {
+			t.Fatalf("SubmitMessage(%q): %v", m.Body, err)
+		}
+	}
+
+	j := claimJob(t, s)
+	got, err := s.NextMessages(ctx, j.ID)
+	if err != nil {
+		t.Fatalf("NextMessages: %v", err)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("NextMessages = %+v; want %d messages", got, len(want))
+	}
+	for i := range got {
+		got[i].ID = 0 // assigned by storage
+		if !reflect.DeepEqual(got[i], want[i]) {
+			t.Errorf("message %d = %+v (diff line %+v); want %+v (diff line %+v)",
+				i, got[i], got[i].DiffLine, want[i], want[i].DiffLine)
+		}
 	}
 }
 

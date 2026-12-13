@@ -3,6 +3,7 @@ package trigger
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
@@ -96,6 +97,19 @@ func TestDetectJob(t *testing.T) {
 			},
 		},
 		{
+			name: "merge request diff note mention", kind: gitlab.EventTypeNote, fixture: "mr_diff_note_mention", wantOK: true,
+			wantJob: job.Job{
+				Target:      job.Target{ProjectID: 5, Kind: job.TargetMergeRequest, IID: 1},
+				ProjectPath: path, CloneURL: cloneURL, Ref: "refs/merge-requests/1/head",
+				SourceBranch: "markdown", TargetBranch: "develop",
+			},
+			wantMsg: job.Message{
+				Reason: job.ReasonMention, Author: "alice", Body: "@claude What string does this line assign?",
+				NoteID: 1244, DiscussionID: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+				DiffLine: &job.DiffLine{OldPath: new("names.py"), NewPath: new("names.py"), NewLine: new(int64(2))},
+			},
+		},
+		{
 			name: "issue assigned", kind: gitlab.EventTypeIssue, fixture: "issue_assigned", wantOK: true,
 			wantJob: job.Job{
 				Target:      job.Target{ProjectID: 1, Kind: job.TargetIssue, IID: 23},
@@ -165,8 +179,8 @@ func TestDetectJob(t *testing.T) {
 			if gotJob != tt.wantJob {
 				t.Errorf("job = %+v, want %+v", gotJob, tt.wantJob)
 			}
-			if gotMsg != tt.wantMsg {
-				t.Errorf("message = %+v, want %+v", gotMsg, tt.wantMsg)
+			if !reflect.DeepEqual(gotMsg, tt.wantMsg) {
+				t.Errorf("message = %+v (diff line %+v), want %+v (diff line %+v)", gotMsg, gotMsg.DiffLine, tt.wantMsg, tt.wantMsg.DiffLine)
 			}
 		})
 	}

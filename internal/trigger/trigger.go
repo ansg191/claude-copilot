@@ -20,7 +20,9 @@ import (
 //   - *gitlab.IssueCommentEvent / *gitlab.MergeCommentEvent mentioning
 //     "@"+botUsername yield ReasonMention (Body = the full note text,
 //     trimmed; NoteID = ObjectAttributes.ID, DiscussionID =
-//     ObjectAttributes.DiscussionID). Only new notes count: Action must be
+//     ObjectAttributes.DiscussionID; on MRs, DiffLine =
+//     ObjectAttributes.Position, nil when the note is not on the diff). Only new
+//     notes count: Action must be
 //     "create" or empty (older GitLab omits it). Edits (Action "update")
 //     and system notes yield ok=false. Mentions inside inline code, fenced
 //     code blocks and ">" quote lines don't count.
@@ -69,8 +71,10 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 		}
 		body := strings.TrimSpace(e.ObjectAttributes.Note)
 		mr := e.MergeRequest
+		msg := buildMentionMessage(e.User.Username, body, e.ObjectAttributes.ID, e.ObjectAttributes.DiscussionID)
+		msg.DiffLine = makeDiffLine(e.ObjectAttributes.Position)
 		return buildMergeRequestJob(e.ProjectID, mr.IID, e.Project.PathWithNamespace, e.Project.GitHTTPURL, mr.SourceBranch, mr.TargetBranch),
-			buildMentionMessage(e.User.Username, body, e.ObjectAttributes.ID, e.ObjectAttributes.DiscussionID),
+			msg,
 			true
 
 	case *gitlab.IssueEvent:
@@ -182,6 +186,30 @@ func buildMentionMessage(author, body string, noteID int64, discussionID string)
 		NoteID:       noteID,
 		DiscussionID: discussionID,
 	}
+}
+
+// makeDiffLine copies where on the diff a note is. Notes that are not on the
+// diff have no position, and get nil.
+func makeDiffLine(p *gitlab.NotePosition) *job.DiffLine {
+	if p == nil || (p.OldPath == "" && p.NewPath == "") {
+		return nil
+	}
+
+	// client-go turns a missing side (JSON null) into "" or 0.
+	d := &job.DiffLine{}
+	if p.OldPath != "" {
+		d.OldPath = new(p.OldPath)
+	}
+	if p.OldLine != 0 {
+		d.OldLine = new(p.OldLine)
+	}
+	if p.NewPath != "" {
+		d.NewPath = new(p.NewPath)
+	}
+	if p.NewLine != 0 {
+		d.NewLine = new(p.NewLine)
+	}
+	return d
 }
 
 // isUsernameChar reports whether c can appear in a GitLab username.

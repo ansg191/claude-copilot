@@ -227,6 +227,11 @@ func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, d
 			}
 		}
 
+		// A nil DiffLine is stored as four NULLs.
+		var diff job.DiffLine
+		if m.DiffLine != nil {
+			diff = *m.DiffLine
+		}
 		n, err := q.InsertMessage(ctx, sqlcdb.InsertMessageParams{
 			JobID:        res.JobID,
 			DeliveryID:   did,
@@ -235,6 +240,10 @@ func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, d
 			Body:         m.Body,
 			NoteID:       m.NoteID,
 			DiscussionID: m.DiscussionID,
+			DiffOldPath:  makeText(diff.OldPath),
+			DiffOldLine:  makeInt8(diff.OldLine),
+			DiffNewPath:  makeText(diff.NewPath),
+			DiffNewLine:  makeInt8(diff.NewLine),
 		})
 		if err != nil {
 			return fmt.Errorf("insert message: %w", err)
@@ -368,6 +377,7 @@ func (s *Store) NextMessages(ctx context.Context, jobID int64) ([]job.Message, e
 				Body:         r.Body,
 				NoteID:       r.NoteID,
 				DiscussionID: r.DiscussionID,
+				DiffLine:     readDiffLine(r),
 			})
 		}
 
@@ -387,6 +397,52 @@ func (s *Store) NextMessages(ctx context.Context, jobID int64) ([]job.Message, e
 	}
 
 	return msgs, nil
+}
+
+// readDiffLine returns a message row's DiffLine, or nil if the message is not
+// on the diff. A thread on the diff always has a path.
+func readDiffLine(r sqlcdb.TakeUndeliveredRow) *job.DiffLine {
+	if !r.DiffOldPath.Valid && !r.DiffNewPath.Valid {
+		return nil
+	}
+	return &job.DiffLine{
+		OldPath: readText(r.DiffOldPath),
+		OldLine: readInt8(r.DiffOldLine),
+		NewPath: readText(r.DiffNewPath),
+		NewLine: readInt8(r.DiffNewLine),
+	}
+}
+
+// makeText turns nil into NULL.
+func makeText(s *string) pgtype.Text {
+	if s == nil {
+		return pgtype.Text{}
+	}
+	return pgtype.Text{String: *s, Valid: true}
+}
+
+// makeInt8 turns nil into NULL.
+func makeInt8(n *int64) pgtype.Int8 {
+	if n == nil {
+		return pgtype.Int8{}
+	}
+	return pgtype.Int8{Int64: *n, Valid: true}
+}
+
+// readText turns NULL into nil.
+func readText(t pgtype.Text) *string {
+	if !t.Valid {
+		return nil
+	}
+	return &t.String
+}
+
+// readInt8 turns NULL into nil.
+func readInt8(n pgtype.Int8) *int64 {
+	if !n.Valid {
+		return nil
+	}
+	return &n.Int64
 }
 
 // FinishJob rejects any status other than done or failed, so a job never

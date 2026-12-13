@@ -34,6 +34,7 @@ go_library(
     embedsrcs = [
         "migrations/00001_create_jobs.sql",
         "migrations/00002_job_author.sql",
+        "migrations/00003_message_diff_line.sql",
     ],
     importpath = "github.com/ansg191/claude-copilot/internal/storage/postgres",
     visibility = ["//:__subpackages__"],
