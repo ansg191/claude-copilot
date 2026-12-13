@@ -5,15 +5,19 @@ You have been asked to work on a GitLab merge request.
 Target:
 - Project: {{quote .Job.ProjectPath}} (project ID {{.Job.Target.ProjectID}})
 - Merge request: !{{.Job.Target.IID}}
-- Source branch: {{quote .Job.SourceBranch}}. The checkout is on a local branch of that name at the merge request's head; push fixes to it with: git push origin <source branch>
-- Target branch: {{quote .Job.TargetBranch}}, fetched as origin/<target branch>; it is the diff base for review.
+- Source branch: {{quote .Job.SourceBranch}}. The checkout is on a local
+  branch of that name at the merge request's head; push fixes to it with:
+  git push origin <source branch>
+- Target branch: {{quote .Job.TargetBranch}}, fetched as
+  origin/<target branch>; it is the diff base for review.
 {{- else -}}
 You have been asked to work on a GitLab issue.
 
 Target:
 - Project: {{quote .Job.ProjectPath}} (project ID {{.Job.Target.ProjectID}})
 - Issue: #{{.Job.Target.IID}}
-- Default branch: {{quote .DefaultBranch}}. The checkout is on it; create a new branch for any change.
+- Default branch: {{quote .DefaultBranch}}. The checkout is on it; create a
+  new branch for any change.
 {{- end}}
 
 The messages addressed to you so far follow, oldest first.
