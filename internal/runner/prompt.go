@@ -92,15 +92,16 @@ func renderPrompt(name string, data any) string {
 	return b.String()
 }
 
-// describeReason says in words why the bot was addressed.
+// describeReason says in words why the bot was addressed. Assignments and
+// review requests have no message body, so their text also says what to do.
 func describeReason(r job.Reason) string {
 	switch r {
 	case job.ReasonMention:
 		return "you were mentioned in a note"
 	case job.ReasonAssigned:
-		return "the issue was assigned to you"
+		return "the issue was assigned to you: implement it and open a merge request"
 	case job.ReasonReviewRequested:
-		return "you were requested as a reviewer"
+		return "you were requested as a reviewer: review the merge request (inline comments on the diff, then a summary note)"
 	default:
 		return strconv.Quote(string(r))
 	}
