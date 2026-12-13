@@ -20,6 +20,5 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
       SANDBOX_DOCKER_IMAGE: ${SANDBOX_DOCKER_IMAGE:-sbx/claude}
-      # Jobs keep running after the test that started them passes, so give
-      # the next tests' jobs room.
-      WORKERS: "4"
+      # Set by the runner from -parallel.
+      WORKERS: ${WORKERS:-8}

@@ -12,8 +12,9 @@ import (
 // triggers the bot, and checks what it did. Run returns an error if a check
 // fails.
 //
-// Tests run one at a time on the same stack, and nothing is cleaned up
-// between them, so each test names what it creates after itself.
+// Tests run at the same time on one stack, and nothing is cleaned up
+// between them, so each test names what it creates after itself and checks
+// only that.
 type Test struct {
 	Name string
 	// NeedsClaude marks a test where the bot runs Claude Code. It is skipped

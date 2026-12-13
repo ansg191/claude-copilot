@@ -15,7 +15,7 @@ The runner:
    service account `@claude`, and allows webhooks to local addresses, and
    nothing else;
 4. starts the bot with that token and a new webhook secret;
-5. runs the tests listed in `tests/tests.go`, one at a time;
+5. runs the tests listed in `tests/tests.go`, a few at a time;
 6. removes the stack, volumes included.
 
 The stack is a compose project of its own (`claude-copilot-integration`), so
@@ -28,6 +28,8 @@ image (`SANDBOX_DOCKER_IMAGE`, default `sbx/claude`) must be in Docker.
 Options go after `--`:
 
 - `-run REGEXP` runs only the tests whose names match.
+- `-parallel N` runs up to N tests at once (default 4); `-parallel 1` runs
+  them one at a time.
 - `-keep` leaves the stack running afterwards, to look around in.
 
 ## Claude Code
@@ -52,5 +54,5 @@ creates what it needs, such as users or a project the bot works in
 (`Stack.CreateProject` in `stack/helpers.go`), triggers the bot, and returns
 an error if what the bot did is wrong.
 
-Tests share the stack and nothing is cleaned up between them, so name what a
-test creates after the test.
+Tests run at the same time on one stack and nothing is cleaned up between
+them, so name what a test creates after the test, and check only that.

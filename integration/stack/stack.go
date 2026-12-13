@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,8 +47,9 @@ type Stack struct {
 	Orchestrator *gitlabadmin.Client
 }
 
-// Start starts GitLab and Postgres, sets GitLab up, and starts the bot.
-func Start(ctx context.Context) (*Stack, error) {
+// Start starts GitLab and Postgres, sets GitLab up, and starts the bot with
+// workers workers.
+func Start(ctx context.Context, workers int) (*Stack, error) {
 	log.Print("Starting GitLab and Postgres (GitLab takes a few minutes)...")
 	err := runCompose(ctx, nil, "up", "--detach", "--wait", "--wait-timeout", "900", "gitlab", "postgres")
 	if err != nil {
@@ -98,6 +100,7 @@ func Start(ctx context.Context) (*Stack, error) {
 		"BOT_USERNAME=" + BotUsername,
 		"GITLAB_ADMIN_TOKEN=" + s.AdminToken,
 		"WEBHOOK_SECRET=" + s.WebhookSecret,
+		"WORKERS=" + strconv.Itoa(workers),
 	}
 	if err := runCompose(ctx, env, "up", "--detach", "--wait", "claude-copilot"); err != nil {
 		return nil, err
