@@ -1,0 +1,197 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
+)
+
+const (
+	// composeProject keeps the test stack's containers and volumes apart
+	// from the development stack's.
+	composeProject = "claude-copilot-integration"
+	gitlabURL      = "http://host.docker.internal:8929"
+	botUsername    = "claude"
+	// webhookURL is where GitLab reaches the bot, by its compose service name.
+	webhookURL = "http://claude-copilot:8080/"
+	// bootTimeout is how long GitLab and the bot may take to start.
+	bootTimeout = 15 * time.Minute
+)
+
+// Stack is the GitLab, Postgres and bot from compose.yaml, set up with only
+// an admin token and the bot's service account.
+type Stack struct {
+	AdminToken    string         // root's token, scopes api and sudo; the bot uses it too
+	Admin         *gitlab.Client // the GitLab API as root
+	Bot           *gitlab.User   // the bot's service account
+	WebhookSecret string         // the secret the bot expects on webhooks to webhookURL
+}
+
+// startStack starts GitLab and Postgres, sets GitLab up, and starts the bot.
+func startStack(ctx context.Context) (*Stack, error) {
+	log.Print("Starting GitLab and Postgres (GitLab takes a few minutes)...")
+	err := runCompose(ctx, nil, "up", "--detach", "--wait", "--wait-timeout", "900", "gitlab", "postgres")
+	if err != nil {
+		return nil, err
+	}
+	// On first boot GitLab reports healthy while `gitlab-ctl reconfigure` is
+	// still restarting its services, so wait for that and for the API too.
+	if err := waitFor(ctx, "gitlab-ctl reconfigure to finish", isReconfigureDone); err != nil {
+		return nil, err
+	}
+	if err := waitFor(ctx, "the GitLab API", isAPIUp); err != nil {
+		return nil, err
+	}
+
+	log.Print("Setting GitLab up...")
+	s := &Stack{}
+	if s.AdminToken, err = createAdminToken(ctx); err != nil {
+		return nil, err
+	}
+	if s.Admin, err = gitlab.NewClient(s.AdminToken, gitlab.WithBaseURL(gitlabURL+"/api/v4")); err != nil {
+		return nil, err
+	}
+	s.Bot, _, err = s.Admin.Users.CreateServiceAccountUser(&gitlab.CreateServiceAccountUserOptions{
+		Username: new(botUsername),
+		Name:     new("Claude"),
+	}, gitlab.WithContext(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("create the bot: %w", err)
+	}
+	// GitLab blocks webhooks to local addresses, such as the bot's, by default.
+	_, _, err = s.Admin.Settings.UpdateSettings(&gitlab.UpdateSettingsOptions{
+		AllowLocalRequestsFromWebHooksAndServices: new(true),
+	}, gitlab.WithContext(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("allow local webhooks: %w", err)
+	}
+	s.WebhookSecret = rand.Text()
+
+	log.Print("Starting the bot...")
+	env := []string{
+		"BOT_USERNAME=" + botUsername,
+		"GITLAB_ADMIN_TOKEN=" + s.AdminToken,
+		"WEBHOOK_SECRET=" + s.WebhookSecret,
+	}
+	if err := runCompose(ctx, env, "up", "--detach", "--wait", "claude-copilot"); err != nil {
+		return nil, err
+	}
+	if err := waitFor(ctx, "the bot", isBotUp); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// stopStack removes the stack's containers and volumes.
+func stopStack(ctx context.Context) error {
+	log.Print("Removing the stack...")
+	return runCompose(ctx, nil, "down", "--volumes", "--remove-orphans")
+}
+
+// createAdminToken creates a token for root with the Rails runner, since
+// there is no token to call the API with yet.
+func createAdminToken(ctx context.Context) (string, error) {
+	const script = `
+		user = User.find_by_username("root")
+		result = PersonalAccessTokens::CreateService.new(
+			current_user: user, target_user: user, organization_id: user.organization_id,
+			params: { name: "integration", scopes: [:api, :sudo], expires_at: 1.day.from_now },
+		).execute
+		abort("error: #{result.message}") unless result.success?
+		puts "TOKEN=#{result.payload[:personal_access_token].token}"
+	`
+	var out bytes.Buffer
+	cmd := makeComposeCmd(ctx, nil, "exec", "-T", "gitlab", "gitlab-rails", "runner", script)
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("create the admin token: %w", err)
+	}
+	for line := range strings.Lines(out.String()) {
+		if token, ok := strings.CutPrefix(strings.TrimSpace(line), "TOKEN="); ok {
+			return token, nil
+		}
+	}
+	return "", errors.New("create the admin token: no token in the Rails runner's output")
+}
+
+// runCompose runs docker compose on the test stack, with env added to its
+// environment.
+func runCompose(ctx context.Context, env []string, args ...string) error {
+	cmd := makeComposeCmd(ctx, env, args...)
+	cmd.Stdout = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("docker compose %s: %w", args[0], err)
+	}
+	return nil
+}
+
+// makeComposeCmd makes a docker compose command for the test stack: the
+// files compose.yaml and integration/compose.yaml, and no .env.
+func makeComposeCmd(ctx context.Context, env []string, args ...string) *exec.Cmd {
+	base := []string{
+		"compose", "--project-name", composeProject, "--env-file", os.DevNull,
+		"--file", "compose.yaml", "--file", "integration/compose.yaml",
+	}
+	cmd := exec.CommandContext(ctx, "docker", append(base, args...)...)
+	cmd.Env = append(os.Environ(), env...)
+	cmd.Stderr = os.Stderr
+	return cmd
+}
+
+// waitFor calls isReady every 5 seconds until it returns true, giving up
+// after bootTimeout.
+func waitFor(ctx context.Context, what string, isReady func(context.Context) bool) error {
+	ctx, cancel := context.WithTimeout(ctx, bootTimeout)
+	defer cancel()
+	for !isReady(ctx) {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("wait for %s: %w", what, ctx.Err())
+		case <-time.After(5 * time.Second):
+		}
+	}
+	return nil
+}
+
+func isReconfigureDone(ctx context.Context) bool {
+	// pgrep fails when nothing matches; [r] keeps it from matching itself.
+	cmd := makeComposeCmd(ctx, nil, "exec", "-T", "gitlab", "pgrep", "-f", "gitlab-ctl [r]econfigure")
+	cmd.Stderr = nil
+	return cmd.Run() != nil && ctx.Err() == nil
+}
+
+// isAPIUp reports whether GitLab answers API requests. Without a token, a
+// working API answers 401.
+func isAPIUp(ctx context.Context) bool {
+	return getStatus(ctx, gitlabURL+"/api/v4/version") == http.StatusUnauthorized
+}
+
+// isBotUp reports whether the bot serves webhooks. A GET there gets 405.
+func isBotUp(ctx context.Context) bool {
+	return getStatus(ctx, "http://localhost:8080/") == http.StatusMethodNotAllowed
+}
+
+// getStatus GETs url and returns the response's status code, or 0 if there
+// is no response.
+func getStatus(ctx context.Context, url string) int {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}

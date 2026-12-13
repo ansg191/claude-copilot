@@ -1,0 +1,12 @@
+# Changes to compose.yaml for the integration tests (see README.md). The test
+# runner sets these variables; the bot ignores .env, which is for development.
+services:
+  claude-copilot:
+    env_file: !reset []
+    environment:
+      BOT_USERNAME: ${BOT_USERNAME:-}
+      GITLAB_ADMIN_TOKEN: ${GITLAB_ADMIN_TOKEN:-}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      SANDBOX_DOCKER_IMAGE: ${SANDBOX_DOCKER_IMAGE:-sbx/claude}

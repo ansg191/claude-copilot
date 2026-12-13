@@ -1,0 +1,137 @@
+// Command integration runs the integration tests: it starts a fresh stack
+// from compose.yaml (GitLab, Postgres and the bot), runs the tests in tests.go
+// against it, and removes the stack. See README.md.
+//
+//	bazel run //integration [-- -run REGEXP] [-- -keep]
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"time"
+)
+
+// testTimeout is how long one test may take.
+const testTimeout = 15 * time.Minute
+
+func main() {
+	load := flag.String("load", "", "the program that loads the bot's image into Docker (set by Bazel)")
+	run := flag.String("run", "", "run only the tests whose names match this regexp")
+	keep := flag.Bool("keep", false, "leave the stack running after the tests")
+	flag.Parse()
+	log.SetFlags(0)
+
+	selected, err := selectTests(*run)
+	if err != nil {
+		log.Fatal(err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := loadImage(ctx, *load); err != nil {
+		log.Fatal(err)
+	}
+	// `bazel run` starts the program in its runfiles; work in the source tree.
+	if dir := os.Getenv("BUILD_WORKSPACE_DIRECTORY"); dir != "" {
+		if err := os.Chdir(dir); err != nil {
+			log.Fatal(err)
+		}
+	}
+
+	failed := runTests(ctx, selected, *keep)
+	if failed > 0 {
+		log.Printf("FAIL: %d of %d tests failed", failed, len(selected))
+		os.Exit(1)
+	}
+	log.Print("PASS")
+}
+
+// selectTests returns the tests whose names match the regexp pattern.
+func selectTests(pattern string) ([]test, error) {
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, fmt.Errorf("-run: %w", err)
+	}
+	var selected []test
+	for _, t := range tests {
+		if re.MatchString(t.name) {
+			selected = append(selected, t)
+		}
+	}
+	return selected, nil
+}
+
+// loadImage runs the program at path, which loads the bot's image, built from
+// this source tree, into Docker.
+func loadImage(ctx context.Context, path string) error {
+	if path == "" {
+		return fmt.Errorf("no -load program; run with: bazel run //integration")
+	}
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	// The program finds its files in this program's runfiles.
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	log.Print("Loading the bot's image into Docker...")
+	cmd := exec.CommandContext(ctx, path)
+	cmd.Env = append(os.Environ(), "RUNFILES_DIR="+self+".runfiles")
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("load the bot's image: %w", err)
+	}
+	return nil
+}
+
+// runTests starts the stack, runs the tests on it one at a time, and removes
+// the stack unless keep is set. It returns how many tests failed; a stack
+// that does not start counts as every test failing.
+func runTests(ctx context.Context, selected []test, keep bool) int {
+	defer func() {
+		if keep {
+			log.Printf("The stack is still running; remove it with: docker compose --project-name %s down --volumes", composeProject)
+			return
+		}
+		// Remove the stack even after Ctrl-C, which cancels ctx.
+		if err := stopStack(context.Background()); err != nil {
+			log.Print(err)
+		}
+	}()
+
+	s, err := startStack(ctx)
+	if err != nil {
+		log.Print(err)
+		return len(selected)
+	}
+
+	hasClaude := os.Getenv("ANTHROPIC_API_KEY") != "" || os.Getenv("CLAUDE_CODE_OAUTH_TOKEN") != ""
+	failed := 0
+	for _, t := range selected {
+		if t.needsClaude && !hasClaude {
+			log.Printf("--- SKIP %s: needs ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN", t.name)
+			continue
+		}
+		log.Printf("=== RUN  %s", t.name)
+		start := time.Now()
+		testCtx, cancel := context.WithTimeout(ctx, testTimeout)
+		err := t.run(testCtx, s)
+		cancel()
+		took := time.Since(start).Round(time.Second)
+		if err != nil {
+			log.Printf("--- FAIL %s (%s): %v", t.name, took, err)
+			failed++
+			continue
+		}
+		log.Printf("--- PASS %s (%s)", t.name, took)
+	}
+	return failed
+}

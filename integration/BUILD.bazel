@@ -1,0 +1,25 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_library")
+
+# Integration tests against a fresh compose stack; see README.md.
+#   bazel run //integration
+
+go_library(
+    name = "integration_lib",
+    srcs = [
+        "main.go",
+        "stack.go",
+        "tests.go",
+    ],
+    importpath = "github.com/ansg191/claude-copilot/integration",
+    visibility = ["//visibility:private"],
+    deps = ["@com_gitlab_gitlab_org_api_client_go_v3//:client-go"],
+)
+
+go_binary(
+    name = "integration",
+    # Loads the bot's image, built from this tree, before every run.
+    args = ["-load=$(rootpath //cmd/claude-copilot:load)"],
+    data = ["//cmd/claude-copilot:load"],
+    embed = [":integration_lib"],
+    visibility = ["//visibility:public"],
+)

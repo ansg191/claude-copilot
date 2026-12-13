@@ -75,6 +75,13 @@ After adding or changing Go dependencies, regenerate the Bazel build files:
 bazel run //:gazelle
 ```
 
+`bazel test //...` runs the unit tests. The integration tests start a real
+GitLab and the bot in compose; see [integration/README.md](integration/README.md):
+
+```sh
+bazel run //integration
+```
+
 ## Local development
 
 `compose.yaml` runs a local GitLab CE, the Postgres database the bot needs,
