@@ -8,7 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 
-	gitlab "gitlab.com/gitlab-org/api/client-go"
+	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 
 	"github.com/ansg191/claude-copilot/internal/storage"
 	"github.com/ansg191/claude-copilot/internal/trigger"

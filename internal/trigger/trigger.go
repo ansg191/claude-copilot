@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	gitlab "gitlab.com/gitlab-org/api/client-go"
+	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 
 	"github.com/ansg191/claude-copilot/internal/job"
 )
@@ -97,10 +97,10 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 			return job.Job{}, job.Message{}, false
 		}
 		if oa.Action == "open" {
-			if !containsUser(e.Reviewers, botUsername) {
+			if !containsReviewer(e.Reviewers, botUsername) {
 				return job.Job{}, job.Message{}, false
 			}
-		} else if ch := e.Changes.Reviewers; !containsUser(ch.Current, botUsername) || containsUser(ch.Previous, botUsername) {
+		} else if ch := e.Changes.Reviewers; !containsReviewer(ch.Current, botUsername) || containsReviewer(ch.Previous, botUsername) {
 			return job.Job{}, job.Message{}, false
 		}
 		return buildMergeRequestJob(e.Project.ID, oa.IID, e.Project.PathWithNamespace, e.Project.GitHTTPURL, oa.SourceBranch, oa.TargetBranch),
@@ -126,6 +126,17 @@ func isBot(username, botUsername string) bool {
 func containsUser(users []*gitlab.EventUser, botUsername string) bool {
 	for _, u := range users {
 		if u != nil && isBot(u.Username, botUsername) {
+			return true
+		}
+	}
+	return false
+}
+
+// containsReviewer is containsUser for MergeEvent reviewers, which have their
+// own type.
+func containsReviewer(reviewers []*gitlab.EventReviewer, botUsername string) bool {
+	for _, r := range reviewers {
+		if r != nil && isBot(r.Username, botUsername) {
 			return true
 		}
 	}

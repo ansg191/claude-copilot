@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	gitlab "gitlab.com/gitlab-org/api/client-go"
+	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 
 	"github.com/ansg191/claude-copilot/internal/job"
 )
