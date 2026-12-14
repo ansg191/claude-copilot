@@ -27,10 +27,7 @@ func parseFixture(t *testing.T, kind gitlab.EventType, name string) any {
 }
 
 func TestDetectJob(t *testing.T) {
-	const (
-		cloneURL = "http://example.com/gitlabhq/gitlab-test.git"
-		path     = "gitlabhq/gitlab-test"
-	)
+	const path = "gitlabhq/gitlab-test"
 	tests := []struct {
 		name    string
 		kind    gitlab.EventType
@@ -43,7 +40,7 @@ func TestDetectJob(t *testing.T) {
 			name: "issue note mention", kind: gitlab.EventTypeNote, fixture: "issue_note_mention", wantOK: true,
 			wantJob: job.Job{
 				Target:      job.Target{ProjectID: 5, Kind: job.TargetIssue, IID: 17},
-				ProjectPath: path, CloneURL: cloneURL, Ref: "main",
+				ProjectPath: path, Ref: "main",
 			},
 			wantMsg: job.Message{
 				Reason: job.ReasonMention, Author: "alice", Body: "@claude please look into this",
@@ -54,7 +51,7 @@ func TestDetectJob(t *testing.T) {
 			name: "issue note mention mid-line, different case", kind: gitlab.EventTypeNote, fixture: "issue_note_mention_midline", wantOK: true,
 			wantJob: job.Job{
 				Target:      job.Target{ProjectID: 5, Kind: job.TargetIssue, IID: 17},
-				ProjectPath: path, CloneURL: cloneURL, Ref: "main",
+				ProjectPath: path, Ref: "main",
 			},
 			wantMsg: job.Message{
 				Reason: job.ReasonMention, Author: "alice", Body: "Hey @Claude, can you take a look?\nThanks.",
@@ -65,7 +62,7 @@ func TestDetectJob(t *testing.T) {
 			name: "issue note mention, empty action", kind: gitlab.EventTypeNote, fixture: "issue_note_mention_no_action", wantOK: true,
 			wantJob: job.Job{
 				Target:      job.Target{ProjectID: 5, Kind: job.TargetIssue, IID: 17},
-				ProjectPath: path, CloneURL: cloneURL, Ref: "main",
+				ProjectPath: path, Ref: "main",
 			},
 			wantMsg: job.Message{
 				Reason: job.ReasonMention, Author: "alice", Body: "@claude please look into this",
@@ -76,7 +73,7 @@ func TestDetectJob(t *testing.T) {
 			name: "merge request note mention, empty action", kind: gitlab.EventTypeNote, fixture: "mr_note_mention_no_action", wantOK: true,
 			wantJob: job.Job{
 				Target:      job.Target{ProjectID: 5, Kind: job.TargetMergeRequest, IID: 1},
-				ProjectPath: path, CloneURL: cloneURL, Ref: "refs/merge-requests/1/head",
+				ProjectPath: path, Ref: "refs/merge-requests/1/head",
 				SourceBranch: "markdown", TargetBranch: "develop",
 			},
 			wantMsg: job.Message{
@@ -88,7 +85,7 @@ func TestDetectJob(t *testing.T) {
 			name: "merge request note mention", kind: gitlab.EventTypeNote, fixture: "mr_note_mention", wantOK: true,
 			wantJob: job.Job{
 				Target:      job.Target{ProjectID: 5, Kind: job.TargetMergeRequest, IID: 1},
-				ProjectPath: path, CloneURL: cloneURL, Ref: "refs/merge-requests/1/head",
+				ProjectPath: path, Ref: "refs/merge-requests/1/head",
 				SourceBranch: "markdown", TargetBranch: "develop",
 			},
 			wantMsg: job.Message{
@@ -100,7 +97,7 @@ func TestDetectJob(t *testing.T) {
 			name: "merge request diff note mention", kind: gitlab.EventTypeNote, fixture: "mr_diff_note_mention", wantOK: true,
 			wantJob: job.Job{
 				Target:      job.Target{ProjectID: 5, Kind: job.TargetMergeRequest, IID: 1},
-				ProjectPath: path, CloneURL: cloneURL, Ref: "refs/merge-requests/1/head",
+				ProjectPath: path, Ref: "refs/merge-requests/1/head",
 				SourceBranch: "markdown", TargetBranch: "develop",
 			},
 			wantMsg: job.Message{
@@ -113,7 +110,7 @@ func TestDetectJob(t *testing.T) {
 			name: "issue assigned", kind: gitlab.EventTypeIssue, fixture: "issue_assigned", wantOK: true,
 			wantJob: job.Job{
 				Target:      job.Target{ProjectID: 1, Kind: job.TargetIssue, IID: 23},
-				ProjectPath: path, CloneURL: cloneURL, Ref: "main",
+				ProjectPath: path, Ref: "main",
 			},
 			wantMsg: job.Message{Reason: job.ReasonAssigned, Author: "alice"},
 		},
@@ -121,7 +118,7 @@ func TestDetectJob(t *testing.T) {
 			name: "merge request review requested", kind: gitlab.EventTypeMergeRequest, fixture: "mr_review_requested", wantOK: true,
 			wantJob: job.Job{
 				Target:      job.Target{ProjectID: 1, Kind: job.TargetMergeRequest, IID: 42},
-				ProjectPath: path, CloneURL: cloneURL, Ref: "refs/merge-requests/42/head",
+				ProjectPath: path, Ref: "refs/merge-requests/42/head",
 				SourceBranch: "ms-viewport", TargetBranch: "main",
 			},
 			wantMsg: job.Message{Reason: job.ReasonReviewRequested, Author: "alice"},
@@ -130,7 +127,7 @@ func TestDetectJob(t *testing.T) {
 			name: "issue opened with bot assigned", kind: gitlab.EventTypeIssue, fixture: "issue_open_assigned", wantOK: true,
 			wantJob: job.Job{
 				Target:      job.Target{ProjectID: 1, Kind: job.TargetIssue, IID: 23},
-				ProjectPath: path, CloneURL: cloneURL, Ref: "main",
+				ProjectPath: path, Ref: "main",
 			},
 			wantMsg: job.Message{Reason: job.ReasonAssigned, Author: "alice"},
 		},
@@ -138,7 +135,7 @@ func TestDetectJob(t *testing.T) {
 			name: "merge request opened with bot reviewer", kind: gitlab.EventTypeMergeRequest, fixture: "mr_open_reviewer", wantOK: true,
 			wantJob: job.Job{
 				Target:      job.Target{ProjectID: 1, Kind: job.TargetMergeRequest, IID: 42},
-				ProjectPath: path, CloneURL: cloneURL, Ref: "refs/merge-requests/42/head",
+				ProjectPath: path, Ref: "refs/merge-requests/42/head",
 				SourceBranch: "ms-viewport", TargetBranch: "main",
 			},
 			wantMsg: job.Message{Reason: job.ReasonReviewRequested, Author: "alice"},
@@ -149,7 +146,7 @@ func TestDetectJob(t *testing.T) {
 			name: "fork merge request review requested", kind: gitlab.EventTypeMergeRequest, fixture: "mr_review_requested_fork", wantOK: true,
 			wantJob: job.Job{
 				Target:      job.Target{ProjectID: 1, Kind: job.TargetMergeRequest, IID: 42},
-				ProjectPath: path, CloneURL: cloneURL, Ref: "refs/merge-requests/42/head",
+				ProjectPath: path, Ref: "refs/merge-requests/42/head",
 				SourceBranch: "ms-viewport", TargetBranch: "main", FromFork: true,
 			},
 			wantMsg: job.Message{Reason: job.ReasonReviewRequested, Author: "alice"},
