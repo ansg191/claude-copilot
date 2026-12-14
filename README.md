@@ -99,6 +99,23 @@ It tags the image with:
 
 `tools/workspace_status.sh` reads these values from git.
 
+### CI
+
+GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on
+every pull request and push. Its jobs run side by side: one checks that the
+BUILD files match gazelle's output, one builds everything and runs the unit
+tests, each test that starts containers (Postgres and the docker, k8s and
+OpenShell sandboxes) gets a job of its own, and one runs the integration
+tests, without Claude credentials, so those that need Claude Code are
+skipped. After main or a release tag passes, it pushes the image as above.
+
+Bazel's outputs and downloads are cached on BuildBuddy, and each run's log
+links to it there. Set the repository secret `BUILDBUDDY_API_KEY` to put the
+runs in your BuildBuddy organization; without it they run anonymously.
+
+The workflow's actions are pinned in `.github/workflows/actions.lock`. After
+you change a `uses:` line, run `gh actions-lock` to update it.
+
 ## Local development
 
 `compose.yaml` runs a local GitLab CE, the Postgres database the bot needs,

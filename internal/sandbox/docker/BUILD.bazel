@@ -23,6 +23,9 @@ go_test(
     size = "medium",
     srcs = ["docker_test.go"],
     embed = [":docker"],
+    # Reaches the container through a port on the host, which the Linux
+    # sandbox's own network namespace cannot see without this.
+    tags = ["requires-network"],
     deps = [
         "//internal/sandbox",
         "@com_github_containerd_errdefs//:errdefs",

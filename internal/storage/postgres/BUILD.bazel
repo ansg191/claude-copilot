@@ -61,6 +61,9 @@ go_test(
     size = "medium",
     srcs = ["postgres_test.go"],
     embed = [":postgres"],
+    # Reaches the container through a port on the host, which the Linux
+    # sandbox's own network namespace cannot see without this.
+    tags = ["requires-network"],
     deps = [
         "//internal/job",
         "//internal/storage",
