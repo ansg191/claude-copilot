@@ -510,6 +510,61 @@ func (s *Store) FindClaudeTokenJob(ctx context.Context, sha256 []byte) (jobID in
 	return jobID, true, nil
 }
 
+// RunWithProjectLock runs fn while it holds the lock of projectID's
+// webhook, so two replicas never change one project's webhook at once. The
+// lock is a Postgres advisory lock held by a transaction; fn does its own
+// queries outside that transaction.
+func (s *Store) RunWithProjectLock(ctx context.Context, projectID int64, fn func() error) error {
+	return s.runTx(ctx, func(q *sqlcdb.Queries) error {
+		if err := q.LockProjectWebhook(ctx, projectID); err != nil {
+			return fmt.Errorf("postgres: lock webhook of project %d: %w", projectID, err)
+		}
+		return fn()
+	})
+}
+
+// FindWebhookToken returns the signing token of projectID's webhook, or
+// storage.ErrNotFound if claude-copilot has not added a webhook to the
+// project.
+func (s *Store) FindWebhookToken(ctx context.Context, projectID int64) (string, error) {
+	token, err := s.q.FindWebhookToken(ctx, projectID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", storage.ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("postgres: find webhook token of project %d: %w", projectID, err)
+	}
+	return token, nil
+}
+
+// SaveWebhookToken stores token as the signing token of projectID's
+// webhook, replacing any token stored before.
+func (s *Store) SaveWebhookToken(ctx context.Context, projectID int64, token string) error {
+	err := s.q.SaveWebhookToken(ctx, sqlcdb.SaveWebhookTokenParams{ProjectID: projectID, SigningToken: token})
+	if err != nil {
+		return fmt.Errorf("postgres: save webhook token of project %d: %w", projectID, err)
+	}
+	return nil
+}
+
+// DeleteWebhookToken forgets projectID's webhook token. It does nothing if
+// there is none.
+func (s *Store) DeleteWebhookToken(ctx context.Context, projectID int64) error {
+	if err := s.q.DeleteWebhookToken(ctx, projectID); err != nil {
+		return fmt.Errorf("postgres: delete webhook token of project %d: %w", projectID, err)
+	}
+	return nil
+}
+
+// ListWebhookProjects lists the projects that have a webhook token.
+func (s *Store) ListWebhookProjects(ctx context.Context) ([]int64, error) {
+	ids, err := s.q.ListWebhookProjects(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("postgres: list webhook projects: %w", err)
+	}
+	return ids, nil
+}
+
 // FinishJob rejects any status other than done or failed, so a job never
 // returns to the queue or looks alive. Then, in one transaction: the sqlc
 // FinishJob query (0 rows: ErrLeaseLost), then ConsumeUndelivered.

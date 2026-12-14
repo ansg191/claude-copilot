@@ -19,9 +19,8 @@ secrets:
   DATABASE_URL: ""
   # A GitLab administrator's token with the api and sudo scopes.
   GITLAB_ADMIN_TOKEN: ""
-  # Set one or both (see "Webhook authentication" in README.md).
-  WEBHOOK_SIGNING_TOKEN: ""
-  WEBHOOK_SECRET: ""
+  # The system hook's secret token (see "Webhooks" in README.md).
+  SYSTEM_HOOK_SECRET: ""
   # Set one.
   ANTHROPIC_API_KEY: ""
   CLAUDE_CODE_OAUTH_TOKEN: ""
@@ -56,7 +55,9 @@ resources:
     memory: 512Mi
 
 # GitLab runs outside the cluster, so it sends webhooks through an Ingress.
-# Set the project's or group's webhook URL to https://<host>/.
+# The chart sets PUBLIC_URL to https://<host> (http:// without tls). Point
+# GitLab's system hook at https://<host>/system-hook; claude-copilot adds the
+# project webhooks itself. With the Ingress off, set PUBLIC_URL in env.
 ingress:
   enabled: true
   className: ""

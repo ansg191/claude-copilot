@@ -1018,3 +1018,86 @@ func testSubmitMessageRacesSweep(t *testing.T, first, second func(*Store) error)
 		t.Errorf("undelivered overall = %d; want 2", got)
 	}
 }
+
+func TestWebhookTokens(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+
+	if _, err := s.FindWebhookToken(ctx, 5); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("FindWebhookToken before any save: err %v; want ErrNotFound", err)
+	}
+
+	for _, save := range []struct {
+		project int64
+		token   string
+	}{{5, "whsec_one"}, {6, "whsec_six"}, {5, "whsec_two"}} {
+		if err := s.SaveWebhookToken(ctx, save.project, save.token); err != nil {
+			t.Fatalf("SaveWebhookToken(%d): %v", save.project, err)
+		}
+	}
+	if token, err := s.FindWebhookToken(ctx, 5); err != nil || token != "whsec_two" {
+		t.Errorf("FindWebhookToken(5) = %q, %v; want the last token saved", token, err)
+	}
+
+	projects, err := s.ListWebhookProjects(ctx)
+	if err != nil || !slices.Equal(projects, []int64{5, 6}) {
+		t.Errorf("ListWebhookProjects = %v, %v; want [5 6]", projects, err)
+	}
+
+	for range 2 { // deleting twice is fine
+		if err := s.DeleteWebhookToken(ctx, 5); err != nil {
+			t.Fatalf("DeleteWebhookToken: %v", err)
+		}
+	}
+	if _, err := s.FindWebhookToken(ctx, 5); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("FindWebhookToken(5) after delete: err %v; want ErrNotFound", err)
+	}
+}
+
+// TestRunWithProjectLock checks that two callers never hold one project's
+// lock at once, and that other projects are not held up.
+func TestRunWithProjectLock(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+
+	inside := make(chan struct{})
+	release := make(chan struct{})
+	firstDone := make(chan error, 1)
+	go func() {
+		firstDone <- s.RunWithProjectLock(ctx, 5, func() error {
+			close(inside)
+			<-release
+			return nil
+		})
+	}()
+	<-inside
+
+	// Another project's lock is free.
+	if err := s.RunWithProjectLock(ctx, 6, func() error { return nil }); err != nil {
+		t.Fatalf("RunWithProjectLock(6): %v", err)
+	}
+
+	// Project 5's lock waits for the first caller.
+	secondDone := make(chan error, 1)
+	go func() {
+		secondDone <- s.RunWithProjectLock(ctx, 5, func() error { return nil })
+	}()
+	select {
+	case err := <-secondDone:
+		t.Fatalf("second RunWithProjectLock(5) ran while the first held the lock (err %v)", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	close(release)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first RunWithProjectLock(5): %v", err)
+	}
+	if err := <-secondDone; err != nil {
+		t.Fatalf("second RunWithProjectLock(5): %v", err)
+	}
+
+	wantErr := errors.New("fn failed")
+	if err := s.RunWithProjectLock(ctx, 5, func() error { return wantErr }); !errors.Is(err, wantErr) {
+		t.Errorf("RunWithProjectLock returned %v, want fn's error", err)
+	}
+}

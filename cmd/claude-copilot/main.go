@@ -15,14 +15,13 @@ import (
 	"syscall"
 	"time"
 
-	standardwebhooks "github.com/standard-webhooks/standard-webhooks/libraries/go"
-
 	"github.com/ansg191/claude-copilot/internal/agent"
 	"github.com/ansg191/claude-copilot/internal/claudeproxy"
 	"github.com/ansg191/claude-copilot/internal/config"
 	"github.com/ansg191/claude-copilot/internal/dispatch"
 	"github.com/ansg191/claude-copilot/internal/gitlabadmin"
 	"github.com/ansg191/claude-copilot/internal/logging"
+	"github.com/ansg191/claude-copilot/internal/projecthooks"
 	"github.com/ansg191/claude-copilot/internal/runner"
 	"github.com/ansg191/claude-copilot/internal/sandbox"
 	"github.com/ansg191/claude-copilot/internal/sandbox/docker"
@@ -49,6 +48,9 @@ func main() {
 	}
 	slog.SetDefault(logger)
 	logConfig(cfg)
+	if cfg.PublicURL == "" {
+		exitWithError("check config", errors.New("PUBLIC_URL is not set: claude-copilot needs it to add webhooks to projects"))
+	}
 
 	store, err := postgres.Open(ctx, cfg.DatabaseURL, cfg.LeaseTimeout)
 	if err != nil {
@@ -92,17 +94,13 @@ func main() {
 	dispatcher := dispatch.NewDispatcher(store, run, cfg.Workers, cfg.PollInterval, cfg.LeaseTimeout, cfg.MaxJobDuration)
 	dispatcher.Start(ctx)
 
-	var signing *standardwebhooks.Webhook
-	if cfg.WebhookSigning != "" {
-		signing, err = standardwebhooks.NewWebhook(cfg.WebhookSigning)
-		if err != nil {
-			exitWithError("read WEBHOOK_SIGNING_TOKEN", err)
-		}
-	}
-	srv := &http.Server{
-		Addr:    cfg.ListenAddr,
-		Handler: webhook.NewHandler(cfg.WebhookSecret, signing, cfg.BotUsername, store, admin),
-	}
+	reconciler := projecthooks.NewReconciler(admin, store, cfg.PublicURL+projectHookPath)
+	go reconciler.Run(ctx, cfg.ReconcileInterval)
+
+	mux := http.NewServeMux()
+	mux.Handle("POST "+systemHookPath, webhook.NewSystemHandler(cfg.SystemHookSecret, cfg.BotUsername, reconciler))
+	mux.Handle("POST "+projectHookPath, webhook.NewProjectHandler(cfg.BotUsername, store, admin))
+	srv := &http.Server{Addr: cfg.ListenAddr, Handler: mux}
 	// Stop accepting webhooks once SIGINT/SIGTERM cancels ctx; the dispatcher
 	// workers observe the same ctx.
 	go func() {
@@ -124,6 +122,13 @@ func main() {
 	}
 	slog.Info("stopped")
 }
+
+// Where GitLab sends deliveries: the system hook to systemHookPath, and the
+// project webhooks the reconciler adds to projectHookPath.
+const (
+	systemHookPath  = "/system-hook"
+	projectHookPath = "/project-hook"
+)
 
 // anthropicURL is where the Claude proxy forwards requests.
 var anthropicURL = &url.URL{Scheme: "https", Host: "api.anthropic.com"}
@@ -151,6 +156,8 @@ func logConfig(cfg config.Config) {
 		"gitlab_url", cfg.GitLabURL,
 		"gitlab_mcp_url", cfg.GitLabMCPURL,
 		"bot_username", cfg.BotUsername,
+		"public_url", cfg.PublicURL,
+		"reconcile_interval", cfg.ReconcileInterval,
 		"sandbox_kind", cfg.SandboxKind,
 		"model", cfg.Model,
 		"max_turns", cfg.MaxTurns,
@@ -160,15 +167,14 @@ func logConfig(cfg config.Config) {
 		"max_job_duration", cfg.MaxJobDuration,
 		"log_level", cfg.LogLevel,
 		"has_gitlab_admin_token", cfg.GitLabAdminToken != "",
-		"has_webhook_secret", cfg.WebhookSecret != "",
-		"has_webhook_signing_token", cfg.WebhookSigning != "",
+		"has_system_hook_secret", cfg.SystemHookSecret != "",
 		"has_anthropic_api_key", cfg.AnthropicAPIKey != "",
 		"has_claude_oauth_token", cfg.ClaudeOAuthToken != "",
 		"claude_proxy_url", cfg.ClaudeProxyURL,
 		"claude_proxy_addr", cfg.ClaudeProxyAddr,
 	)
-	if cfg.WebhookSecret == "" && cfg.WebhookSigning == "" {
-		slog.Warn("neither WEBHOOK_SECRET nor WEBHOOK_SIGNING_TOKEN is set: every webhook will be rejected")
+	if cfg.SystemHookSecret == "" {
+		slog.Warn("SYSTEM_HOOK_SECRET is not set: every system hook delivery will be rejected, so project webhooks only change every RECONCILE_INTERVAL")
 	}
 	if cfg.AnthropicAPIKey == "" && cfg.ClaudeOAuthToken == "" {
 		slog.Warn("neither ANTHROPIC_API_KEY nor CLAUDE_CODE_OAUTH_TOKEN is set: Claude Code may fail to log in")

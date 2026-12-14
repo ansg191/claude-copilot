@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -27,8 +26,11 @@ const (
 	ComposeProject = "claude-copilot-integration"
 	gitlabURL      = "http://host.docker.internal:8929"
 	BotUsername    = "claude"
-	// WebhookURL is where GitLab reaches the bot, by its compose service name.
-	WebhookURL = "http://claude-copilot:8080/"
+	// botURL is where GitLab reaches the bot, by its compose service name.
+	botURL = "http://claude-copilot:8080"
+	// ProjectHookURL is where the webhooks the bot adds to projects send
+	// their deliveries.
+	ProjectHookURL = botURL + "/project-hook"
 	// databaseURL is the bot's Postgres, from the host.
 	databaseURL = "postgres://claude_copilot:claude_copilot@localhost:5432/claude_copilot?sslmode=disable"
 	// bootTimeout is how long GitLab and the bot may take to start.
@@ -38,12 +40,12 @@ const (
 // Stack is the GitLab, Postgres and bot from compose.yaml, set up with only
 // an admin token and the bot's service account.
 type Stack struct {
-	AdminToken          string         // root's token, scopes api and sudo; the bot uses it too
-	Admin               *gitlab.Client // the GitLab API as root
-	Root                *gitlab.User   // the administrator
-	Bot                 *gitlab.User   // the bot's service account
-	WebhookSigningToken string         // the signing token the bot checks webhooks to WebhookURL with
-	DB                  *pgxpool.Pool  // the bot's database
+	AdminToken       string         // root's token, scopes api and sudo; the bot uses it too
+	Admin            *gitlab.Client // the GitLab API as root
+	Root             *gitlab.User   // the administrator
+	Bot              *gitlab.User   // the bot's service account
+	SystemHookSecret string         // the system hook's secret token
+	DB               *pgxpool.Pool  // the bot's database
 	// Orchestrator creates and revokes job tokens as the bot does.
 	Orchestrator *gitlabadmin.Client
 }
@@ -90,7 +92,20 @@ func Start(ctx context.Context, workers int) (*Stack, error) {
 	if err != nil {
 		return nil, fmt.Errorf("allow local webhooks: %w", err)
 	}
-	s.WebhookSigningToken = makeSigningToken()
+	// The system hook tells the bot when it joins or leaves a project, so
+	// it can add or remove the project's webhook.
+	s.SystemHookSecret = rand.Text()
+	_, _, err = s.Admin.SystemHooks.AddHook(&gitlab.AddHookOptions{
+		URL:                    new(botURL + "/system-hook"),
+		Token:                  new(s.SystemHookSecret),
+		PushEvents:             new(false),
+		TagPushEvents:          new(false),
+		MergeRequestsEvents:    new(false),
+		RepositoryUpdateEvents: new(false),
+	}, gitlab.WithContext(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("add the system hook: %w", err)
+	}
 	s.Orchestrator, err = gitlabadmin.NewClient(gitlabURL, s.AdminToken, BotUsername, time.Hour)
 	if err != nil {
 		return nil, err
@@ -100,7 +115,8 @@ func Start(ctx context.Context, workers int) (*Stack, error) {
 	env := []string{
 		"BOT_USERNAME=" + BotUsername,
 		"GITLAB_ADMIN_TOKEN=" + s.AdminToken,
-		"WEBHOOK_SIGNING_TOKEN=" + s.WebhookSigningToken,
+		"PUBLIC_URL=" + botURL,
+		"SYSTEM_HOOK_SECRET=" + s.SystemHookSecret,
 		"WORKERS=" + strconv.Itoa(workers),
 	}
 	if err := runCompose(ctx, env, "up", "--detach", "--wait", "claude-copilot"); err != nil {
@@ -113,14 +129,6 @@ func Start(ctx context.Context, workers int) (*Stack, error) {
 		return nil, fmt.Errorf("connect to the database: %w", err)
 	}
 	return s, nil
-}
-
-// makeSigningToken returns a new webhook signing token, as GitLab wants it:
-// "whsec_" and a base64 32-byte key.
-func makeSigningToken() string {
-	key := make([]byte, 32)
-	_, _ = rand.Read(key) // never fails
-	return "whsec_" + base64.StdEncoding.EncodeToString(key)
 }
 
 // Stop removes the stack's containers and volumes.
@@ -209,7 +217,7 @@ func isAPIUp(ctx context.Context) bool {
 
 // isBotUp reports whether the bot serves webhooks. A GET there gets 405.
 func isBotUp(ctx context.Context) bool {
-	return getStatus(ctx, "http://localhost:8080/") == http.StatusMethodNotAllowed
+	return getStatus(ctx, "http://localhost:8080/project-hook") == http.StatusMethodNotAllowed
 }
 
 // getStatus GETs url and returns the response's status code, or 0 if there

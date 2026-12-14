@@ -4,7 +4,7 @@ Runs claude-copilot in a Kubernetes cluster with the
 [k8s sandbox](../../README.md#kubernetes-sandbox), for a GitLab that runs
 outside the cluster:
 
-- GitLab sends webhooks through an Ingress.
+- GitLab sends its system hook and the project webhooks through an Ingress.
 - Each job runs in a pod claimed from an agent-sandbox warm pool, in a
   namespace of its own (`<release namespace>-sandboxes`).
 - Sandboxes reach Claude through claude-copilot's
@@ -52,14 +52,16 @@ sandbox:
 
 The secrets go in a Secret you make yourself, so they stay out of your
 values (see [.env.example](../../.env.example) for what each one is; use
-`ANTHROPIC_API_KEY` in place of `CLAUDE_CODE_OAUTH_TOKEN` for an API key):
+`ANTHROPIC_API_KEY` in place of `CLAUDE_CODE_OAUTH_TOKEN` for an API key).
+Make the system hook's secret with `openssl rand -hex 32` and keep it for
+GitLab below:
 
 ```sh
 kubectl create namespace claude-copilot
 kubectl -n claude-copilot create secret generic claude-copilot-secrets \
   --from-literal=DATABASE_URL='postgres://user:password@host:5432/claude_copilot' \
   --from-literal=GITLAB_ADMIN_TOKEN='glpat-...' \
-  --from-literal=WEBHOOK_SIGNING_TOKEN='whsec_...' \
+  --from-literal=SYSTEM_HOOK_SECRET='...' \
   --from-literal=CLAUDE_CODE_OAUTH_TOKEN='sk-ant-oat...'
 ```
 
@@ -73,7 +75,12 @@ helm install claude-copilot deploy/claude-copilot -n claude-copilot \
 Or put the secrets under `secrets:` in your values, and the chart makes the
 Secret.
 
-Set the webhook's URL in GitLab to `https://claude-copilot.example.com/`.
+In GitLab, add a system hook (**Admin > System hooks**) with the URL
+`https://claude-copilot.example.com/system-hook` and the same
+`SYSTEM_HOOK_SECRET` as its secret token. Turn off its optional events (push,
+tag push, merge request, repository update): claude-copilot needs only the
+membership and project events, which every system hook sends. claude-copilot
+then adds a webhook to each project where the bot is a Developer or above.
 
 ## Postgres with CloudNativePG
 

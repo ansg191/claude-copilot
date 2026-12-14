@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
@@ -16,13 +17,17 @@ import (
 // returns, the jobs table shows what the events did.
 func (s *Stack) WaitForWebhooks(ctx context.Context, project *gitlab.Project, trigger string, n int) error {
 	hooks, _, err := s.Admin.Projects.ListProjectHooks(project.ID, nil, gitlab.WithContext(ctx))
-	if err != nil || len(hooks) == 0 {
-		return fmt.Errorf("find the webhook of %s: %v", project.PathWithNamespace, err)
+	if err != nil {
+		return fmt.Errorf("list the webhooks of %s: %w", project.PathWithNamespace, err)
+	}
+	i := slices.IndexFunc(hooks, func(h *gitlab.ProjectHook) bool { return h.URL == ProjectHookURL })
+	if i < 0 {
+		return fmt.Errorf("%s has no webhook of the bot", project.PathWithNamespace)
 	}
 
 	var rejected string
 	isDelivered := func(ctx context.Context) bool {
-		events, err := s.listWebhookEvents(ctx, project.ID, hooks[0].ID)
+		events, err := s.listWebhookEvents(ctx, project.ID, hooks[i].ID)
 		if err != nil {
 			return false
 		}

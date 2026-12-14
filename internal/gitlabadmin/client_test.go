@@ -41,6 +41,17 @@ var testReporterOf = map[int64][]int64{
 	4:  {7, 20, 21},
 }
 
+// testDeveloperOf lists, by user ID, the projects where the user is a
+// Developer or above.
+var testDeveloperOf = map[int64][]int64{
+	12: {7, 8},
+}
+
+// testGroupProjects lists the projects of each group, subgroups included.
+var testGroupProjects = map[int64][]int64{
+	3: {7, 9},
+}
+
 // testMembers are the members of project 7 (members/all, so inherited ones
 // too): user ID to access level and state. dave is not a member.
 var testMembers = map[int64]struct {
@@ -53,12 +64,23 @@ var testMembers = map[int64]struct {
 }
 
 // fakeGitLab answers the API calls the Client makes, and records the
-// token-creation request body and the revoked token IDs.
+// token-creation request body and the revoked token IDs. It keeps project
+// 7's webhooks in hooks.
 type fakeGitLab struct {
 	t           *testing.T
 	createBody  map[string]any
 	revoked     []string
 	createReply string // JSON reply to the create call
+	hooks       []fakeHook
+	nextHookID  int64
+}
+
+// fakeHook is a webhook of project 7. body is the last request that added
+// or changed it.
+type fakeHook struct {
+	id   int64
+	url  string
+	body map[string]any
 }
 
 func (f *fakeGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -87,15 +109,26 @@ func (f *fakeGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, fmt.Sprintf(`{"id":%d,"access_level":%d,"state":%q}`, id, m.level, m.state))
 	case r.Method == http.MethodGet && path == "/api/v4/projects":
 		q := r.URL.Query()
-		if q.Get("membership") != "true" || q.Get("min_access_level") != "20" {
-			f.t.Errorf("list projects: query %v, want membership=true&min_access_level=20", q)
-		}
 		sudo, _ := strconv.ParseInt(r.Header.Get("Sudo"), 10, 64)
-		var list []string
-		for _, id := range slices.Sorted(slices.Values(testReporterOf[sudo])) {
-			list = append(list, makeProjectJSON(id))
+		var ids []int64
+		switch {
+		case q.Get("membership") != "true":
+			f.t.Errorf("list projects: query %v, want membership=true", q)
+		case q.Get("min_access_level") == "20":
+			ids = testReporterOf[sudo]
+		case q.Get("min_access_level") == "30":
+			ids = testDeveloperOf[sudo]
+		default:
+			f.t.Errorf("list projects: query %v, want min_access_level 20 or 30", q)
 		}
-		writeJSON(w, http.StatusOK, "["+strings.Join(list, ",")+"]")
+		writeJSON(w, http.StatusOK, makeProjectListJSON(ids))
+	case r.Method == http.MethodGet && path == "/api/v4/groups/3/projects":
+		if r.URL.Query().Get("include_subgroups") != "true" {
+			f.t.Errorf("list group projects: query %v, want include_subgroups=true", r.URL.Query())
+		}
+		writeJSON(w, http.StatusOK, makeProjectListJSON(testGroupProjects[3]))
+	case strings.HasPrefix(path, "/api/v4/projects/7/hooks"):
+		f.serveHooks(w, r)
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/api/v4/projects/"):
 		id, err := strconv.ParseInt(strings.TrimPrefix(path, "/api/v4/projects/"), 10, 64)
 		if _, ok := testProjects[id]; err != nil || !ok {
@@ -114,6 +147,58 @@ func (f *fakeGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, http.StatusNotFound, `{"message":"404 Not Found"}`)
 	}
+}
+
+// serveHooks answers the calls on project 7's webhooks.
+func (f *fakeGitLab) serveHooks(w http.ResponseWriter, r *http.Request) {
+	var hookID int64
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/api/v4/projects/7/hooks/"); ok {
+		hookID, _ = strconv.ParseInt(rest, 10, 64)
+	}
+	i := slices.IndexFunc(f.hooks, func(h fakeHook) bool { return h.id == hookID })
+	if hookID != 0 && i < 0 {
+		writeJSON(w, http.StatusNotFound, `{"message":"404 Not Found"}`)
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		var list []string
+		for _, h := range f.hooks {
+			list = append(list, fmt.Sprintf(`{"id":%d,"url":%q}`, h.id, h.url))
+		}
+		writeJSON(w, http.StatusOK, "["+strings.Join(list, ",")+"]")
+	case http.MethodPost:
+		body := f.decodeBody(r)
+		f.nextHookID++
+		h := fakeHook{id: f.nextHookID, url: fmt.Sprint(body["url"]), body: body}
+		f.hooks = append(f.hooks, h)
+		writeJSON(w, http.StatusCreated, fmt.Sprintf(`{"id":%d,"url":%q}`, h.id, h.url))
+	case http.MethodPut:
+		body := f.decodeBody(r)
+		f.hooks[i].url = fmt.Sprint(body["url"])
+		f.hooks[i].body = body
+		writeJSON(w, http.StatusOK, fmt.Sprintf(`{"id":%d,"url":%q}`, hookID, f.hooks[i].url))
+	case http.MethodDelete:
+		f.hooks = slices.Delete(f.hooks, i, i+1)
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (f *fakeGitLab) decodeBody(r *http.Request) map[string]any {
+	var body map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		f.t.Errorf("%s %s: decode body: %v", r.Method, r.URL.Path, err)
+	}
+	return body
+}
+
+func makeProjectListJSON(ids []int64) string {
+	var list []string
+	for _, id := range slices.Sorted(slices.Values(ids)) {
+		list = append(list, makeProjectJSON(id))
+	}
+	return "[" + strings.Join(list, ",") + "]"
 }
 
 func makeProjectJSON(id int64) string {

@@ -33,6 +33,8 @@ go_library(
         "token_reads_shared_private_project.go",
         "token_visibility_cap.go",
         "token_writes_job_project.go",
+        "webhook_follows_bot.go",
+        "webhook_follows_bot_in_group.go",
     ],
     importpath = "github.com/ansg191/claude-copilot/integration/tests",
     visibility = ["//visibility:public"],

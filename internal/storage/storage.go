@@ -14,6 +14,9 @@ import (
 // stop the job's session.
 var ErrLeaseLost = errors.New("storage: job lease lost")
 
+// ErrNotFound means the thing asked for is not stored.
+var ErrNotFound = errors.New("storage: not found")
+
 // ErrQueueEmpty means ClaimJob found no queued job it could claim.
 var ErrQueueEmpty = errors.New("storage: no queued job")
 

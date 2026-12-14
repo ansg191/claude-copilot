@@ -25,6 +25,10 @@ type Test struct {
 
 // All lists every test. Those that don't need Claude Code come first.
 var All = []Test{
+	// Where the bot has webhooks.
+	testWebhookFollowsBot,
+	testWebhookFollowsBotInGroup,
+
 	// Who can trigger the bot.
 	testGuestCannotTrigger,
 	testReporterCannotTrigger,

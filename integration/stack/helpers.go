@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 
@@ -12,8 +13,8 @@ import (
 )
 
 // CreateProject creates a project with a README, from opts (Name at least),
-// makes the bot a Developer of it, and adds a webhook that sends its issue,
-// comment and merge request events to the bot.
+// makes the bot a Developer of it, and waits until the bot has added its
+// webhook to the project.
 func (s *Stack) CreateProject(ctx context.Context, opts *gitlab.CreateProjectOptions) (*gitlab.Project, error) {
 	opts.InitializeWithReadme = new(true)
 	project, _, err := s.Admin.Projects.CreateProject(opts, gitlab.WithContext(ctx))
@@ -34,19 +35,29 @@ func (s *Stack) CreateProject(ctx context.Context, opts *gitlab.CreateProjectOpt
 		return nil, err
 	}
 
-	_, _, err = s.Admin.Projects.AddProjectHook(project.ID, &gitlab.AddProjectHookOptions{
-		URL:                      new(WebhookURL),
-		SigningToken:             new(s.WebhookSigningToken),
-		IssuesEvents:             new(true),
-		ConfidentialIssuesEvents: new(true),
-		NoteEvents:               new(true),
-		ConfidentialNoteEvents:   new(true),
-		MergeRequestsEvents:      new(true),
-	}, gitlab.WithContext(ctx))
+	err = s.WaitForBotWebhook(ctx, project, true)
 	if err != nil {
-		return nil, fmt.Errorf("add the webhook to %s: %w", project.PathWithNamespace, err)
+		return nil, err
 	}
 	return project, nil
+}
+
+// WaitForBotWebhook waits until project has the bot's webhook, if want is
+// true, or no longer has it, if want is false.
+func (s *Stack) WaitForBotWebhook(ctx context.Context, project *gitlab.Project, want bool) error {
+	hasWebhook := func(ctx context.Context) bool {
+		hooks, _, err := s.Admin.Projects.ListProjectHooks(project.ID, nil, gitlab.WithContext(ctx))
+		if err != nil {
+			return false
+		}
+		found := slices.ContainsFunc(hooks, func(h *gitlab.ProjectHook) bool { return h.URL == ProjectHookURL })
+		return found == want
+	}
+	what := "the bot to add its webhook to " + project.PathWithNamespace
+	if !want {
+		what = "the bot to remove its webhook from " + project.PathWithNamespace
+	}
+	return WaitFor(ctx, what, hasWebhook)
 }
 
 // CreateUser creates a user with a random password. An external user can

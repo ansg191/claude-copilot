@@ -4,6 +4,7 @@ go_library(
     name = "gitlabadmin",
     srcs = [
         "client.go",
+        "hooks.go",
         "project.go",
         "readaccess.go",
         "token.go",
@@ -22,6 +23,7 @@ go_test(
     size = "small",
     srcs = [
         "client_test.go",
+        "hooks_test.go",
         "project_test.go",
         "token_test.go",
         "trigger_test.go",

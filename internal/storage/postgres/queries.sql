@@ -127,3 +127,21 @@ SELECT id FROM jobs
 WHERE claude_token_sha256 = $1
   AND status IN ('running', 'finishing')
   AND heartbeat_at >= now() - sqlc.arg(lease_timeout)::interval;
+
+-- name: LockProjectWebhook :exec
+-- Held until the transaction ends. The key is the project ID; goose's own
+-- migration lock uses a key far above any project ID.
+SELECT pg_advisory_xact_lock(sqlc.arg(project_id)::bigint);
+
+-- name: FindWebhookToken :one
+SELECT signing_token FROM project_webhooks WHERE project_id = $1;
+
+-- name: SaveWebhookToken :exec
+INSERT INTO project_webhooks (project_id, signing_token) VALUES ($1, $2)
+ON CONFLICT (project_id) DO UPDATE SET signing_token = excluded.signing_token;
+
+-- name: DeleteWebhookToken :exec
+DELETE FROM project_webhooks WHERE project_id = $1;
+
+-- name: ListWebhookProjects :many
+SELECT project_id FROM project_webhooks ORDER BY project_id;

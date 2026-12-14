@@ -29,10 +29,10 @@
 #
 # (GitLab deletes that file after 24 hours, so change the password once in.)
 #
-# For GitLab to deliver webhooks to the app on the host, use the webhook URL
-# http://host.docker.internal:8080/... and turn on Admin > Settings > Network >
+# For GitLab to deliver webhooks to the app on the host, set PUBLIC_URL to
+# http://host.docker.internal:8080 and turn on Admin > Settings > Network >
 # Outbound requests > "Allow requests to the local network from webhooks and
-# integrations".
+# integrations". tools/setup-gitlab.sh does both.
 
 services:
   gitlab:

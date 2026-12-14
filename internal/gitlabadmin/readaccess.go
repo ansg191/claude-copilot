@@ -41,11 +41,11 @@ type readableProjects struct {
 func (c *Client) findReadableProjects(ctx context.Context, bot, asker *gitlab.User, jobProject *gitlab.Project) (readableProjects, error) {
 	var found readableProjects
 
-	botProjects, err := c.listReporterProjects(ctx, bot)
+	botProjects, err := c.listMemberProjects(ctx, bot, gitlab.ReporterPermissions)
 	if err != nil {
 		return found, err
 	}
-	askerProjects, err := c.listReporterProjects(ctx, asker)
+	askerProjects, err := c.listMemberProjects(ctx, asker, gitlab.ReporterPermissions)
 	if err != nil {
 		return found, err
 	}
@@ -69,13 +69,13 @@ func (c *Client) findReadableProjects(ctx context.Context, bot, asker *gitlab.Us
 	return found, nil
 }
 
-// listReporterProjects lists the projects where user is a Reporter or above,
-// directly or through a group. It asks GitLab as that user (sudo).
-func (c *Client) listReporterProjects(ctx context.Context, user *gitlab.User) ([]*gitlab.Project, error) {
+// listMemberProjects lists the projects where user has at least the role
+// minAccess, directly or through a group. It asks GitLab as that user (sudo).
+func (c *Client) listMemberProjects(ctx context.Context, user *gitlab.User, minAccess gitlab.AccessLevelValue) ([]*gitlab.Project, error) {
 	opts := &gitlab.ListProjectsOptions{
-		ListOptions:    gitlab.ListOptions{PerPage: 100},
+		PerPage:        100,
 		Membership:     new(true),
-		MinAccessLevel: new(gitlab.ReporterPermissions),
+		MinAccessLevel: new(minAccess),
 	}
 	projects, err := gitlab.ScanAndCollect(func(page gitlab.PaginationOptionFunc) ([]*gitlab.Project, *gitlab.Response, error) {
 		return c.api.Projects.ListProjects(opts, page, gitlab.WithSudo(user.ID), gitlab.WithContext(ctx))

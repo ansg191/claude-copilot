@@ -15,7 +15,8 @@ alternative to GitLab Duo.
 
 1. You create a bot account (for example `@claude`) on GitLab and give it
    access to your projects.
-2. claude-copilot receives webhook events from GitLab.
+2. claude-copilot adds a webhook to each project where the bot is a
+   Developer or above, and receives its events (see [Webhooks](#webhooks)).
 3. When someone mentions the bot, assigns it to an issue, or requests its
    review, claude-copilot reads the surrounding context: the issue or MR, the
    discussion thread, the diff, and the repository.
@@ -144,13 +145,14 @@ boot), prints the `root` password, and sets GitLab up for the bot:
 2. Creates a `root` token with the `api` and `sudo` scopes for claude-copilot
    (`GITLAB_ADMIN_TOKEN`, see [Job tokens](#job-tokens)).
 3. Creates the project `root/test` and adds `@claude` as a Developer.
-4. Allows webhooks to the local network and adds a project webhook to
-   `http://host.docker.internal:8080/`, with a signing token.
+4. Allows webhooks to the local network and adds a system hook to
+   `http://host.docker.internal:8080/system-hook`, with a secret token.
+   claude-copilot adds the webhook to `root/test` itself when it starts.
 
-It writes the admin token and the webhook's signing token into `.env`, created from
-`.env.example`. It is meant for a fresh GitLab; running it again creates
-another admin token without revoking the old one.
-`BOT_USERNAME`, `PROJECT_NAME` and `WEBHOOK_URL` change its defaults.
+It writes the admin token, `PUBLIC_URL` and the system hook's secret token
+into `.env`, created from `.env.example`. It is meant for a fresh GitLab;
+running it again creates another admin token without revoking the old one.
+`BOT_USERNAME`, `PROJECT_NAME` and `PUBLIC_URL` change its defaults.
 
 GitLab is then at <http://host.docker.internal:8929/root/test>. Set `ANTHROPIC_API_KEY` or
 `CLAUDE_CODE_OAUTH_TOKEN` in `.env`, then start the bot in compose:
@@ -618,34 +620,44 @@ starts when the first one finishes.
 
 _To be written._ Configuration will cover:
 
-- GitLab connection: instance URL, administrator token, and webhook signing
-  token or secret token (see [Webhook authentication](#webhook-authentication)).
+- GitLab connection: instance URL, administrator token, claude-copilot's
+  public URL, and the system hook's secret token (see [Webhooks](#webhooks)).
 - Anthropic API key and model selection.
 - Which projects or groups the bot answers in.
 - Workspace sandboxing and resource limits.
 
-### Webhook authentication
+### Webhooks
 
-claude-copilot accepts a webhook only if it can tell that GitLab sent it. Set
-one or both of:
+claude-copilot keeps a webhook in every project where the bot is a
+Developer or above, directly or through a group, and removes it from
+projects the bot leaves. You add one system hook; claude-copilot adds the
+project webhooks.
 
-- `WEBHOOK_SIGNING_TOKEN` (recommended, GitLab 19.0 and later): the webhook's
-  signing token, `whsec_` followed by a base64 key. GitLab signs each delivery
-  with it (HMAC-SHA256 over the `webhook-id` and `webhook-timestamp` headers
-  and the body, as the [Standard Webhooks](https://www.standardwebhooks.com/)
-  spec says) and sends the signature in `webhook-signature`. A delivery whose
-  `webhook-timestamp` is more than 5 minutes from claude-copilot's clock is
-  rejected, so a recorded delivery cannot be replayed later. In the webhook's
-  settings, select **Generate signing token** and copy it; or make one with
-  `echo "whsec_$(openssl rand -base64 32)"` and set it as the webhook's
-  `signing_token` through the API.
-- `WEBHOOK_SECRET`: the webhook's **Secret token**, which GitLab sends as is in
-  `X-Gitlab-Token`. Anyone who sees one delivery can reuse it.
+- `PUBLIC_URL`: where GitLab reaches claude-copilot, such as
+  `https://claude-copilot.example.com`. Project webhooks point at
+  `$PUBLIC_URL/project-hook`.
+- `SYSTEM_HOOK_SECRET`: the secret token of the system hook. In GitLab, go to
+  **Admin > System hooks**, add a hook to `$PUBLIC_URL/system-hook` with this
+  secret token, and turn off its optional events (push, tag push, merge
+  request, repository update). Generate a secret with `openssl rand -hex 32`.
 
-With both set, a delivery that has a `webhook-signature` must have a valid
-signature, and one that does not must have the secret token. To move a
-webhook to signing without dropping deliveries, add the signing token to the
-webhook and to claude-copilot, then remove the secret token from both.
+The system hook tells claude-copilot when the bot joins or leaves a project
+or group, its role there changes, or a project is created, moved or deleted.
+claude-copilot then checks the projects concerned. It also checks every
+project when it starts and every `RECONCILE_INTERVAL` (default `1h`), to
+catch what the system hook does not report, such as a project shared with a
+group the bot is in, and deliveries it missed while it was down.
+
+Each project webhook gets its own signing token, which claude-copilot
+generates and keeps in its database. GitLab (19.0 and later) signs each
+delivery with it (HMAC-SHA256 over the `webhook-id` and `webhook-timestamp`
+headers and the body, as the
+[Standard Webhooks](https://www.standardwebhooks.com/) spec says).
+claude-copilot looks up the token of the project the delivery says it is
+from, and rejects the delivery unless the signature matches. A delivery
+whose `webhook-timestamp` is more than 5 minutes from claude-copilot's clock
+is rejected too, so a recorded delivery cannot be replayed later. A token
+for one project cannot sign deliveries for another.
 
 ### Logs
 

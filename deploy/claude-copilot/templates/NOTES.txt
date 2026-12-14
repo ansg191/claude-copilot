@@ -1,9 +1,12 @@
 claude-copilot is starting in {{ .Release.Namespace }}, with sandboxes in {{ include "claude-copilot.sandboxNamespace" . }}.
 {{- if .Values.ingress.enabled }}
 
-Point your GitLab webhook at:
+Point GitLab's system hook (Admin > System hooks) at:
 
-  {{ if .Values.ingress.tls }}https{{ else }}http{{ end }}://{{ .Values.ingress.host }}/
+  {{ if .Values.ingress.tls }}https{{ else }}http{{ end }}://{{ .Values.ingress.host }}/system-hook
+
+with SYSTEM_HOOK_SECRET as its secret token. claude-copilot adds a webhook to
+each project where the bot is a Developer or above.
 {{- end }}
 
 Check it with:

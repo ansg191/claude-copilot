@@ -7,6 +7,9 @@
   "SANDBOX_K8S_CONNECTIVITY" "in-cluster-service"
   "CLAUDE_PROXY_URL" (printf "http://%s-claude-proxy.%s.svc:8081" (include "claude-copilot.fullname" .) .Release.Namespace)
 -}}
+{{- if .Values.ingress.enabled }}
+{{- $_ := set $settings "PUBLIC_URL" (printf "%s://%s" (ternary "https" "http" (not (empty .Values.ingress.tls))) .Values.ingress.host) }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:

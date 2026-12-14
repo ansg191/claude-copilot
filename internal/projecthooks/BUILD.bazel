@@ -1,0 +1,20 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "projecthooks",
+    srcs = ["projecthooks.go"],
+    importpath = "github.com/ansg191/claude-copilot/internal/projecthooks",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//internal/logging",
+        "//internal/storage",
+    ],
+)
+
+go_test(
+    name = "projecthooks_test",
+    size = "small",
+    srcs = ["projecthooks_test.go"],
+    embed = [":projecthooks"],
+    deps = ["//internal/storage"],
+)
