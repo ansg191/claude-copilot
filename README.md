@@ -516,7 +516,8 @@ working once the job ends, or soon after its worker dies.
 The proxy listens on `CLAUDE_PROXY_ADDR` (default `:8081`), apart from
 webhooks. `CLAUDE_PROXY_URL` is its URL as sandboxes reach it: for the local
 sandbox, `http://127.0.0.1:8081`; for the docker sandbox,
-`http://host.docker.internal:8081`. The sandbox also gets
+`http://host.docker.internal:8081`, which sandbox containers resolve to the
+Docker host on Linux too. The sandbox also gets
 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, so the proxy is the only place
 Claude Code calls.
 

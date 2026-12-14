@@ -74,7 +74,9 @@ func LoadConfig() (Config, error) {
 // persists between processes (env, HOME, files outside Workdir).
 //
 // The container gets the image's env and user, plus Spec.Secrets and
-// StartRequest.Env. The image's entrypoint and command are replaced by
+// StartRequest.Env. host.docker.internal resolves to the Docker host, as
+// Docker Desktop and OrbStack already do, so on Linux too the container
+// reaches services on the host, such as the Claude proxy. The image's entrypoint and command are replaced by
 // StartRequest.Args. Output is not logged by Docker. The provider never
 // pulls the image: it must already be on the Docker host.
 //
@@ -209,6 +211,8 @@ func (s *dockerSandbox) createContainer(ctx context.Context, args []string, dir 
 			}},
 			// Output can hold secrets: do not write it to disk.
 			LogConfig: container.LogConfig{Type: "none"},
+			// Linux Docker does not add this name by itself.
+			ExtraHosts: []string{"host.docker.internal:host-gateway"},
 		},
 	})
 	if err != nil {

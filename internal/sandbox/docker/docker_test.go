@@ -122,6 +122,21 @@ func TestSecrets(t *testing.T) {
 	}
 }
 
+// The dind daemon runs on Linux, which does not add host.docker.internal
+// on its own.
+func TestHostDockerInternal(t *testing.T) {
+	sb := makeSandbox(t, makeProvider(t))
+	res, err := sandbox.Run(t.Context(), sb, sandbox.ExecRequest{
+		Args: []string{"grep", "-c", "host.docker.internal", "/etc/hosts"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ExitCode != 0 {
+		t.Errorf("host.docker.internal not in /etc/hosts (exit %d)", res.ExitCode)
+	}
+}
+
 func TestRun(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t))
 	tests := []struct {

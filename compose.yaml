@@ -15,8 +15,9 @@
 #
 #   127.0.0.1 host.docker.internal
 #
-# On Linux, containers do not resolve host.docker.internal by default, so the
-# docker sandbox cannot reach GitLab there yet.
+# On Linux, containers do not resolve host.docker.internal by default; the
+# services below and the docker sandbox's containers map it to the host
+# themselves (host-gateway).
 #
 # If another Postgres already holds port 5432, start with POSTGRES_PORT=<port>
 # and use that port in DATABASE_URL.
