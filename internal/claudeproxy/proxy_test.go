@@ -47,7 +47,7 @@ func (f *fakeStore) SetClaudeToken(_ context.Context, jobID int64, sha256 []byte
 	return nil
 }
 
-func (f *fakeStore) FindClaudeTokenJob(_ context.Context, sha256 []byte) (int64, bool, error) {
+func (f *fakeStore) FindClaudeTokenJob(_ context.Context, sha256 []byte) (jobID int64, found bool, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -91,10 +91,10 @@ type upstreamRequest struct {
 
 // startUpstream starts a fake Anthropic that records each request in got
 // and answers with status and body.
-func startUpstream(t *testing.T, status int, body string) (*url.URL, chan upstreamRequest) {
+func startUpstream(t *testing.T, status int, body string) (u *url.URL, got chan upstreamRequest) {
 	t.Helper()
 
-	got := make(chan upstreamRequest, 1)
+	got = make(chan upstreamRequest, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		got <- upstreamRequest{path: r.URL.Path, header: r.Header.Clone(), body: string(b)}
@@ -114,7 +114,7 @@ func startUpstream(t *testing.T, status int, body string) (*url.URL, chan upstre
 
 // sendRequest sends a POST to the proxy at path, with header, and returns
 // the response's status and body.
-func sendRequest(t *testing.T, p *Proxy, path string, header http.Header) (int, string) {
+func sendRequest(t *testing.T, p *Proxy, path string, header http.Header) (status int, body string) {
 	t.Helper()
 
 	srv := httptest.NewServer(p)

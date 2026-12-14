@@ -102,13 +102,13 @@ func logEvent(log *slog.Logger, line []byte) {
 
 	switch {
 	case ev.Type == "system" && ev.Subtype == "init":
-		logInit(log, ev)
+		logInit(log, &ev)
 	case ev.Type == "assistant":
-		logAssistantMessage(log, ev)
+		logAssistantMessage(log, &ev)
 	case ev.Type == "user":
-		logToolResults(log, ev)
+		logToolResults(log, &ev)
 	case ev.Type == "result":
-		logResultDetails(log, ev)
+		logResultDetails(log, &ev)
 	default:
 		log.Debug("agent: event", "type", ev.Type, "subtype", ev.Subtype,
 			"event", logging.Shorten(string(line), maxLoggedText))
@@ -117,7 +117,7 @@ func logEvent(log *slog.Logger, line []byte) {
 
 // logInit logs the start of the session, and warns about each MCP server
 // that did not connect: without the GitLab one, Claude cannot reply.
-func logInit(log *slog.Logger, ev streamEvent) {
+func logInit(log *slog.Logger, ev *streamEvent) {
 	servers := make([]string, len(ev.MCPServers))
 	for i, s := range ev.MCPServers {
 		servers[i] = s.Name + "=" + s.Status
@@ -136,8 +136,10 @@ func logInit(log *slog.Logger, ev streamEvent) {
 }
 
 // logAssistantMessage logs what Claude says, thinks and calls.
-func logAssistantMessage(log *slog.Logger, ev streamEvent) {
-	for _, block := range decodeContent(ev.Message.Content) {
+func logAssistantMessage(log *slog.Logger, ev *streamEvent) {
+	blocks := decodeContent(ev.Message.Content)
+	for i := range blocks {
+		block := &blocks[i]
 		switch block.Type {
 		case "text":
 			log.Debug("agent: Claude says", "text", logging.Shorten(block.Text, maxLoggedText))
@@ -152,8 +154,10 @@ func logAssistantMessage(log *slog.Logger, ev streamEvent) {
 
 // logToolResults logs each tool's output. A failed call is logged at info,
 // since it is often why a job goes wrong (a GitLab call refused, say).
-func logToolResults(log *slog.Logger, ev streamEvent) {
-	for _, block := range decodeContent(ev.Message.Content) {
+func logToolResults(log *slog.Logger, ev *streamEvent) {
+	blocks := decodeContent(ev.Message.Content)
+	for i := range blocks {
+		block := &blocks[i]
 		if block.Type != "tool_result" {
 			continue
 		}
@@ -170,7 +174,7 @@ func logToolResults(log *slog.Logger, ev streamEvent) {
 
 // logResultDetails logs the numbers in a "result" event, and warns about
 // each tool call that --allowedTools denied.
-func logResultDetails(log *slog.Logger, ev streamEvent) {
+func logResultDetails(log *slog.Logger, ev *streamEvent) {
 	log.Debug("agent: turn details",
 		"session_id", ev.SessionID, "subtype", ev.Subtype, "num_turns", ev.NumTurns,
 		"duration_ms", ev.DurationMS, "duration_api_ms", ev.DurationAPIMS,
@@ -205,7 +209,9 @@ func readToolOutput(raw json.RawMessage) string {
 
 	var parts []string
 
-	for _, block := range decodeContent(raw) {
+	blocks := decodeContent(raw)
+	for i := range blocks {
+		block := &blocks[i]
 		if block.Type == "text" {
 			parts = append(parts, block.Text)
 		}

@@ -104,7 +104,7 @@ type localSandbox struct {
 //   - A nil Stdout or Stderr throws that output away.
 //   - Cancelling ctx kills the process and every process it started.
 //   - Start fails after Destroy.
-func (s *localSandbox) Start(ctx context.Context, req sandbox.StartRequest) (sandbox.Process, error) {
+func (s *localSandbox) Start(ctx context.Context, req *sandbox.StartRequest) (sandbox.Process, error) {
 	cmd, err := s.makeCmd(ctx, req)
 	if err != nil {
 		return nil, err
@@ -144,7 +144,7 @@ func (s *localSandbox) Start(ctx context.Context, req sandbox.StartRequest) (san
 }
 
 // makeCmd checks req and builds the command for it, without starting it.
-func (s *localSandbox) makeCmd(ctx context.Context, req sandbox.StartRequest) (*exec.Cmd, error) {
+func (s *localSandbox) makeCmd(ctx context.Context, req *sandbox.StartRequest) (*exec.Cmd, error) {
 	if len(req.Args) == 0 {
 		return nil, errors.New("start: empty Args")
 	}

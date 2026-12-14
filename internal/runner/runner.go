@@ -77,8 +77,8 @@ type Runner struct {
 
 // NewRunner returns a Runner using sandbox provider p, agent c, inbox for the
 // job's messages, and tokens for each job's GitLab token.
-func NewRunner(p sandbox.Provider, c *agent.ClaudeCode, inbox Inbox, tokens TokenIssuer, opts Options) *Runner {
-	return &Runner{sandboxes: p, claude: c, inbox: inbox, tokens: tokens, opts: opts}
+func NewRunner(p sandbox.Provider, c *agent.ClaudeCode, inbox Inbox, tokens TokenIssuer, opts *Options) *Runner {
+	return &Runner{sandboxes: p, claude: c, inbox: inbox, tokens: tokens, opts: *opts}
 }
 
 const (
@@ -135,7 +135,7 @@ const (
 //
 // Each step is logged with ctx's logger, with the job's token and the Claude
 // credentials hidden (logging.HideSecrets).
-func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
+func (r *Runner) RunJob(ctx context.Context, j *job.Job) (job.Outcome, error) {
 	claudeToken, err := r.createClaudeToken(ctx, j.ID)
 	if err != nil {
 		return job.Outcome{}, fmt.Errorf("runner: create Claude token: %w", err)
@@ -218,7 +218,7 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 
 	log.Info("runner: starting Claude Code session", "dir", repoDir)
 
-	sess, err := r.claude.Start(sessCtx, sb, agent.Request{
+	sess, err := r.claude.Start(sessCtx, sb, &agent.Request{
 		Dir:                repoDir,
 		AppendSystemPrompt: buildSystemPrompt(r.opts.BotUsername),
 		AllowedTools:       allowedTools,
@@ -324,7 +324,7 @@ func (r *Runner) createClaudeToken(ctx context.Context, jobID int64) (string, er
 
 // makeAgentEnv returns the env for Claude Code: git's settings, and the
 // Claude proxy's URL if the job has a token for it.
-func (r *Runner) makeAgentEnv(j job.Job, claudeToken string) map[string]string {
+func (r *Runner) makeAgentEnv(j *job.Job, claudeToken string) map[string]string {
 	env := makeGitEnv(nil, j.CloneURL, r.opts.BotUsername)
 	if claudeToken != "" {
 		env["ANTHROPIC_BASE_URL"] = r.opts.ClaudeProxyURL
@@ -417,7 +417,7 @@ func makeOutcome(res agent.Result, secrets ...string) job.Outcome {
 // upstream) at the MR head, or a detached HEAD if SourceBranch is empty or
 // the MR is from a fork (whose branch is not origin's); for issues it is the
 // default branch tracking origin.
-func cloneRepo(ctx context.Context, sb sandbox.Sandbox, j job.Job, token string) error {
+func cloneRepo(ctx context.Context, sb sandbox.Sandbox, j *job.Job, token string) error {
 	if j.CloneURL == "" || j.Ref == "" {
 		return errors.New("runner: clone: job has no clone URL or ref")
 	}

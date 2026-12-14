@@ -58,10 +58,10 @@ func runHostGit(t *testing.T, dir string, args ...string) string {
 // makeOrigin creates a bare repo with branch main, branch feature and the
 // MR ref refs/merge-requests/7/head (= feature). It returns the bare repo
 // dir and feature's commit.
-func makeOrigin(t *testing.T) (string, string) {
+func makeOrigin(t *testing.T) (bare, feature string) {
 	t.Helper()
 	root := t.TempDir()
-	bare := filepath.Join(root, "origin.git")
+	bare = filepath.Join(root, "origin.git")
 	work := filepath.Join(root, "work")
 	runHostGit(t, root, "init", "-q", "--bare", "-b", "main", bare)
 	runHostGit(t, root, "init", "-q", "-b", "main", work)
@@ -74,7 +74,7 @@ func makeOrigin(t *testing.T) (string, string) {
 	runHostGit(t, work, "commit", "-qm", "init")
 	runHostGit(t, work, "push", "-q", bare, "main")
 	runHostGit(t, work, "commit", "-q", "--allow-empty", "-m", "feature")
-	feature := runHostGit(t, work, "rev-parse", "HEAD")
+	feature = runHostGit(t, work, "rev-parse", "HEAD")
 	runHostGit(t, work, "push", "-q", bare, "HEAD:refs/heads/feature", "HEAD:refs/merge-requests/7/head")
 
 	return bare, feature
@@ -118,12 +118,12 @@ func TestRunJobLocalSandbox(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			sandboxRoot := t.TempDir()
 			inbox := &fakeInbox{t: t, steps: []inboxStep{{msgs: []job.Message{mention("alice", "go")}}, {closed: true}}}
-			r := NewRunner(local.NewProvider(t.Context(), local.Config{Root: sandboxRoot}), agent.NewClaudeCode([]string{script}, "", 0), inbox, &fakeTokens{}, testOpts)
+			r := NewRunner(local.NewProvider(t.Context(), local.Config{Root: sandboxRoot}), agent.NewClaudeCode([]string{script}, "", 0), inbox, &fakeTokens{}, &testOpts)
 
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 
-			o, err := r.RunJob(ctx, tc.j)
+			o, err := r.RunJob(ctx, &tc.j)
 			if err != nil {
 				t.Fatalf("RunJob: %v", err)
 			}
@@ -137,7 +137,7 @@ func TestRunJobLocalSandbox(t *testing.T) {
 				"branch=" + tc.wantBranch + " ",
 				"home=ok",
 				"base=ok",
-				"cred=[]", // file:// gets no credential helper
+				"cred=[]", // a file:// URL gets no credential helper
 				"push=ok",
 				"author=claude-bot/claude-bot@noreply.localhost ",
 			} {
@@ -221,8 +221,8 @@ func TestRunJobRejectsBadRefs(t *testing.T) {
 	for _, name := range []string{"a..b", "x:y", "has space", "star*", "@{-1}", "a~1", "q?", "end.lock", "ctl\x01"} {
 		t.Run(name, func(t *testing.T) {
 			inbox := &fakeInbox{t: t}
-			r := NewRunner(local.NewProvider(t.Context(), local.Config{Root: t.TempDir()}), agent.NewClaudeCode([]string{"claude"}, "", 0), inbox, &fakeTokens{}, testOpts)
-			j := job.Job{Target: job.Target{Kind: job.TargetMergeRequest, IID: 1}, CloneURL: "file:///nonexistent",
+			r := NewRunner(local.NewProvider(t.Context(), local.Config{Root: t.TempDir()}), agent.NewClaudeCode([]string{"claude"}, "", 0), inbox, &fakeTokens{}, &testOpts)
+			j := &job.Job{Target: job.Target{Kind: job.TargetMergeRequest, IID: 1}, CloneURL: "file:///nonexistent",
 				Ref: "refs/merge-requests/1/head", SourceBranch: name, TargetBranch: "main"}
 
 			_, err := r.RunJob(t.Context(), j)

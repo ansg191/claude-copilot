@@ -55,7 +55,7 @@ const maxStdinChunk = 64 << 10
 //   - A nil Stdout or Stderr throws that output away.
 //   - Cancelling ctx kills the process and everything it started.
 //   - Start fails after Destroy.
-func (s *openshellSandbox) Start(ctx context.Context, req sandbox.StartRequest) (sandbox.Process, error) {
+func (s *openshellSandbox) Start(ctx context.Context, req *sandbox.StartRequest) (sandbox.Process, error) {
 	if len(req.Args) == 0 {
 		return nil, errors.New("start: empty Args")
 	}

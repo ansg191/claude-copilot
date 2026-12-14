@@ -94,7 +94,7 @@ func runTests(m *testing.M) int {
 	dir, err := os.MkdirTemp("", "k8s-sandbox-test-")
 	if err != nil {
 		slog.Error("make temp dir", "err", err)
-		os.Exit(1)
+		return 1
 	}
 	defer os.RemoveAll(dir)
 
@@ -113,7 +113,7 @@ func runTests(m *testing.M) int {
 	)
 	if err != nil {
 		slog.Error("create kind cluster", "err", err)
-		os.Exit(1)
+		return 1
 	}
 	defer func() {
 		if err := kind.Delete(name, kubeconfigPath); err != nil {
@@ -402,7 +402,7 @@ func makeProvider(t *testing.T) *Provider {
 	// the namespace through the kubeconfig's context.
 	t.Setenv("KUBECONFIG", providerKubeconfigPath)
 
-	p, err := NewProvider(t.Context(), Config{WarmPool: testWarmPool, SandboxdToken: testToken})
+	p, err := NewProvider(t.Context(), &Config{WarmPool: testWarmPool, SandboxdToken: testToken})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -568,7 +568,7 @@ func TestStartError(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := sb.Start(t.Context(), tt.req); err == nil {
+			if _, err := sb.Start(t.Context(), &tt.req); err == nil {
 				t.Fatal("expected error")
 			}
 		})
@@ -591,7 +591,7 @@ func TestMissingCommandExits127(t *testing.T) {
 func TestWriteAfterExitIsEPIPE(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t))
 
-	proc, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"true"}})
+	proc, err := sb.Start(t.Context(), &sandbox.StartRequest{Args: []string{"true"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -634,7 +634,7 @@ func TestContextCancel(t *testing.T) {
 func TestKill(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t))
 
-	proc, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"sleep", "60"}})
+	proc, err := sb.Start(t.Context(), &sandbox.StartRequest{Args: []string{"sleep", "60"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -656,7 +656,7 @@ func TestKill(t *testing.T) {
 func TestKillAfterExitKeepsExitCode(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t))
 
-	proc, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"sh", "-c", "exit 3"}})
+	proc, err := sb.Start(t.Context(), &sandbox.StartRequest{Args: []string{"sh", "-c", "exit 3"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -676,14 +676,14 @@ func TestKillAfterExitKeepsExitCode(t *testing.T) {
 func TestWrongTokenIsRejected(t *testing.T) {
 	t.Setenv("KUBECONFIG", providerKubeconfigPath)
 
-	p, err := NewProvider(t.Context(), Config{WarmPool: testWarmPool, SandboxdToken: "wrong"})
+	p, err := NewProvider(t.Context(), &Config{WarmPool: testWarmPool, SandboxdToken: "wrong"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Create does not call sandboxd yet; Start is the first call.
 	sb := makeSandbox(t, p)
 
-	_, err = sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"true"}})
+	_, err = sb.Start(t.Context(), &sandbox.StartRequest{Args: []string{"true"}})
 	if status.Code(err) != codes.Unauthenticated {
 		t.Errorf("Start = %v, want Unauthenticated", err)
 	}
@@ -740,7 +740,7 @@ func TestKillStopsChildren(t *testing.T) {
 	// The shell starts sleep in the background, prints its PID, and waits.
 	stdout, stdoutWriter := io.Pipe()
 
-	proc, err := sb.Start(ctx, sandbox.StartRequest{
+	proc, err := sb.Start(ctx, &sandbox.StartRequest{
 		Args:   []string{"sh", "-c", "sleep 300 & echo $!; wait"},
 		Stdout: stdoutWriter,
 	})
@@ -806,7 +806,7 @@ func TestStreamingStdin(t *testing.T) {
 
 	var out bytes.Buffer
 
-	proc, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"cat"}, Stdout: &out})
+	proc, err := sb.Start(t.Context(), &sandbox.StartRequest{Args: []string{"cat"}, Stdout: &out})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -836,7 +836,7 @@ func TestDestroy(t *testing.T) {
 	ctx := t.Context()
 	claim, pod := sb.sb.ClaimName(), sb.sb.PodName()
 
-	proc, err := sb.Start(ctx, sandbox.StartRequest{Args: []string{"sleep", "60"}})
+	proc, err := sb.Start(ctx, &sandbox.StartRequest{Args: []string{"sleep", "60"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -855,7 +855,7 @@ func TestDestroy(t *testing.T) {
 		t.Error("claim or pod still exists 2 minutes after Destroy")
 	}
 
-	if _, err := sb.Start(ctx, sandbox.StartRequest{Args: []string{"true"}}); err == nil {
+	if _, err := sb.Start(ctx, &sandbox.StartRequest{Args: []string{"true"}}); err == nil {
 		t.Error("Start after Destroy succeeded")
 	}
 }

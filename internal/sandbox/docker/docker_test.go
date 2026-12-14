@@ -234,7 +234,7 @@ func TestStartError(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := sb.Start(t.Context(), tt.req); err == nil {
+			if _, err := sb.Start(t.Context(), &tt.req); err == nil {
 				t.Fatal("expected error")
 			}
 		})
@@ -275,7 +275,7 @@ func TestContextCancel(t *testing.T) {
 func TestKill(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t))
 
-	proc, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"sleep", "60"}})
+	proc, err := sb.Start(t.Context(), &sandbox.StartRequest{Args: []string{"sleep", "60"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +299,7 @@ func TestStreamingStdin(t *testing.T) {
 
 	var out bytes.Buffer
 
-	proc, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"cat"}, Stdout: &out})
+	proc, err := sb.Start(t.Context(), &sandbox.StartRequest{Args: []string{"cat"}, Stdout: &out})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +329,7 @@ func TestDestroy(t *testing.T) {
 	sb := makeSandbox(t, p)
 	ctx := t.Context()
 
-	proc, err := sb.Start(ctx, sandbox.StartRequest{Args: []string{"sleep", "60"}})
+	proc, err := sb.Start(ctx, &sandbox.StartRequest{Args: []string{"sleep", "60"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +354,7 @@ func TestDestroy(t *testing.T) {
 		t.Errorf("volume still exists after Destroy: %v", err)
 	}
 
-	if _, err := sb.Start(ctx, sandbox.StartRequest{Args: []string{"true"}}); err == nil {
+	if _, err := sb.Start(ctx, &sandbox.StartRequest{Args: []string{"true"}}); err == nil {
 		t.Error("Start after Destroy succeeded")
 	}
 }

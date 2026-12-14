@@ -45,26 +45,37 @@ func main() {
 		exitWithError(errors.New("-parallel must be at least 1"))
 	}
 
+	os.Exit(loadAndRunTests(*load, selected, *parallel, *keep))
+}
+
+// loadAndRunTests loads the bot's image and runs the selected tests. It
+// returns the exit code, so that its defers run before os.Exit.
+func loadAndRunTests(load string, selected []tests.Test, parallel int, keep bool) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	if err := loadImage(ctx, *load); err != nil {
-		exitWithError(err)
+	if err := loadImage(ctx, load); err != nil {
+		slog.Error("integration tests could not run", "err", err)
+		return 1
 	}
+
 	// `bazel run` starts the program in its runfiles; work in the source tree.
 	if dir := os.Getenv("BUILD_WORKSPACE_DIRECTORY"); dir != "" {
 		if err := os.Chdir(dir); err != nil {
-			exitWithError(err)
+			slog.Error("integration tests could not run", "err", err)
+			return 1
 		}
 	}
 
-	failed := runTests(ctx, selected, *parallel, *keep)
+	failed := runTests(ctx, selected, parallel, keep)
 	if failed > 0 {
 		slog.Error("FAIL", "failed", failed, "tests", len(selected))
-		os.Exit(1)
+		return 1
 	}
 
 	slog.Info("PASS", "tests", len(selected))
+
+	return 0
 }
 
 // exitWithError logs err and exits with status 1.

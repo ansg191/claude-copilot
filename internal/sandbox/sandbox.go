@@ -56,7 +56,7 @@ func AddSecrets(env, secrets map[string]string) map[string]string {
 type Sandbox interface {
 	// Start launches a process inside the sandbox. It runs until it exits,
 	// ctx is cancelled, or Process.Kill is called.
-	Start(ctx context.Context, req StartRequest) (Process, error)
+	Start(ctx context.Context, req *StartRequest) (Process, error)
 	// Destroy releases the sandbox and everything in it.
 	Destroy(ctx context.Context) error
 }
@@ -113,7 +113,7 @@ type ExecResult struct {
 func Run(ctx context.Context, sb Sandbox, req ExecRequest) (ExecResult, error) {
 	var stdout, stderr bytes.Buffer
 
-	proc, err := sb.Start(ctx, StartRequest{
+	proc, err := sb.Start(ctx, &StartRequest{
 		Args:   req.Args,
 		Dir:    req.Dir,
 		Env:    req.Env,

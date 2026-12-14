@@ -17,7 +17,7 @@ import (
 	"github.com/ansg191/claude-copilot/internal/sandbox/local"
 )
 
-func createSandbox(t *testing.T) (sandbox.Sandbox, string) {
+func createSandbox(t *testing.T) (sb sandbox.Sandbox, dir string) {
 	t.Helper()
 	root := t.TempDir()
 
@@ -36,7 +36,7 @@ func createSandbox(t *testing.T) (sandbox.Sandbox, string) {
 	return sb, filepath.Join(root, entries[0].Name())
 }
 
-func runCmd(t *testing.T, sb sandbox.Sandbox, req sandbox.StartRequest) (stdout, stderr string, code int, err error) {
+func runCmd(t *testing.T, sb sandbox.Sandbox, req *sandbox.StartRequest) (stdout, stderr string, code int, err error) {
 	t.Helper()
 
 	var out, errBuf bytes.Buffer
@@ -73,7 +73,7 @@ func TestStartOutputAndExit(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			out, errOut, code, err := runCmd(t, sb, sandbox.StartRequest{Args: tt.args})
+			out, errOut, code, err := runCmd(t, sb, &sandbox.StartRequest{Args: tt.args})
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -88,7 +88,7 @@ func TestStartOutputAndExit(t *testing.T) {
 func TestStartNilWritersDiscard(t *testing.T) {
 	sb, _ := createSandbox(t)
 
-	proc, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"sh", "-c", "echo a; echo b >&2"}})
+	proc, err := sb.Start(t.Context(), &sandbox.StartRequest{Args: []string{"sh", "-c", "echo a; echo b >&2"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestStartErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := sb.Start(t.Context(), tt.req); err == nil {
+			if _, err := sb.Start(t.Context(), &tt.req); err == nil {
 				t.Fatal("expected error")
 			}
 		})
@@ -146,7 +146,7 @@ func TestDir(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			out, _, code, err := runCmd(t, sb, sandbox.StartRequest{Args: []string{"pwd", "-P"}, Dir: tt.dir})
+			out, _, code, err := runCmd(t, sb, &sandbox.StartRequest{Args: []string{"pwd", "-P"}, Dir: tt.dir})
 			if err != nil || code != 0 {
 				t.Fatalf("code %d err %v", code, err)
 			}
@@ -162,7 +162,7 @@ func TestEnvIsolation(t *testing.T) {
 	t.Setenv("SANDBOX_TEST_LEAK", "secret")
 	sb, root := createSandbox(t)
 
-	out, _, code, err := runCmd(t, sb, sandbox.StartRequest{
+	out, _, code, err := runCmd(t, sb, &sandbox.StartRequest{
 		Args: []string{"env"},
 		Env:  map[string]string{"FOO": "bar"},
 	})
@@ -198,7 +198,7 @@ func TestEnvIsolation(t *testing.T) {
 func TestEnvPrecedence(t *testing.T) {
 	sb, root := createSandbox(t)
 
-	out, _, _, err := runCmd(t, sb, sandbox.StartRequest{
+	out, _, _, err := runCmd(t, sb, &sandbox.StartRequest{
 		Args: []string{"sh", "-c", "echo $HOME $PATH"},
 		Env:  map[string]string{"HOME": "/custom", "PATH": "/bin:/usr/bin"},
 	})
@@ -222,7 +222,7 @@ func TestSecretsReachEveryProcess(t *testing.T) {
 	t.Cleanup(func() { _ = sb.Destroy(context.WithoutCancel(t.Context())) })
 
 	for range 2 {
-		out, _, _, err := runCmd(t, sb, sandbox.StartRequest{
+		out, _, _, err := runCmd(t, sb, &sandbox.StartRequest{
 			Args: []string{"sh", "-c", "echo $TOKEN $SHARED"},
 			Env:  map[string]string{"SHARED": "from-env"},
 		})
@@ -241,7 +241,7 @@ func TestStdin(t *testing.T) {
 
 	var out bytes.Buffer
 
-	proc, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"cat"}, Stdout: &out})
+	proc, err := sb.Start(t.Context(), &sandbox.StartRequest{Args: []string{"cat"}, Stdout: &out})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +280,7 @@ func TestConcurrentWrite(t *testing.T) {
 
 	var out bytes.Buffer
 
-	proc, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"cat"}, Stdout: &out})
+	proc, err := sb.Start(t.Context(), &sandbox.StartRequest{Args: []string{"cat"}, Stdout: &out})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +340,7 @@ func waitWithTimeout(t *testing.T, proc sandbox.Process) (int, error) {
 func TestKill(t *testing.T) {
 	sb, _ := createSandbox(t)
 
-	proc, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"sleep", "30"}})
+	proc, err := sb.Start(t.Context(), &sandbox.StartRequest{Args: []string{"sleep", "30"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +367,7 @@ func TestContextCancel(t *testing.T) {
 	sb, _ := createSandbox(t)
 	ctx, cancel := context.WithCancel(t.Context())
 
-	proc, err := sb.Start(ctx, sandbox.StartRequest{Args: []string{"sleep", "30"}})
+	proc, err := sb.Start(ctx, &sandbox.StartRequest{Args: []string{"sleep", "30"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,7 +397,7 @@ func TestGroupKill(t *testing.T) {
 
 			var out syncBuffer
 
-			proc, err := sb.Start(ctx, sandbox.StartRequest{
+			proc, err := sb.Start(ctx, &sandbox.StartRequest{
 				Args:   []string{"sh", "-c", "sleep 30 & echo $!; wait"},
 				Stdout: &out,
 			})
@@ -430,7 +430,7 @@ func TestWaitReapsBackgroundChildren(t *testing.T) {
 
 	var out syncBuffer
 
-	proc, err := sb.Start(t.Context(), sandbox.StartRequest{
+	proc, err := sb.Start(t.Context(), &sandbox.StartRequest{
 		Args:   []string{"sh", "-c", "sleep 30 & echo $!"},
 		Stdout: &out,
 	})
@@ -464,7 +464,7 @@ func TestCancelAfterExit(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	proc, err := sb.Start(ctx, sandbox.StartRequest{Args: []string{"true"}})
+	proc, err := sb.Start(ctx, &sandbox.StartRequest{Args: []string{"true"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -524,7 +524,7 @@ func TestDestroyKillsLiveProcesses(t *testing.T) {
 
 	var out syncBuffer
 
-	proc, err := sb.Start(t.Context(), sandbox.StartRequest{
+	proc, err := sb.Start(t.Context(), &sandbox.StartRequest{
 		Args:   []string{"sh", "-c", "sleep 30 & echo $!; wait"},
 		Stdout: &out,
 	})
@@ -551,7 +551,7 @@ func TestDestroyKillsLiveProcesses(t *testing.T) {
 
 	waitDead(t, pid)
 
-	if _, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"true"}}); err == nil {
+	if _, err := sb.Start(t.Context(), &sandbox.StartRequest{Args: []string{"true"}}); err == nil {
 		t.Error("Start after Destroy should fail")
 	}
 }
@@ -570,7 +570,7 @@ func TestRelativeRoot(t *testing.T) {
 
 	defer func() { _ = sb.Destroy(t.Context()) }()
 
-	out, _, _, err := runCmd(t, sb, sandbox.StartRequest{Args: []string{"sh", "-c", "echo $HOME"}})
+	out, _, _, err := runCmd(t, sb, &sandbox.StartRequest{Args: []string{"sh", "-c", "echo $HOME"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -583,13 +583,13 @@ func TestRelativeRoot(t *testing.T) {
 func TestInvalidEnv(t *testing.T) {
 	sb, _ := createSandbox(t)
 	for _, key := range []string{"", "A=B", "A\x00B"} {
-		_, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"true"}, Env: map[string]string{key: "v"}})
+		_, err := sb.Start(t.Context(), &sandbox.StartRequest{Args: []string{"true"}, Env: map[string]string{key: "v"}})
 		if err == nil {
 			t.Errorf("key %q: expected error", key)
 		}
 	}
 
-	if _, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"true"}, Env: map[string]string{"A": "x\x00"}}); err == nil {
+	if _, err := sb.Start(t.Context(), &sandbox.StartRequest{Args: []string{"true"}, Env: map[string]string{"A": "x\x00"}}); err == nil {
 		t.Error("NUL value: expected error")
 	}
 }
@@ -597,7 +597,8 @@ func TestInvalidEnv(t *testing.T) {
 type failingWriter struct{ n int }
 
 func (w *failingWriter) Write(b []byte) (int, error) {
-	if w.n++; w.n > 1 {
+	w.n++
+	if w.n > 1 {
 		return 0, errors.New("writer closed")
 	}
 
@@ -607,7 +608,7 @@ func (w *failingWriter) Write(b []byte) (int, error) {
 func TestFailingOutputWriter(t *testing.T) {
 	sb, _ := createSandbox(t)
 
-	proc, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"yes"}, Stdout: &failingWriter{}})
+	proc, err := sb.Start(t.Context(), &sandbox.StartRequest{Args: []string{"yes"}, Stdout: &failingWriter{}})
 	if err != nil {
 		t.Fatal(err)
 	}

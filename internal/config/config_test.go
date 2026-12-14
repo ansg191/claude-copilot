@@ -133,7 +133,7 @@ func TestLoadUnparseableFallsBackToDefault(t *testing.T) {
 		"LEASE_TIMEOUT":    "30", // missing unit
 		"MAX_JOB_DURATION": "1 hour",
 	})
-	assertDefaultNumbers(t, got)
+	assertDefaultNumbers(t, &got)
 }
 
 func TestLoadNonPositiveFallsBackToDefault(t *testing.T) {
@@ -145,11 +145,11 @@ func TestLoadNonPositiveFallsBackToDefault(t *testing.T) {
 			"LEASE_TIMEOUT":    v + "s",
 			"MAX_JOB_DURATION": v + "s",
 		})
-		assertDefaultNumbers(t, got)
+		assertDefaultNumbers(t, &got)
 	}
 }
 
-func assertDefaultNumbers(t *testing.T, got Config) {
+func assertDefaultNumbers(t *testing.T, got *Config) {
 	t.Helper()
 
 	if got.MaxTurns != 50 || got.Workers != 2 {

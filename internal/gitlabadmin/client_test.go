@@ -228,8 +228,8 @@ func writeJSON(w http.ResponseWriter, status int, body string) {
 	_, _ = w.Write([]byte(body))
 }
 
-func startFakeGitLab(t *testing.T) (*fakeGitLab, string) {
-	f := &fakeGitLab{t: t, createReply: `{"id":99,"token":"glpat-job-secret"}`}
+func startFakeGitLab(t *testing.T) (f *fakeGitLab, baseURL string) {
+	f = &fakeGitLab{t: t, createReply: `{"id":99,"token":"glpat-job-secret"}`}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 

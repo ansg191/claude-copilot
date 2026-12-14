@@ -85,7 +85,7 @@ type Provider struct {
 
 // NewProvider loads the kubeconfig and returns a Provider using cfg. It
 // does not contact the cluster yet.
-func NewProvider(ctx context.Context, cfg Config) (*Provider, error) {
+func NewProvider(ctx context.Context, cfg *Config) (*Provider, error) {
 	if cfg.WarmPool == "" {
 		return nil, errors.New("k8s sandbox: empty warm pool")
 	}

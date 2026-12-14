@@ -150,7 +150,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 // Another submit for the same target and author can change things halfway
 // through our transaction. When that happens, we run the whole transaction
 // again, once.
-func (s *Store) SubmitMessage(ctx context.Context, j job.Job, m job.Message, deliveryID string) (storage.SubmitResult, error) {
+func (s *Store) SubmitMessage(ctx context.Context, j *job.Job, m *job.Message, deliveryID string) (storage.SubmitResult, error) {
 	res, err := s.submitMessageTx(ctx, j, m, deliveryID)
 	if isUniqueViolation(err) || errors.Is(err, errRetry) {
 		res, err = s.submitMessageTx(ctx, j, m, deliveryID)
@@ -160,7 +160,7 @@ func (s *Store) SubmitMessage(ctx context.Context, j job.Job, m job.Message, del
 }
 
 // submitMessageTx is one attempt of SubmitMessage.
-func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, deliveryID string) (storage.SubmitResult, error) {
+func (s *Store) submitMessageTx(ctx context.Context, j *job.Job, m *job.Message, deliveryID string) (storage.SubmitResult, error) {
 	var res storage.SubmitResult
 
 	var expiredID int64 // a job this transaction expired, logged once it commits
@@ -369,7 +369,7 @@ func (s *Store) ClaimJob(ctx context.Context) (job.Job, error) {
 		return job.Job{}, storage.ErrQueueEmpty
 	}
 
-	j, err := decodeJob(row)
+	j, err := decodeJob(&row)
 	if err != nil {
 		return job.Job{}, fmt.Errorf("postgres: claim job: %w", err)
 	}
@@ -421,7 +421,8 @@ func (s *Store) NextMessages(ctx context.Context, jobID int64) ([]job.Message, e
 			return nil
 		}
 
-		for _, r := range rows {
+		for i := range rows {
+			r := &rows[i]
 			msgs = append(msgs, job.Message{
 				ID:           r.ID,
 				Reason:       job.Reason(r.Reason),
@@ -453,7 +454,7 @@ func (s *Store) NextMessages(ctx context.Context, jobID int64) ([]job.Message, e
 
 // readDiffLine returns a message row's DiffLine, or nil if the message is not
 // on the diff. A thread on the diff always has a path.
-func readDiffLine(r sqlcdb.TakeUndeliveredRow) *job.DiffLine {
+func readDiffLine(r *sqlcdb.TakeUndeliveredRow) *job.DiffLine {
 	if !r.DiffOldPath.Valid && !r.DiffNewPath.Valid {
 		return nil
 	}
@@ -744,7 +745,7 @@ func decodeTargetKind(s string) (job.TargetKind, error) {
 }
 
 // decodeJob converts a jobs row to a job.Job.
-func decodeJob(r sqlcdb.Job) (job.Job, error) {
+func decodeJob(r *sqlcdb.Job) (job.Job, error) {
 	kind, err := decodeTargetKind(r.TargetKind)
 	if err != nil {
 		return job.Job{}, err

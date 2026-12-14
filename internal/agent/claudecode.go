@@ -107,7 +107,7 @@ const maxEventSize = 16 << 20
 const maxQueuedResults = 4
 
 // buildArgs returns the argv for one session. It never contains a prompt.
-func (c *ClaudeCode) buildArgs(req Request) []string {
+func (c *ClaudeCode) buildArgs(req *Request) []string {
 	args := append([]string(nil), c.command...)
 
 	args = append(args, "-p",
@@ -151,7 +151,7 @@ func (c *ClaudeCode) buildArgs(req Request) []string {
 //
 // Every event Claude Code prints, and each line of its stderr, is logged
 // with ctx's logger (see logEvent).
-func (c *ClaudeCode) Start(ctx context.Context, sb sandbox.Sandbox, req Request) (*Session, error) {
+func (c *ClaudeCode) Start(ctx context.Context, sb sandbox.Sandbox, req *Request) (*Session, error) {
 	log := logging.Get(ctx)
 	pr, pw := io.Pipe()
 	s := &Session{
@@ -166,7 +166,7 @@ func (c *ClaudeCode) Start(ctx context.Context, sb sandbox.Sandbox, req Request)
 	log.Debug("agent: starting Claude Code", "command", c.command, "model", c.model,
 		"max_turns", c.maxTurns, "allowed_tools", req.AllowedTools, "dir", req.Dir)
 
-	proc, err := sb.Start(ctx, sandbox.StartRequest{
+	proc, err := sb.Start(ctx, &sandbox.StartRequest{
 		Args:   c.buildArgs(req),
 		Dir:    req.Dir,
 		Env:    req.Env,
@@ -280,14 +280,14 @@ func (s *Session) decodeEvents(r io.Reader) {
 	}
 }
 
-// readLine reads one line from br, newline included. A line longer than max
-// is still read to its end, so the next call starts on the next line, but
-// is dropped: readLine returns no bytes and tooLong. At most max bytes are
-// held at once.
-func readLine(br *bufio.Reader, max int) (line []byte, tooLong bool, err error) {
+// readLine reads one line from br, newline included. A line longer than
+// limit is still read to its end, so the next call starts on the next line,
+// but is dropped: readLine returns no bytes and tooLong. At most limit bytes
+// are held at once.
+func readLine(br *bufio.Reader, limit int) (line []byte, tooLong bool, err error) {
 	for {
 		chunk, err := br.ReadSlice('\n')
-		if !tooLong && len(line)+len(chunk) > max {
+		if !tooLong && len(line)+len(chunk) > limit {
 			tooLong, line = true, nil
 		}
 

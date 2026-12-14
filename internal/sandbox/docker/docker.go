@@ -156,7 +156,7 @@ type dockerSandbox struct {
 //   - A nil Stdout or Stderr throws that output away.
 //   - Cancelling ctx kills the container, and so every process in it.
 //   - Start fails after Destroy.
-func (s *dockerSandbox) Start(ctx context.Context, req sandbox.StartRequest) (sandbox.Process, error) {
+func (s *dockerSandbox) Start(ctx context.Context, req *sandbox.StartRequest) (sandbox.Process, error) {
 	if len(req.Args) == 0 {
 		return nil, errors.New("start: empty Args")
 	}
@@ -234,7 +234,7 @@ func (s *dockerSandbox) createContainer(ctx context.Context, args []string, dir 
 
 // startProcess attaches to container id and starts it. Attaching first means
 // no output is lost.
-func (s *dockerSandbox) startProcess(ctx context.Context, id string, req sandbox.StartRequest) (*process, error) {
+func (s *dockerSandbox) startProcess(ctx context.Context, id string, req *sandbox.StartRequest) (*process, error) {
 	attach, err := s.cli.ContainerAttach(ctx, id, client.ContainerAttachOptions{
 		Stream: true,
 		Stdin:  true,

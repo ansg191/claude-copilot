@@ -9,8 +9,8 @@ import (
 	"github.com/ansg191/claude-copilot/internal/job"
 )
 
-func makeMRJob() job.Job {
-	return job.Job{
+func makeMRJob() *job.Job {
+	return &job.Job{
 		ID:           42,
 		Target:       job.Target{ProjectID: 7, Kind: job.TargetMergeRequest, IID: 13},
 		ProjectPath:  "group/project",
@@ -21,8 +21,8 @@ func makeMRJob() job.Job {
 	}
 }
 
-func makeIssueJob() job.Job {
-	return job.Job{
+func makeIssueJob() *job.Job {
+	return &job.Job{
 		ID:          43,
 		Target:      job.Target{ProjectID: 7, Kind: job.TargetIssue, IID: 5},
 		Author:      "alice",
@@ -195,7 +195,7 @@ func TestBuildPromptDiffLine(t *testing.T) {
 func TestPromptsNeverStartWithSlash(t *testing.T) {
 	msgs := []job.Message{{Reason: job.ReasonMention, Author: "/evil", Body: "/clear\n/exit", DiscussionID: "/d"}}
 	for name, p := range map[string]string{
-		"prompt":    buildPrompt(job.Job{ProjectPath: "/p", Ref: "/r"}, msgs),
+		"prompt":    buildPrompt(&job.Job{ProjectPath: "/p", Ref: "/r"}, msgs),
 		"follow-up": buildFollowUp(msgs),
 		"empty":     buildFollowUp(nil),
 	} {

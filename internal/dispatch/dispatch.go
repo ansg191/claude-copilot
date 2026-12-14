@@ -22,7 +22,7 @@ const finishTimeout = 10 * time.Second
 
 // jobRunner runs one job to completion. *runner.Runner implements it.
 type jobRunner interface {
-	RunJob(ctx context.Context, j job.Job) (job.Outcome, error)
+	RunJob(ctx context.Context, j *job.Job) (job.Outcome, error)
 }
 
 // Dispatcher claims queued jobs from storage and runs them.
@@ -161,7 +161,7 @@ func (d *Dispatcher) runIteration(ctx context.Context) (busy bool) {
 	stopHeartbeat := d.startHeartbeat(ctx, j.ID, cancelJob)
 	defer stopHeartbeat()
 
-	outcome, err := d.runJobSafely(jobCtx, j)
+	outcome, err := d.runJobSafely(jobCtx, &j)
 	if err != nil {
 		log.Error("dispatch: run job", "err", err, "took", time.Since(start))
 		outcome = job.Outcome{Status: job.StatusFailed, Summary: err.Error()}
@@ -199,7 +199,7 @@ func logOutcome(log *slog.Logger, o job.Outcome, took time.Duration) {
 
 // runJobSafely calls RunJob and turns a panic into an error, so the job is
 // still finished as failed instead of waiting for its lease to expire.
-func (d *Dispatcher) runJobSafely(ctx context.Context, j job.Job) (outcome job.Outcome, err error) {
+func (d *Dispatcher) runJobSafely(ctx context.Context, j *job.Job) (outcome job.Outcome, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			logging.Get(ctx).Error("dispatch: runner panic", "panic", r, "stack", string(debug.Stack()))

@@ -53,7 +53,7 @@ func newFakeStore(jobs ...job.Job) *fakeStore {
 	return &fakeStore{queue: jobs, finishedCh: make(chan finishCall, 64)}
 }
 
-func (s *fakeStore) SubmitMessage(context.Context, job.Job, job.Message, string) (storage.SubmitResult, error) {
+func (s *fakeStore) SubmitMessage(context.Context, *job.Job, *job.Message, string) (storage.SubmitResult, error) {
 	return storage.SubmitResult{}, errors.New("unexpected SubmitMessage")
 }
 
@@ -120,9 +120,9 @@ func (s *fakeStore) claimCount() int {
 	return len(s.claimTimes)
 }
 
-type runnerFunc func(ctx context.Context, j job.Job) (job.Outcome, error)
+type runnerFunc func(ctx context.Context, j *job.Job) (job.Outcome, error)
 
-func (f runnerFunc) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) { return f(ctx, j) }
+func (f runnerFunc) RunJob(ctx context.Context, j *job.Job) (job.Outcome, error) { return f(ctx, j) }
 
 func newTestDispatcher(s storage.Store, r jobRunner, workers int) *Dispatcher {
 	return &Dispatcher{
@@ -137,7 +137,7 @@ func newTestDispatcher(s storage.Store, r jobRunner, workers int) *Dispatcher {
 
 // blockUntilDone is a runner that waits for the job context and reports its
 // error, like a real runner whose session was torn down.
-func blockUntilDone(ctx context.Context, _ job.Job) (job.Outcome, error) {
+func blockUntilDone(ctx context.Context, _ *job.Job) (job.Outcome, error) {
 	<-ctx.Done()
 	return job.Outcome{}, ctx.Err()
 }
@@ -149,8 +149,8 @@ func TestRunsJobAndRecordsOutcome(t *testing.T) {
 
 		var gotJob job.Job
 
-		d := newTestDispatcher(s, runnerFunc(func(_ context.Context, j job.Job) (job.Outcome, error) {
-			gotJob = j
+		d := newTestDispatcher(s, runnerFunc(func(_ context.Context, j *job.Job) (job.Outcome, error) {
+			gotJob = *j
 			return want, nil
 		}), 1)
 
@@ -175,7 +175,7 @@ func TestRunsJobAndRecordsOutcome(t *testing.T) {
 func TestRunJobErrorFailsJob(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newFakeStore(job.Job{ID: 3})
-		d := newTestDispatcher(s, runnerFunc(func(context.Context, job.Job) (job.Outcome, error) {
+		d := newTestDispatcher(s, runnerFunc(func(context.Context, *job.Job) (job.Outcome, error) {
 			// A partial outcome must be discarded in favor of the failure.
 			return job.Outcome{Status: job.StatusDone, Summary: "partial"}, errors.New("boom")
 		}), 1)
@@ -199,7 +199,7 @@ func TestRunJobErrorFailsJob(t *testing.T) {
 func TestRunnerPanicFailsJobAndWorkerContinues(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newFakeStore(job.Job{ID: 1}, job.Job{ID: 2})
-		d := newTestDispatcher(s, runnerFunc(func(_ context.Context, j job.Job) (job.Outcome, error) {
+		d := newTestDispatcher(s, runnerFunc(func(_ context.Context, j *job.Job) (job.Outcome, error) {
 			if j.ID == 1 {
 				panic("kaboom")
 			}
@@ -268,7 +268,7 @@ func TestPollsWithoutBusyLoop(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s := newFakeStore()
 				setup(s)
-				d := newTestDispatcher(s, runnerFunc(func(context.Context, job.Job) (job.Outcome, error) {
+				d := newTestDispatcher(s, runnerFunc(func(context.Context, *job.Job) (job.Outcome, error) {
 					t.Error("RunJob called with no job")
 					return job.Outcome{}, nil
 				}), 1)
@@ -295,7 +295,7 @@ func TestFinishErrorSleepsBeforeNextClaim(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newFakeStore(job.Job{ID: 1}, job.Job{ID: 2})
 		s.finishFn = func(context.Context, int64, job.Outcome) error { return storage.ErrLeaseLost }
-		d := newTestDispatcher(s, runnerFunc(func(context.Context, job.Job) (job.Outcome, error) {
+		d := newTestDispatcher(s, runnerFunc(func(context.Context, *job.Job) (job.Outcome, error) {
 			return job.Outcome{Status: job.StatusDone}, nil
 		}), 1)
 
@@ -337,7 +337,7 @@ func TestHeartbeatInterval(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newFakeStore(job.Job{ID: 1})
 		release := make(chan struct{})
-		d := newTestDispatcher(s, runnerFunc(func(context.Context, job.Job) (job.Outcome, error) {
+		d := newTestDispatcher(s, runnerFunc(func(context.Context, *job.Job) (job.Outcome, error) {
 			<-release
 			return job.Outcome{Status: job.StatusDone}, nil
 		}), 1)
@@ -380,7 +380,7 @@ func TestLeaseLostCancelsJob(t *testing.T) {
 
 		var cancelledAt time.Duration
 
-		d := newTestDispatcher(s, runnerFunc(func(ctx context.Context, j job.Job) (job.Outcome, error) {
+		d := newTestDispatcher(s, runnerFunc(func(ctx context.Context, j *job.Job) (job.Outcome, error) {
 			out, err := blockUntilDone(ctx, j)
 			cancelledAt = time.Since(start)
 
@@ -419,7 +419,7 @@ func TestHeartbeatErrorsForLeaseTimeoutCancelJob(t *testing.T) {
 
 		var cancelledAt time.Duration
 
-		d := newTestDispatcher(s, runnerFunc(func(ctx context.Context, j job.Job) (job.Outcome, error) {
+		d := newTestDispatcher(s, runnerFunc(func(ctx context.Context, j *job.Job) (job.Outcome, error) {
 			out, err := blockUntilDone(ctx, j)
 			cancelledAt = time.Since(start)
 
@@ -462,7 +462,7 @@ func TestIntermittentHeartbeatErrorsDoNotCancelJob(t *testing.T) {
 		}
 		release := make(chan struct{})
 		ctxCh := make(chan context.Context, 1)
-		d := newTestDispatcher(s, runnerFunc(func(ctx context.Context, _ job.Job) (job.Outcome, error) {
+		d := newTestDispatcher(s, runnerFunc(func(ctx context.Context, _ *job.Job) (job.Outcome, error) {
 			ctxCh <- ctx
 
 			<-release
@@ -506,7 +506,7 @@ func TestHeartbeatContinuesUntilFinishJobReturns(t *testing.T) {
 			<-gate
 			return nil
 		}
-		d := newTestDispatcher(s, runnerFunc(func(context.Context, job.Job) (job.Outcome, error) {
+		d := newTestDispatcher(s, runnerFunc(func(context.Context, *job.Job) (job.Outcome, error) {
 			return job.Outcome{Status: job.StatusDone}, nil
 		}), 1)
 
@@ -561,7 +561,7 @@ func TestShutdownStillFinishesJobWithLiveContext(t *testing.T) {
 			return nil
 		}
 		started := make(chan struct{})
-		d := newTestDispatcher(s, runnerFunc(func(ctx context.Context, j job.Job) (job.Outcome, error) {
+		d := newTestDispatcher(s, runnerFunc(func(ctx context.Context, j *job.Job) (job.Outcome, error) {
 			close(started)
 			return blockUntilDone(ctx, j)
 		}), 1)
@@ -621,7 +621,7 @@ func TestMaxJobDurationCancelsJobButFinishRuns(t *testing.T) {
 			doneAt time.Duration
 		)
 
-		d := newTestDispatcher(s, runnerFunc(func(ctx context.Context, j job.Job) (job.Outcome, error) {
+		d := newTestDispatcher(s, runnerFunc(func(ctx context.Context, j *job.Job) (job.Outcome, error) {
 			out, err := blockUntilDone(ctx, j)
 			ctxErr, doneAt = ctx.Err(), time.Since(start)
 
@@ -669,7 +669,7 @@ func TestStartRunsWorkersConcurrently(t *testing.T) {
 		s := newFakeStore(jobs...)
 		started := make(chan int64, n)
 		release := make(chan struct{})
-		d := newTestDispatcher(s, runnerFunc(func(_ context.Context, j job.Job) (job.Outcome, error) {
+		d := newTestDispatcher(s, runnerFunc(func(_ context.Context, j *job.Job) (job.Outcome, error) {
 			started <- j.ID
 
 			<-release
@@ -736,7 +736,7 @@ func TestHungHeartbeatCancelsJobAtLeaseTimeout(t *testing.T) {
 
 		var cancelledAt time.Duration
 
-		d := newTestDispatcher(s, runnerFunc(func(ctx context.Context, j job.Job) (job.Outcome, error) {
+		d := newTestDispatcher(s, runnerFunc(func(ctx context.Context, j *job.Job) (job.Outcome, error) {
 			out, err := blockUntilDone(ctx, j)
 			cancelledAt = time.Since(start)
 
@@ -793,7 +793,7 @@ func TestWaitBlocksUntilWorkersExit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newFakeStore(job.Job{ID: 1})
 		release := make(chan struct{})
-		d := newTestDispatcher(s, runnerFunc(func(context.Context, job.Job) (job.Outcome, error) {
+		d := newTestDispatcher(s, runnerFunc(func(context.Context, *job.Job) (job.Outcome, error) {
 			<-release
 			return job.Outcome{Status: job.StatusDone}, nil
 		}), 2)

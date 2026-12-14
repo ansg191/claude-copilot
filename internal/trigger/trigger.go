@@ -346,12 +346,11 @@ func maskCode(note string) string {
 }
 
 // fenceRun returns the leading run of ` or ~ in s and its length, or (0, 0).
-func fenceRun(s string) (byte, int) {
+func fenceRun(s string) (char byte, n int) {
 	if s == "" || (s[0] != '`' && s[0] != '~') {
 		return 0, 0
 	}
 
-	n := 0
 	for n < len(s) && s[n] == s[0] {
 		n++
 	}

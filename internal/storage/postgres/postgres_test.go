@@ -100,8 +100,8 @@ func openTestStore(t *testing.T) *Store {
 	return s
 }
 
-func makeJob(iid int64) job.Job {
-	return job.Job{
+func makeJob(iid int64) *job.Job {
+	return &job.Job{
 		Target:       job.Target{ProjectID: 7, Kind: job.TargetMergeRequest, IID: iid},
 		ProjectPath:  "group/project",
 		CloneURL:     "https://gitlab.example.com/group/project.git",
@@ -112,8 +112,8 @@ func makeJob(iid int64) job.Job {
 	}
 }
 
-func makeMention(body string) job.Message {
-	return job.Message{
+func makeMention(body string) *job.Message {
+	return &job.Message{
 		Reason:       job.ReasonMention,
 		Author:       "alice",
 		Body:         body,
@@ -848,9 +848,9 @@ func TestNextMessagesKeepsFields(t *testing.T) {
 	added.DiffLine = &job.DiffLine{OldPath: new("a.py"), NewPath: new("a.py"), NewLine: new(int64(5))} // no old line
 	notOnDiff := makeMention("@claude and in general?")
 
-	want := []job.Message{unchanged, added, notOnDiff}
+	want := []job.Message{*unchanged, *added, *notOnDiff}
 	for _, m := range want {
-		if _, err := s.SubmitMessage(ctx, makeJob(1), m, ""); err != nil {
+		if _, err := s.SubmitMessage(ctx, makeJob(1), &m, ""); err != nil {
 			t.Fatalf("SubmitMessage(%q): %v", m.Body, err)
 		}
 	}

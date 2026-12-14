@@ -131,7 +131,7 @@ type Provider struct {
 
 // NewProvider connects to the gateway and returns a Provider using cfg. It
 // does not call the gateway yet.
-func NewProvider(_ context.Context, cfg Config) (*Provider, error) {
+func NewProvider(_ context.Context, cfg *Config) (*Provider, error) {
 	if cfg.Gateway == "" {
 		return nil, errors.New("openshell sandbox: empty gateway")
 	}
@@ -176,7 +176,7 @@ func NewProvider(_ context.Context, cfg Config) (*Provider, error) {
 }
 
 // makeAuth returns the credentials cfg asks for.
-func makeAuth(cfg Config) (v1.AuthProvider, error) {
+func makeAuth(cfg *Config) (v1.AuthProvider, error) {
 	useOIDC := cfg.OIDCIssuer != "" || cfg.OIDCClientID != "" || cfg.OIDCClientSecret != ""
 	switch {
 	case cfg.Token != "" && useOIDC:
@@ -328,8 +328,8 @@ func (p *Provider) groupSecrets(ctx context.Context, secrets map[string]string) 
 			return nil, fmt.Errorf("get profile %s: %w", id, err)
 		}
 
-		for _, credential := range profile.Credentials {
-			for _, envVar := range credential.EnvVars {
+		for i := range profile.Credentials {
+			for _, envVar := range profile.Credentials[i].EnvVars {
 				if _, taken := owners[envVar]; !taken {
 					owners[envVar] = id
 				}

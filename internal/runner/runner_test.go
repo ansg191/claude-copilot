@@ -149,12 +149,14 @@ type fakeSandbox struct {
 	destroyCtxOK bool // Destroy's ctx was not done when called
 }
 
-func (f *fakeSandbox) Start(ctx context.Context, req sandbox.StartRequest) (sandbox.Process, error) {
-	req.Args = slices.Clone(req.Args)
-	req.Env = maps.Clone(req.Env)
+func (f *fakeSandbox) Start(ctx context.Context, req *sandbox.StartRequest) (sandbox.Process, error) {
+	// Record a copy that later changes by the caller can't reach.
+	rec := *req
+	rec.Args = slices.Clone(req.Args)
+	rec.Env = maps.Clone(req.Env)
 
 	f.mu.Lock()
-	f.reqs = append(f.reqs, req)
+	f.reqs = append(f.reqs, rec)
 	f.mu.Unlock()
 
 	if req.Args[0] == "git" {
@@ -269,7 +271,7 @@ type fakeProc struct {
 	wasKill  bool
 }
 
-func (p *fakeProc) run(req sandbox.StartRequest, script claudeScript, eofExit int) {
+func (p *fakeProc) run(req *sandbox.StartRequest, script claudeScript, eofExit int) {
 	defer close(p.done)
 	defer func() { _ = p.stdinR.Close() }()
 
@@ -427,10 +429,10 @@ func makeHarness(t *testing.T, script claudeScript, steps ...inboxStep) *harness
 	tokens := &fakeTokens{sb: sb}
 	cc := agent.NewClaudeCode([]string{"claude"}, "", 0)
 
-	return &harness{sb: sb, inbox: inbox, tokens: tokens, runner: NewRunner(&fakeProvider{sb: sb}, cc, inbox, tokens, testOpts)}
+	return &harness{sb: sb, inbox: inbox, tokens: tokens, runner: NewRunner(&fakeProvider{sb: sb}, cc, inbox, tokens, &testOpts)}
 }
 
-func (h *harness) runJob(t *testing.T, ctx context.Context, j job.Job) (job.Outcome, error) {
+func (h *harness) runJob(t *testing.T, ctx context.Context, j *job.Job) (job.Outcome, error) {
 	t.Helper()
 
 	type ret struct {
@@ -620,7 +622,7 @@ func TestRunJobCreateError(t *testing.T) {
 	cc := agent.NewClaudeCode([]string{"claude"}, "", 0)
 	tokens := &fakeTokens{}
 
-	r := NewRunner(&fakeProvider{createErr: errors.New("no space")}, cc, &fakeInbox{t: t}, tokens, testOpts)
+	r := NewRunner(&fakeProvider{createErr: errors.New("no space")}, cc, &fakeInbox{t: t}, tokens, &testOpts)
 	if _, err := r.RunJob(t.Context(), makeIssueJob()); err == nil || !strings.Contains(err.Error(), "no space") {
 		t.Fatalf("RunJob err = %v, want create error", err)
 	}
@@ -1075,7 +1077,7 @@ func TestRunJobOmitsUnsetClaudeAuth(t *testing.T) {
 	opts := testOpts
 	opts.AnthropicAPIKey = ""
 
-	h.runner = NewRunner(&fakeProvider{sb: h.sb}, agent.NewClaudeCode([]string{"claude"}, "", 0), h.inbox, h.tokens, opts)
+	h.runner = NewRunner(&fakeProvider{sb: h.sb}, agent.NewClaudeCode([]string{"claude"}, "", 0), h.inbox, h.tokens, &opts)
 	if _, err := h.runJob(t, t.Context(), makeIssueJob()); err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
@@ -1123,7 +1125,7 @@ func TestRunJobUsesClaudeProxy(t *testing.T) {
 	opts := testOpts
 	opts.ClaudeProxy = proxy
 	opts.ClaudeProxyURL = "http://proxy.example:8081"
-	h.runner = NewRunner(&fakeProvider{sb: h.sb}, agent.NewClaudeCode([]string{"claude"}, "", 0), h.inbox, h.tokens, opts)
+	h.runner = NewRunner(&fakeProvider{sb: h.sb}, agent.NewClaudeCode([]string{"claude"}, "", 0), h.inbox, h.tokens, &opts)
 
 	j := makeIssueJob()
 
@@ -1169,7 +1171,7 @@ func TestRunJobFailsWithoutClaudeToken(t *testing.T) {
 	opts := testOpts
 	opts.ClaudeProxy = &fakeClaudeProxy{createErr: storage.ErrLeaseLost}
 	opts.ClaudeProxyURL = "http://proxy.example:8081"
-	h.runner = NewRunner(&fakeProvider{sb: h.sb}, agent.NewClaudeCode([]string{"claude"}, "", 0), h.inbox, h.tokens, opts)
+	h.runner = NewRunner(&fakeProvider{sb: h.sb}, agent.NewClaudeCode([]string{"claude"}, "", 0), h.inbox, h.tokens, &opts)
 
 	_, err := h.runJob(t, t.Context(), makeIssueJob())
 	if !errors.Is(err, storage.ErrLeaseLost) {

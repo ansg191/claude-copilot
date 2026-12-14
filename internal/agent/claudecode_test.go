@@ -34,12 +34,12 @@ type fakeSandbox struct {
 	proc *fakeProc
 }
 
-func (f *fakeSandbox) Start(ctx context.Context, req sandbox.StartRequest) (sandbox.Process, error) {
+func (f *fakeSandbox) Start(ctx context.Context, req *sandbox.StartRequest) (sandbox.Process, error) {
 	stdinR, stdinW := io.Pipe()
 	p := &fakeProc{stdinR: stdinR, stdinW: stdinW, done: make(chan struct{}), killed: make(chan struct{})}
 
 	f.mu.Lock()
-	f.req, f.proc = req, p
+	f.req, f.proc = *req, p
 
 	f.mu.Unlock()
 	go p.runFake(req, f)
@@ -73,7 +73,7 @@ type fakeProc struct {
 	lines []string // raw stdin lines, including the trailing newline
 }
 
-func (p *fakeProc) runFake(req sandbox.StartRequest, f *fakeSandbox) {
+func (p *fakeProc) runFake(req *sandbox.StartRequest, f *fakeSandbox) {
 	defer close(p.done)
 	defer func() { _ = p.stdinR.Close() }() // later writes fail, like EPIPE
 
@@ -169,7 +169,7 @@ func makeEchoResponder() respondFunc {
 	}
 }
 
-func startSession(t *testing.T, ctx context.Context, fs *fakeSandbox, req Request) *Session {
+func startSession(t *testing.T, ctx context.Context, fs *fakeSandbox, req *Request) *Session {
 	t.Helper()
 
 	cc := NewClaudeCode([]string{"claude"}, "opus", 5)
@@ -243,7 +243,7 @@ func TestBuildArgs(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cc := NewClaudeCode(tt.command, tt.model, tt.maxTurns)
 
-			got := cc.buildArgs(tt.req)
+			got := cc.buildArgs(&tt.req)
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("buildArgs =\n%q\nwant\n%q", got, tt.want)
 			}
@@ -259,7 +259,7 @@ func TestBuildArgs(t *testing.T) {
 
 func TestStartPassesRequestAndNoPrompt(t *testing.T) {
 	fs := &fakeSandbox{respond: makeEchoResponder()}
-	req := Request{Dir: "repo", Env: map[string]string{"ANTHROPIC_API_KEY": "k"}}
+	req := &Request{Dir: "repo", Env: map[string]string{"ANTHROPIC_API_KEY": "k"}}
 	s := startSession(t, t.Context(), fs, req)
 
 	const prompt = "SECRET PROMPT TEXT"
@@ -295,7 +295,7 @@ func TestStartPassesRequestAndNoPrompt(t *testing.T) {
 
 func TestSendWritesExactLine(t *testing.T) {
 	fs := &fakeSandbox{respond: makeEchoResponder()}
-	s := startSession(t, t.Context(), fs, Request{})
+	s := startSession(t, t.Context(), fs, &Request{})
 
 	text := "fix \"this\"\nplease ü"
 	if err := s.Send(t.Context(), text); err != nil {
@@ -320,7 +320,7 @@ func TestSendWritesExactLine(t *testing.T) {
 
 func TestSendCancelledContext(t *testing.T) {
 	fs := &fakeSandbox{respond: makeEchoResponder()}
-	s := startSession(t, t.Context(), fs, Request{})
+	s := startSession(t, t.Context(), fs, &Request{})
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
@@ -340,7 +340,7 @@ func TestSendCancelledContext(t *testing.T) {
 func TestMultiTurn(t *testing.T) {
 	fs := &fakeSandbox{respond: makeEchoResponder()}
 
-	s := startSession(t, t.Context(), fs, Request{})
+	s := startSession(t, t.Context(), fs, &Request{})
 	for i := 1; i <= 3; i++ {
 		if err := s.Send(t.Context(), fmt.Sprintf("msg %d", i)); err != nil {
 			t.Fatalf("Send %d: %v", i, err)
@@ -371,7 +371,7 @@ func TestLargeLine(t *testing.T) {
 		}, false
 	}}
 
-	s := startSession(t, t.Context(), fs, Request{})
+	s := startSession(t, t.Context(), fs, &Request{})
 	if err := s.Send(t.Context(), "go"); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
@@ -414,7 +414,7 @@ func TestOutputLimitsKillSession(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			fs := &fakeSandbox{respond: func(string) ([]string, bool) { return tt.out, false }}
 
-			s := startSession(t, t.Context(), fs, Request{})
+			s := startSession(t, t.Context(), fs, &Request{})
 			if err := s.Send(t.Context(), "go"); err != nil {
 				t.Fatalf("Send: %v", err)
 			}
@@ -437,10 +437,10 @@ func TestOutputLimitsKillSession(t *testing.T) {
 }
 
 func TestReadLine(t *testing.T) {
-	const max = 10
+	const limit = 10
 
-	long := strings.Repeat("y", 100) // longer than max and than the reader's buffer
-	in := "short\n" + strings.Repeat("a", max-1) + "\n" + long + "\nnext\nend"
+	long := strings.Repeat("y", 100) // longer than limit and than the reader's buffer
+	in := "short\n" + strings.Repeat("a", limit-1) + "\n" + long + "\nnext\nend"
 	br := bufio.NewReaderSize(strings.NewReader(in), 16)
 
 	type read struct {
@@ -451,7 +451,7 @@ func TestReadLine(t *testing.T) {
 	var got []read
 
 	for {
-		line, tooLong, err := readLine(br, max)
+		line, tooLong, err := readLine(br, limit)
 		got = append(got, read{string(line), tooLong})
 
 		if err != nil {
@@ -461,7 +461,7 @@ func TestReadLine(t *testing.T) {
 
 	want := []read{
 		{"short\n", false},
-		{strings.Repeat("a", max-1) + "\n", false}, // exactly max with its newline
+		{strings.Repeat("a", limit-1) + "\n", false}, // exactly limit with its newline
 		{"", true},
 		{"next\n", false},
 		{"end", false},
@@ -480,7 +480,7 @@ func TestStreamEndsBeforeResult(t *testing.T) {
 		stderr:   "boom: invalid api key",
 	}
 
-	s := startSession(t, t.Context(), fs, Request{})
+	s := startSession(t, t.Context(), fs, &Request{})
 	if err := s.Send(t.Context(), "go"); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
@@ -513,7 +513,7 @@ func TestAwaitTurnContextCancel(t *testing.T) {
 	t.Run("await ctx", func(t *testing.T) {
 		fs := &fakeSandbox{respond: hang}
 
-		s := startSession(t, t.Context(), fs, Request{})
+		s := startSession(t, t.Context(), fs, &Request{})
 		if err := s.Send(t.Context(), "go"); err != nil {
 			t.Fatalf("Send: %v", err)
 		}
@@ -534,7 +534,7 @@ func TestAwaitTurnContextCancel(t *testing.T) {
 		fs := &fakeSandbox{respond: hang}
 		ctx, cancel := context.WithCancel(t.Context())
 
-		s := startSession(t, ctx, fs, Request{})
+		s := startSession(t, ctx, fs, &Request{})
 		if err := s.Send(t.Context(), "go"); err != nil {
 			t.Fatalf("Send: %v", err)
 		}
@@ -566,7 +566,7 @@ func TestCloseExitStatus(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			fs := &fakeSandbox{respond: makeEchoResponder(), exitCode: tt.exitCode, stderr: "bye"}
 
-			s := startSession(t, t.Context(), fs, Request{})
+			s := startSession(t, t.Context(), fs, &Request{})
 			if err := s.Send(t.Context(), "hi"); err != nil {
 				t.Fatalf("Send: %v", err)
 			}
@@ -610,7 +610,7 @@ func TestTaskNotificationResultSkipped(t *testing.T) {
 		}, false
 	}}
 
-	s := startSession(t, t.Context(), fs, Request{})
+	s := startSession(t, t.Context(), fs, &Request{})
 	if err := s.Send(t.Context(), "go"); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
@@ -684,7 +684,7 @@ func TestMistypedResultEndsTurn(t *testing.T) {
 		return []string{`{"type":"result","result":"x","is_error":"no"}`}, false
 	}}
 
-	s := startSession(t, t.Context(), fs, Request{})
+	s := startSession(t, t.Context(), fs, &Request{})
 	if err := s.Send(t.Context(), "go"); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
@@ -718,7 +718,7 @@ func TestSendStripsLeadingSlashes(t *testing.T) {
 		t.Run(tt.text, func(t *testing.T) {
 			fs := &fakeSandbox{respond: makeEchoResponder()}
 
-			s := startSession(t, t.Context(), fs, Request{})
+			s := startSession(t, t.Context(), fs, &Request{})
 			if err := s.Send(t.Context(), tt.text); err != nil {
 				t.Fatalf("Send: %v", err)
 			}
@@ -750,7 +750,7 @@ func TestSendStripsLeadingSlashes(t *testing.T) {
 
 func TestCloseTimeoutKillsAndWaitsOnce(t *testing.T) {
 	fs := &fakeSandbox{respond: makeEchoResponder(), hangEOF: true}
-	s := startSession(t, t.Context(), fs, Request{})
+	s := startSession(t, t.Context(), fs, &Request{})
 
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
@@ -795,7 +795,7 @@ func TestTailBufferHugeWrite(t *testing.T) {
 func TestSendAfterExit(t *testing.T) {
 	fs := &fakeSandbox{respond: func(string) ([]string, bool) { return nil, true }}
 
-	s := startSession(t, t.Context(), fs, Request{})
+	s := startSession(t, t.Context(), fs, &Request{})
 	if err := s.Send(t.Context(), "first"); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
@@ -817,7 +817,7 @@ func TestResultBeforeEndOfStream(t *testing.T) {
 		exitCode: 1,
 	}
 
-	s := startSession(t, t.Context(), fs, Request{})
+	s := startSession(t, t.Context(), fs, &Request{})
 	if err := s.Send(t.Context(), "go"); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
@@ -838,7 +838,7 @@ func TestCloseAfterExitIgnoresDoneCtx(t *testing.T) {
 	for i := range 50 {
 		fs := &fakeSandbox{respond: func(string) ([]string, bool) { return nil, true }}
 
-		s := startSession(t, t.Context(), fs, Request{})
+		s := startSession(t, t.Context(), fs, &Request{})
 		if err := s.Send(t.Context(), "go"); err != nil {
 			t.Fatalf("Send: %v", err)
 		}
@@ -873,7 +873,7 @@ func TestStderrSecretsRedacted(t *testing.T) {
 		exitCode: 1,
 		stderr:   "auth failed for " + apiKey + " and " + token + " mode=on",
 	}
-	req := Request{Env: map[string]string{
+	req := &Request{Env: map[string]string{
 		"ANTHROPIC_API_KEY": apiKey,
 		"GITLAB_TOKEN":      token,
 		"SHORT":             "on", // under minSecretLen: left alone

@@ -58,14 +58,14 @@ func AddAttrs(ctx context.Context, args ...any) context.Context {
 	return Put(ctx, Get(ctx).With(args...))
 }
 
-// Shorten cuts s to at most max bytes, so one huge value (a file Claude read,
-// say) cannot flood the log. A cut string ends with how much was cut.
-func Shorten(s string, max int) string {
-	if len(s) <= max {
+// Shorten cuts s to at most limit bytes, so one huge value (a file Claude
+// read, say) cannot flood the log. A cut string ends with how much was cut.
+func Shorten(s string, limit int) string {
+	if len(s) <= limit {
 		return s
 	}
 
-	cut := strings.ToValidUTF8(s[:max], "")
+	cut := strings.ToValidUTF8(s[:limit], "")
 
 	return fmt.Sprintf("%s…(%d more bytes)", cut, len(s)-len(cut))
 }

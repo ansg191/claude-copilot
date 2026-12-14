@@ -53,8 +53,8 @@ func (f *fakeStore) FindWebhookToken(_ context.Context, projectID int64) (string
 	return testSigningToken, nil
 }
 
-func (f *fakeStore) SubmitMessage(_ context.Context, j job.Job, m job.Message, deliveryID string) (storage.SubmitResult, error) {
-	f.calls = append(f.calls, submitCall{j, m, deliveryID})
+func (f *fakeStore) SubmitMessage(_ context.Context, j *job.Job, m *job.Message, deliveryID string) (storage.SubmitResult, error) {
+	f.calls = append(f.calls, submitCall{*j, *m, deliveryID})
 	return storage.SubmitResult{}, f.err
 }
 

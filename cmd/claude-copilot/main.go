@@ -48,7 +48,7 @@ func main() {
 	}
 
 	slog.SetDefault(logger)
-	logConfig(cfg)
+	logConfig(&cfg)
 
 	if cfg.PublicURL == "" {
 		exitWithError("check config", errors.New("PUBLIC_URL is not set: claude-copilot needs it to add webhooks to projects"))
@@ -98,7 +98,7 @@ func main() {
 		go serveClaudeProxy(proxySrv)
 	}
 
-	run := runner.NewRunner(sandboxes, claude, store, admin, opts)
+	run := runner.NewRunner(sandboxes, claude, store, admin, &opts)
 
 	dispatcher := dispatch.NewDispatcher(store, run, cfg.Workers, cfg.PollInterval, cfg.LeaseTimeout, cfg.MaxJobDuration)
 	dispatcher.Start(ctx)
@@ -163,7 +163,7 @@ func exitWithError(msg string, err error) {
 
 // logConfig logs the settings the service runs with. Secrets are left out:
 // it only says whether each one is set.
-func logConfig(cfg config.Config) {
+func logConfig(cfg *config.Config) {
 	slog.Info("starting claude-copilot",
 		"listen_addr", cfg.ListenAddr,
 		"gitlab_url", cfg.GitLabURL,
@@ -221,14 +221,14 @@ func newSandboxProvider(ctx context.Context, kind string) (sandbox.Provider, err
 			return nil, fmt.Errorf("load k8s sandbox config: %w", err)
 		}
 
-		return k8s.NewProvider(ctx, cfg)
+		return k8s.NewProvider(ctx, &cfg)
 	case "openshell":
 		cfg, err := openshell.LoadConfig()
 		if err != nil {
 			return nil, fmt.Errorf("load openshell sandbox config: %w", err)
 		}
 
-		return openshell.NewProvider(ctx, cfg)
+		return openshell.NewProvider(ctx, &cfg)
 	default:
 		return nil, fmt.Errorf("unknown sandbox kind %q", kind)
 	}

@@ -51,6 +51,7 @@ func (h *hidingHandler) Enabled(ctx context.Context, level slog.Level) bool {
 	return h.next.Enabled(ctx, level)
 }
 
+//nolint:gocritic // hugeParam: slog.Handler fixes this signature.
 func (h *hidingHandler) Handle(ctx context.Context, r slog.Record) error {
 	clean := slog.NewRecord(r.Time, r.Level, h.hideString(r.Message), r.PC)
 	r.Attrs(func(a slog.Attr) bool {

@@ -43,7 +43,7 @@ type Store interface {
 	// storage.ErrNotFound if it has none.
 	FindWebhookToken(ctx context.Context, projectID int64) (string, error)
 	// SubmitMessage stores m for j; see storage.Store.
-	SubmitMessage(ctx context.Context, j job.Job, m job.Message, deliveryID string) (storage.SubmitResult, error)
+	SubmitMessage(ctx context.Context, j *job.Job, m *job.Message, deliveryID string) (storage.SubmitResult, error)
 }
 
 // ProjectHandler is the http.Handler for the project webhooks that
@@ -169,7 +169,7 @@ func (h *ProjectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := h.store.SubmitMessage(ctx, j, m, deliveryID)
+	res, err := h.store.SubmitMessage(ctx, &j, &m, deliveryID)
 	if err != nil {
 		log.Error("webhook: submit message", "err", err)
 		http.Error(w, "submit message", http.StatusInternalServerError)

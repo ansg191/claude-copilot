@@ -30,7 +30,7 @@ func buildSystemPrompt(botUsername string) string {
 
 // firstData is the data for first.tmpl.
 type firstData struct {
-	Job            job.Job
+	Job            *job.Job
 	IsMergeRequest bool
 	DefaultBranch  string // only for issues
 	Messages       []messageData
@@ -38,7 +38,7 @@ type firstData struct {
 
 // buildPrompt is the first message of a session: what the job is about, and
 // every message so far, oldest first.
-func buildPrompt(j job.Job, msgs []job.Message) string {
+func buildPrompt(j *job.Job, msgs []job.Message) string {
 	return renderPrompt("first.tmpl", firstData{
 		Job:            j,
 		IsMergeRequest: j.Target.Kind == job.TargetMergeRequest,

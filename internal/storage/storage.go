@@ -44,7 +44,7 @@ type Store interface {
 	//     m.Author. A new job's Author is m.Author.
 	//  4. Insert m. On a delivery_id conflict, roll back and report Duplicate.
 	// deliveryID "" means no dedup.
-	SubmitMessage(ctx context.Context, j job.Job, m job.Message, deliveryID string) (SubmitResult, error)
+	SubmitMessage(ctx context.Context, j *job.Job, m *job.Message, deliveryID string) (SubmitResult, error)
 
 	// ClaimJob first expires running jobs with stale leases, then moves the
 	// oldest queued job whose target has no running job to running (FOR
