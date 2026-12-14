@@ -35,7 +35,7 @@ go_binary(
 
 image_from_binary(
     name = "image",
-    base = "@debian",
+    base = "@distroless",
     binary = ":claude-copilot",
     # The binary is pure Go and embeds everything it needs.
     include_runfiles = False,

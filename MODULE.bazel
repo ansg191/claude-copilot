@@ -27,13 +27,13 @@ register_toolchains("//tools/sqlc:all")
 pull = use_repo_rule("@rules_img//img:pull.bzl", "pull")
 
 pull(
-    name = "debian",
-    digest = "sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2",
+    name = "distroless",
+    digest = "sha256:4c2cd1dee442c9a99924a378c7c126fac8fef14771579ef567c3f2bdd7a5122a",
     platforms = [
         "linux/amd64",
         "linux/arm64",
     ],
-    registry = "index.docker.io",
-    repository = "library/debian",
-    tag = "13",
+    registry = "gcr.io",
+    repository = "distroless/static-debian13",
+    tag = "latest",
 )
