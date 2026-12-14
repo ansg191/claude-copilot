@@ -679,7 +679,7 @@
         {
           "importpath": "github.com/BurntSushi/toml",
           "sha256": "45d78b80571999b6a258da0f21673da39e6b501349c033a4acd169437411d733",
-          "version": "v1.4.0"
+          "version": "v1.4.1-0.20240526193622-a339e1f7089c"
         },
         {
           "importpath": "github.com/Microsoft/go-winio",
@@ -1127,6 +1127,16 @@
           "version": "v0.59.0"
         },
         {
+          "importpath": "golang.org/x/exp/typeparams",
+          "sha256": "49064f2b6b5944e091bc67f34eeb5719b0052df7333d88871735d3e8ac0715aa",
+          "version": "v0.0.0-20231108232855-2478ac86f678"
+        },
+        {
+          "importpath": "golang.org/x/mod",
+          "sha256": "5d7532210906b985f7a3eb81f3f1ee248aa7e7cf1e179fdd8c2b7715671e522c",
+          "version": "v0.43.0"
+        },
+        {
           "importpath": "golang.org/x/net",
           "sha256": "e1b8a8430820a5fec0f88a7c6894f12b13d97db28e0b7f29d03d6687bffc737a",
           "version": "v0.63.0"
@@ -1185,6 +1195,11 @@
           "importpath": "gopkg.in/inf.v0",
           "sha256": "ff919638534d3e5b7df9a4283eeb633040e6d206b200a18a47f9c7ff3c4bfabe",
           "version": "v0.9.1"
+        },
+        {
+          "importpath": "honnef.co/go/tools",
+          "sha256": "2bdd7e8c5cb7d4376d000593f5058a497ef5c3896b4b08107905f033d9fe7f62",
+          "version": "v0.8.2"
         },
         {
           "importpath": "k8s.io/klog/v2",
@@ -1275,11 +1290,6 @@
           "importpath": "google.golang.org/protobuf",
           "sha256": "a75c105a852fbd8da8d8cfac09c2eab9a206cfd27ed37c973737e23f632ca96e",
           "version": "v1.36.10"
-        },
-        {
-          "importpath": "golang.org/x/mod",
-          "sha256": "5d7532210906b985f7a3eb81f3f1ee248aa7e7cf1e179fdd8c2b7715671e522c",
-          "version": "v0.43.0"
         },
         {
           "importpath": "github.com/bazel-contrib/bazel-gazelle/v2",
@@ -2255,6 +2265,11 @@
           "importpath": "go.uber.org/goleak",
           "sha256": "3f15dc6354aae8fe42d3cbd130230731d5c6aae6aa651ca6a73f4c646cda8fec",
           "version": "v1.3.0"
+        },
+        {
+          "importpath": "golang.org/x/tools/go/expect",
+          "sha256": "0995d960f35334cd5c1caa9748e280ce531f2e06fe092466c77817ceb7a32f08",
+          "version": "v0.1.1-deprecated"
         },
         {
           "importpath": "golang.org/x/xerrors",

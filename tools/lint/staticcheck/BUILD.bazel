@@ -1,0 +1,1 @@
+# checks.bzl lists the staticcheck checks for the nogo target in //:BUILD.bazel.

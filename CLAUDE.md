@@ -29,8 +29,9 @@ Run `bazel run //:gazelle` after adding a Go file, an import, an embedded file
 run `bazel mod tidy` to update the `use_repo` list in MODULE.bazel.
 
 nogo runs the linters on every Go target as part of the build: the go vet
-analyzers (`TOOLS_NOGO`) and those in `tools/lint/` (`usetesting`,
-`modernize`, `wsl`), listed in the root `BUILD.bazel`. Use
+analyzers (`TOOLS_NOGO`), staticcheck's default SA checks
+(`tools/lint/staticcheck/checks.bzl`) and those in `tools/lint/`
+(`usetesting`, `modernize`, `wsl`), listed in the root `BUILD.bazel`. Use
 `bazel build --keep_going //...` to see every finding at once instead of
 stopping at the first package. A finding with a suggested fix prints a
 `nogo.patch` to apply with `patch -p1`. Silence a false positive with
