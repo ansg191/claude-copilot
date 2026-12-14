@@ -48,6 +48,9 @@ import (
 //     webhook handler asks GitLab (webhook.GitLabAPI).
 //   - TODO (deferred): carry the confidential flag of issues and notes
 //     (needs a schema change).
+//
+// Pipeline events never address the bot directly: see DetectFailedPipeline
+// and DetectPipelineJob.
 func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 	if botUsername == "" {
 		return job.Job{}, job.Message{}, false
@@ -65,6 +68,113 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 	}
 
 	return job.Job{}, job.Message{}, false
+}
+
+// FailedPipeline is a pipeline that failed on a branch or a merge request.
+// Whether the bot should fix it depends on the merge request, which the
+// event does not fully describe: see DetectPipelineJob.
+type FailedPipeline struct {
+	ProjectID   int64
+	ProjectPath string
+	PipelineID  int64
+	SHA         string // the commit the pipeline ran on
+	Ref         string // branch pipelines: the branch
+	// MergeRequestIID is the merge request of a merge request pipeline, or 0
+	// for a branch pipeline. A branch pipeline's merge requests are those
+	// whose source branch is Ref.
+	MergeRequestIID int64
+}
+
+// DetectFailedPipeline reports whether event is a *gitlab.PipelineEvent
+// with status "failed", on a branch or a merge request (not a tag), and if
+// so returns what DetectPipelineJob needs from it. The event's user is not
+// checked: on the bot's own merge requests, it is usually the bot, whose
+// push started the pipeline.
+func DetectFailedPipeline(event any) (FailedPipeline, bool) {
+	e, ok := event.(*gitlab.PipelineEvent)
+	if !ok {
+		return FailedPipeline{}, false
+	}
+
+	oa := e.ObjectAttributes
+	if oa.Status != "failed" || oa.Tag || e.Project.ID == 0 || oa.ID == 0 {
+		return FailedPipeline{}, false
+	}
+
+	p := FailedPipeline{
+		ProjectID:       e.Project.ID,
+		ProjectPath:     e.Project.PathWithNamespace,
+		PipelineID:      oa.ID,
+		SHA:             oa.SHA,
+		Ref:             oa.Ref,
+		MergeRequestIID: e.MergeRequest.IID,
+	}
+	if p.MergeRequestIID == 0 && p.Ref == "" {
+		return FailedPipeline{}, false
+	}
+
+	return p, true
+}
+
+// DetectPipelineJob reports whether the bot should fix pipeline p, which
+// ran for merge request mr, and if so returns the job and the message to
+// submit. All of these must hold:
+//   - mr is open and in p's project, and the bot opened it;
+//   - mr is not from a fork (the bot never pushes to forks, see isFork);
+//   - p ran on mr's current head: on its head commit, or p is mr's head
+//     pipeline (a merged results pipeline runs on a merge commit instead).
+//     A failure on an older commit is out of date.
+//   - for a branch pipeline, mr's source branch is p's branch;
+//   - mr has an assignee other than the bot. The job serves the first one:
+//     each job serves one user, and the bot has no user of its own to serve.
+//     Whether they may trigger the bot is checked by the webhook handler, as
+//     for every other author.
+//
+// The message's Pipeline has only its ID set: the attempt number comes from
+// storage.
+func DetectPipelineJob(p FailedPipeline, mr *gitlab.MergeRequest, botUsername string) (job.Job, job.Message, bool) {
+	if botUsername == "" || mr == nil || mr.State != "opened" || mr.Author == nil || !isBot(mr.Author.Username, botUsername) {
+		return job.Job{}, job.Message{}, false
+	}
+
+	if mr.TargetProjectID != p.ProjectID || isFork(mr.SourceProjectID, mr.TargetProjectID) || !isOnHead(p, mr) {
+		return job.Job{}, job.Message{}, false
+	}
+
+	if p.MergeRequestIID == 0 && mr.SourceBranch != p.Ref {
+		return job.Job{}, job.Message{}, false
+	}
+
+	asker := findAssignee(mr.Assignees, botUsername)
+	if asker == "" {
+		return job.Job{}, job.Message{}, false
+	}
+
+	return buildMergeRequestJob(p.ProjectID, mr.IID, p.ProjectPath, mr.SourceBranch, mr.TargetBranch),
+		job.Message{Reason: job.ReasonPipelineFailed, Author: asker, Pipeline: &job.Pipeline{ID: p.PipelineID}},
+		true
+}
+
+// isOnHead reports whether pipeline p ran on merge request mr's current
+// head: on its head commit, or as its head pipeline.
+func isOnHead(p FailedPipeline, mr *gitlab.MergeRequest) bool {
+	if p.SHA != "" && p.SHA == mr.SHA {
+		return true
+	}
+
+	return mr.HeadPipeline != nil && mr.HeadPipeline.ID == p.PipelineID
+}
+
+// findAssignee returns the username of the first of assignees who is not
+// the bot, or "" if there is none.
+func findAssignee(assignees []*gitlab.BasicUser, botUsername string) string {
+	for _, a := range assignees {
+		if a != nil && a.Username != "" && !isBot(a.Username, botUsername) {
+			return a.Username
+		}
+	}
+
+	return ""
 }
 
 // detectIssueMention is DetectJob for a note on an issue.

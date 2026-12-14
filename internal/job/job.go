@@ -56,6 +56,9 @@ const (
 	ReasonAssigned Reason = "assigned"
 	// ReasonReviewRequested means the bot was added as a merge request reviewer.
 	ReasonReviewRequested Reason = "review_requested"
+	// ReasonPipelineFailed means a pipeline failed on a merge request the
+	// bot opened.
+	ReasonPipelineFailed Reason = "pipeline_failed"
 )
 
 // Status is the lifecycle state of a job.
@@ -103,6 +106,19 @@ type Message struct {
 	NoteID       int64     // mentions: the mentioning note
 	DiscussionID string    // mentions: thread to answer in
 	DiffLine     *DiffLine // mentions in a thread on an MR's diff; nil otherwise
+	Pipeline     *Pipeline // pipeline failures; nil otherwise
+}
+
+// Pipeline is the failed pipeline a ReasonPipelineFailed message is about.
+type Pipeline struct {
+	ID int64 // the pipeline's ID in GitLab
+	// Attempt counts the automatic fixes on the merge request since a person
+	// last addressed the bot there, this one included: 1 for the first.
+	Attempt int
+	// MaxAttempts is how many automatic fixes the bot makes in a row
+	// (MAX_CI_FIX_ATTEMPTS). On the last one, it tells people that it will
+	// not try again on its own.
+	MaxAttempts int
 }
 
 // DiffLine is the place in a merge request's diff that a thread is on, as

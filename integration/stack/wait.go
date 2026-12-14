@@ -16,20 +16,15 @@ import (
 // decides whether an event starts a job before it answers, so once this
 // returns, the jobs table shows what the events did.
 func (s *Stack) WaitForWebhooks(ctx context.Context, project *gitlab.Project, trigger string, n int) error {
-	hooks, _, err := s.Admin.Projects.ListProjectHooks(project.ID, nil, gitlab.WithContext(ctx))
+	hookID, err := s.findBotWebhook(ctx, project)
 	if err != nil {
-		return fmt.Errorf("list the webhooks of %s: %w", project.PathWithNamespace, err)
-	}
-
-	i := slices.IndexFunc(hooks, func(h *gitlab.ProjectHook) bool { return h.URL == ProjectHookURL })
-	if i < 0 {
-		return fmt.Errorf("%s has no webhook of the bot", project.PathWithNamespace)
+		return err
 	}
 
 	var rejected string
 
 	isDelivered := func(ctx context.Context) bool {
-		events, err := s.listWebhookEvents(ctx, project.ID, hooks[i].ID)
+		events, err := s.listWebhookEvents(ctx, project.ID, hookID)
 		if err != nil {
 			return false
 		}
@@ -67,6 +62,58 @@ func (s *Stack) WaitForWebhooks(ctx context.Context, project *gitlab.Project, tr
 type webhookEvent struct {
 	Trigger        string `json:"trigger"`
 	ResponseStatus any    `json:"response_status"` // a number, or text such as "internal error"
+	RequestData    struct {
+		// ObjectAttributes says which pipeline a pipeline webhook is about,
+		// and its status then.
+		ObjectAttributes struct {
+			ID     int64  `json:"id"`
+			Status string `json:"status"`
+		} `json:"object_attributes"`
+	} `json:"request_data"`
+}
+
+// WaitForFailedPipelineWebhook waits until GitLab has told the bot that
+// pipeline pipelineID of project failed, and the bot answered with 202. The
+// bot decides whether the event starts a job before it answers, so once
+// this returns, the jobs table shows what the failure did.
+func (s *Stack) WaitForFailedPipelineWebhook(ctx context.Context, project *gitlab.Project, pipelineID int64) error {
+	hookID, err := s.findBotWebhook(ctx, project)
+	if err != nil {
+		return err
+	}
+
+	isDelivered := func(ctx context.Context) bool {
+		events, err := s.listWebhookEvents(ctx, project.ID, hookID)
+		if err != nil {
+			return false
+		}
+
+		for _, e := range events {
+			oa := e.RequestData.ObjectAttributes
+			if e.Trigger == "pipeline_hooks" && oa.ID == pipelineID && oa.Status == "failed" && fmt.Sprint(e.ResponseStatus) == "202" {
+				return true
+			}
+		}
+
+		return false
+	}
+
+	return WaitFor(ctx, fmt.Sprintf("the webhook that pipeline %d failed", pipelineID), isDelivered)
+}
+
+// findBotWebhook returns the ID of project's webhook to the bot.
+func (s *Stack) findBotWebhook(ctx context.Context, project *gitlab.Project) (int64, error) {
+	hooks, _, err := s.Admin.Projects.ListProjectHooks(project.ID, nil, gitlab.WithContext(ctx))
+	if err != nil {
+		return 0, fmt.Errorf("list the webhooks of %s: %w", project.PathWithNamespace, err)
+	}
+
+	i := slices.IndexFunc(hooks, func(h *gitlab.ProjectHook) bool { return h.URL == ProjectHookURL })
+	if i < 0 {
+		return 0, fmt.Errorf("%s has no webhook of the bot", project.PathWithNamespace)
+	}
+
+	return hooks[i].ID, nil
 }
 
 // listWebhookEvents lists the last 20 events webhook hookID of project sent,

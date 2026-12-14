@@ -63,6 +63,10 @@ type messageData struct {
 	On            string // the diff line the thread is on, see describeDiffLine
 	Body          string // without a trailing newline
 	Fence         string // see makeFence
+	// Pipeline is the failed pipeline, or nil if the message is not about
+	// one. IsLastFix says it is the last fix the bot makes on its own.
+	Pipeline  *job.Pipeline
+	IsLastFix bool
 }
 
 // makeMessageData prepares msgs for messages.tmpl.
@@ -79,6 +83,8 @@ func makeMessageData(msgs []job.Message) []messageData {
 			On:           describeDiffLine(m.DiffLine),
 			Body:         strings.TrimSuffix(m.Body, "\n"),
 			Fence:        makeFence(m.Body),
+			Pipeline:     m.Pipeline,
+			IsLastFix:    m.Pipeline != nil && m.Pipeline.Attempt >= m.Pipeline.MaxAttempts,
 		}
 	}
 
@@ -106,6 +112,9 @@ func describeReason(r job.Reason) string {
 		return "the issue was assigned to you: implement it and open a merge request"
 	case job.ReasonReviewRequested:
 		return "you were requested as a reviewer: review the merge request (inline comments on the diff, then a summary note)"
+	case job.ReasonPipelineFailed:
+		return "a pipeline failed on this merge request, which you opened (the author below is its assignee, whom you work for): " +
+			"find out why from the failed jobs' logs, and push a fix to the source branch"
 	default:
 		return strconv.Quote(string(r))
 	}

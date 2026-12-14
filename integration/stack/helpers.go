@@ -194,6 +194,67 @@ func (s *Stack) CreateMergeRequest(ctx context.Context, project *gitlab.Project,
 	return mr, nil
 }
 
+// CreateBotMergeRequest commits files (path to content) to a new branch and
+// opens a merge request for it, all as the bot, assigned to assignee.
+func (s *Stack) CreateBotMergeRequest(ctx context.Context, project *gitlab.Project, branch, description string, files map[string]string, assignee *gitlab.User) (*gitlab.MergeRequest, error) {
+	opts := &gitlab.CreateCommitOptions{
+		Branch:        new(branch),
+		StartBranch:   new(project.DefaultBranch),
+		CommitMessage: new("Add " + branch),
+	}
+	for path, content := range files {
+		opts.Actions = append(opts.Actions, &gitlab.CommitActionOptions{
+			Action:   new(gitlab.FileCreate),
+			FilePath: new(path),
+			Content:  new(content),
+		})
+	}
+
+	asBot := gitlab.WithSudo(s.Bot.ID)
+
+	_, _, err := s.Admin.Commits.CreateCommit(project.ID, opts, asBot, gitlab.WithContext(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("commit %s as the bot: %w", branch, err)
+	}
+
+	mr, _, err := s.Admin.MergeRequests.CreateMergeRequest(project.ID, &gitlab.CreateMergeRequestOptions{
+		Title:        new("Add " + branch),
+		Description:  new(description),
+		SourceBranch: new(branch),
+		TargetBranch: new(project.DefaultBranch),
+		AssigneeID:   new(assignee.ID),
+	}, asBot, gitlab.WithContext(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("open a merge request for %s as the bot: %w", branch, err)
+	}
+
+	return mr, nil
+}
+
+// FailPipeline marks the head commit of branch as failing a CI job named
+// name, as an external CI system would, and returns the ID of the pipeline
+// that fails. The test stack has no runner, so this is how its pipelines
+// fail. GitLab makes a pipeline for the status (source "external"), and
+// sends a pipeline webhook when it fails.
+func (s *Stack) FailPipeline(ctx context.Context, project *gitlab.Project, branch, name, description string) (int64, error) {
+	b, _, err := s.Admin.Branches.GetBranch(project.ID, branch, gitlab.WithContext(ctx))
+	if err != nil {
+		return 0, fmt.Errorf("get branch %s: %w", branch, err)
+	}
+
+	status, _, err := s.Admin.Commits.SetCommitStatus(project.ID, b.Commit.ID, &gitlab.SetCommitStatusOptions{
+		State:       gitlab.Failed,
+		Ref:         new(branch),
+		Name:        new(name),
+		Description: new(description),
+	}, gitlab.WithContext(ctx))
+	if err != nil {
+		return 0, fmt.Errorf("fail the pipeline of %s: %w", branch, err)
+	}
+
+	return status.PipelineID, nil
+}
+
 // CreateJobToken creates the token the bot gets for a job in project that
 // asker started, and a GitLab client that uses it. canPush is false for a
 // job on a merge request from a fork.

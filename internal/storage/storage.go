@@ -38,11 +38,18 @@ type Store interface {
 	// SubmitMessage records m for j.Target in one transaction:
 	//  1. If deliveryID is non-empty and already stored, report Duplicate and
 	//     write nothing.
-	//  2. If the running job of j.Target and m.Author has a stale lease,
+	//  2. If m is a pipeline failure (m.Pipeline set), count the pipeline
+	//     failures sent on j.Target since the last message of another kind
+	//     there, whoever their author, with no other submit counting the
+	//     same target at once. If there are m.Pipeline.MaxAttempts or more,
+	//     report FixLimitReached and write nothing. Otherwise set
+	//     m.Pipeline.Attempt to the count plus one.
+	//  3. If the running job of j.Target and m.Author has a stale lease,
 	//     expire it.
-	//  3. Find or create the active (queued or running) job of j.Target and
+	//  4. Find or create the active (queued or running) job of j.Target and
 	//     m.Author. A new job's Author is m.Author.
-	//  4. Insert m. On a delivery_id conflict, roll back and report Duplicate.
+	//  5. Insert m. On a delivery_id conflict, or a pipeline that already has
+	//     a message, roll back and report Duplicate.
 	// deliveryID "" means no dedup.
 	SubmitMessage(ctx context.Context, j *job.Job, m *job.Message, deliveryID string) (SubmitResult, error)
 
@@ -86,5 +93,9 @@ type WebhookTokens interface {
 type SubmitResult struct {
 	JobID      int64
 	CreatedJob bool // false: appended to the existing active job
-	Duplicate  bool // deliveryID already seen; nothing written
+	Duplicate  bool // deliveryID, or the pipeline, already seen; nothing written
+	// FixLimitReached means the message was a pipeline failure, and the bot
+	// already made the most fixes in a row it may on the target; nothing
+	// written.
+	FixLimitReached bool
 }

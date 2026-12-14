@@ -1,0 +1,85 @@
+{
+  "object_kind": "pipeline",
+  "object_attributes": {
+    "id": 32,
+    "iid": 4,
+    "name": "Pipeline for branch: fix-greeting",
+    "ref": "fix-greeting",
+    "tag": false,
+    "sha": "bcbb5ec396a2c0f828686f14fac9b80b780504f2",
+    "before_sha": "bcbb5ec396a2c0f828686f14fac9b80b780504f2",
+    "source": "push",
+    "status": "failed",
+    "detailed_status": "failed",
+    "stages": [
+      "build",
+      "test"
+    ],
+    "created_at": "2016-08-12 15:23:28 UTC",
+    "finished_at": "2016-08-12 15:26:29 UTC",
+    "duration": 63,
+    "queued_duration": 12,
+    "variables": [],
+    "url": "http://example.com/gitlabhq/gitlab-test/-/pipelines/32"
+  },
+  "merge_request": null,
+  "user": {
+    "id": 12,
+    "name": "Claude",
+    "username": "claude",
+    "avatar_url": "http://www.gravatar.com/avatar/e32bd13e2add097461cb96824b7a829c?s=80&d=identicon",
+    "email": "[REDACTED]"
+  },
+  "project": {
+    "id": 5,
+    "name": "Gitlab Test",
+    "description": "Atque in sunt eos similique dolores voluptatem.",
+    "web_url": "http://example.com/gitlabhq/gitlab-test",
+    "avatar_url": null,
+    "git_ssh_url": "git@example.com:gitlabhq/gitlab-test.git",
+    "git_http_url": "http://example.com/gitlabhq/gitlab-test.git",
+    "namespace": "Gitlab Org",
+    "visibility_level": 20,
+    "path_with_namespace": "gitlabhq/gitlab-test",
+    "default_branch": "main"
+  },
+  "commit": {
+    "id": "bcbb5ec396a2c0f828686f14fac9b80b780504f2",
+    "message": "Fix the greeting",
+    "title": "Fix the greeting",
+    "timestamp": "2016-08-12T17:23:21+02:00",
+    "url": "http://example.com/gitlabhq/gitlab-test/commit/bcbb5ec396a2c0f828686f14fac9b80b780504f2",
+    "author": {
+      "name": "Claude",
+      "email": "[REDACTED]"
+    }
+  },
+  "builds": [
+    {
+      "id": 380,
+      "stage": "test",
+      "name": "unit",
+      "status": "failed",
+      "created_at": "2016-08-12 15:23:28 UTC",
+      "started_at": "2016-08-12 15:24:56 UTC",
+      "finished_at": "2016-08-12 15:25:26 UTC",
+      "duration": 17.0,
+      "queued_duration": 196.0,
+      "failure_reason": "script_failure",
+      "when": "on_success",
+      "manual": false,
+      "allow_failure": false,
+      "user": {
+        "id": 12,
+        "name": "Claude",
+        "username": "claude"
+      },
+      "runner": null,
+      "artifacts_file": {
+        "filename": null,
+        "size": null
+      },
+      "environment": null
+    }
+  ]
+}

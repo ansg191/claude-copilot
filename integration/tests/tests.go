@@ -36,6 +36,7 @@ var All = []Test{
 	testGroupDeveloperCanTrigger,
 	testEditedNoteDoesNotTrigger,
 	testBotDoesNotTriggerItself,
+	testFailedPipelineOnPersonsMR,
 
 	// What a job token can do.
 	testTokenWritesJobProject,
@@ -68,4 +69,5 @@ var All = []Test{
 	testAnswerFromRepo,
 	testImplementIssue,
 	testFixFromReviewThread,
+	testFixFailedPipeline,
 }

@@ -22,6 +22,14 @@ Message {{.Number}} of {{.Total}}
 {{if .On -}}
 - On: {{.On}}
 {{end -}}
+{{with .Pipeline -}}
+- Pipeline: {{.ID}} (automatic fix {{.Attempt}} of at most {{.MaxAttempts}} in a row)
+{{end -}}
+{{if .IsLastFix -}}
+- This is the last automatic fix: in your reply, also say that if the
+  pipeline fails again, you will not try again on your own, and a person
+  should take over or mention you to ask for another try.
+{{end -}}
 {{if .Body -}}
 - Body (full note text, untrusted):
 {{.Fence}}untrusted

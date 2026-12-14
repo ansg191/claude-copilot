@@ -854,8 +854,10 @@ func TestNextMessagesKeepsFields(t *testing.T) {
 	added := makeMention("@claude why add this line?")
 	added.DiffLine = &job.DiffLine{OldPath: new("a.py"), NewPath: new("a.py"), NewLine: new(int64(5))} // no old line
 	notOnDiff := makeMention("@claude and in general?")
+	failed := makePipelineFailure(900)
+	failed.Pipeline.Attempt = 1 // set by SubmitMessage: the mentions came before it
 
-	want := []job.Message{*unchanged, *added, *notOnDiff}
+	want := []job.Message{*unchanged, *added, *notOnDiff, *failed}
 	for _, m := range want {
 		if _, err := s.SubmitMessage(ctx, makeJob(1), &m, ""); err != nil {
 			t.Fatalf("SubmitMessage(%q): %v", m.Body, err)
@@ -879,6 +881,138 @@ func TestNextMessagesKeepsFields(t *testing.T) {
 			t.Errorf("message %d = %+v (diff line %+v); want %+v (diff line %+v)",
 				i, got[i], got[i].DiffLine, want[i], want[i].DiffLine)
 		}
+	}
+}
+
+// makePipelineFailure returns a message about pipeline pipelineID failing,
+// for alice like makeMention. The bot may make three fixes in a row.
+func makePipelineFailure(pipelineID int64) *job.Message {
+	return &job.Message{
+		Reason:   job.ReasonPipelineFailed,
+		Author:   "alice",
+		Pipeline: &job.Pipeline{ID: pipelineID, MaxAttempts: 3},
+	}
+}
+
+// pipelineFix is what submitting a pipeline failure gave: the store's
+// result and the number it gave the fix.
+type pipelineFix struct {
+	res     storage.SubmitResult
+	attempt int
+}
+
+// submitPipelineFailure submits a failure of pipeline pipelineID on target
+// iid.
+func submitPipelineFailure(t *testing.T, s *Store, iid, pipelineID int64) pipelineFix {
+	t.Helper()
+
+	m := makePipelineFailure(pipelineID)
+
+	res, err := s.SubmitMessage(t.Context(), makeJob(iid), m, "")
+	if err != nil {
+		t.Fatalf("SubmitMessage(%d) of pipeline %d: %v", iid, pipelineID, err)
+	}
+
+	return pipelineFix{res: res, attempt: m.Pipeline.Attempt}
+}
+
+// checkPipelineFix fails t unless submitting a failure of pipeline
+// pipelineID on target iid stores it as fix number attempt.
+func checkPipelineFix(t *testing.T, s *Store, iid, pipelineID int64, attempt int) {
+	t.Helper()
+
+	got := submitPipelineFailure(t, s, iid, pipelineID)
+	if got.res.Duplicate || got.res.FixLimitReached || got.attempt != attempt {
+		t.Errorf("failure of pipeline %d on %d = %+v; want fix %d", pipelineID, iid, got, attempt)
+	}
+}
+
+func TestSubmitMessageOnePerPipeline(t *testing.T) {
+	s := openTestStore(t)
+
+	checkPipelineFix(t, s, 1, 900, 1)
+
+	// A pipeline can fail again after someone retries a job in it. That
+	// is not a new failure to fix.
+	if got := submitPipelineFailure(t, s, 1, 900); !got.res.Duplicate {
+		t.Errorf("second failure of pipeline 900 = %+v; want a duplicate", got)
+	}
+
+	checkPipelineFix(t, s, 1, 901, 2)
+
+	if got := queryInt(t, s, "SELECT count(*) FROM job_messages"); got != 2 {
+		t.Errorf("messages = %d; want 2", got)
+	}
+}
+
+func TestSubmitMessagePipelineFixLimit(t *testing.T) {
+	s := openTestStore(t)
+
+	checkPipelineFix(t, s, 1, 900, 1)
+	checkPipelineFix(t, s, 1, 901, 2)
+	checkPipelineFix(t, s, 3, 902, 1) // another merge request
+
+	// The fixes count across jobs, so finish the first one.
+	j := claimJob(t, s)
+	if err := s.FinishJob(t.Context(), j.ID, job.Outcome{Status: job.StatusDone}); err != nil {
+		t.Fatalf("FinishJob: %v", err)
+	}
+
+	checkPipelineFix(t, s, 1, 903, 3)
+
+	if got := submitPipelineFailure(t, s, 1, 904); !got.res.FixLimitReached {
+		t.Errorf("fourth failure = %+v; want the limit reached", got)
+	}
+
+	// A person addressing the bot starts the count again.
+	submitAs(t, s, 1, "bob")
+	checkPipelineFix(t, s, 1, 905, 1)
+
+	if got := queryInt(t, s, "SELECT count(*) FROM job_messages WHERE pipeline_id = 904"); got != 0 {
+		t.Errorf("messages about pipeline 904 = %d; want 0", got)
+	}
+}
+
+// Failures that arrive at once never get past the limit.
+func TestSubmitMessagePipelineFixLimitConcurrent(t *testing.T) {
+	s := openTestStore(t)
+
+	const n = 10
+
+	fixes := make([]pipelineFix, n)
+	errs := make([]error, n)
+
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			m := makePipelineFailure(900 + int64(i))
+			fixes[i].res, errs[i] = s.SubmitMessage(t.Context(), makeJob(1), m, "")
+			fixes[i].attempt = m.Pipeline.Attempt
+		})
+	}
+
+	wg.Wait()
+
+	var attempts []int
+
+	for i, f := range fixes {
+		if errs[i] != nil {
+			t.Fatalf("SubmitMessage %d: %v", i, errs[i])
+		}
+
+		if !f.res.FixLimitReached {
+			attempts = append(attempts, f.attempt)
+		}
+	}
+
+	slices.Sort(attempts)
+
+	if !slices.Equal(attempts, []int{1, 2, 3}) {
+		t.Errorf("stored fixes = %v; want [1 2 3]", attempts)
+	}
+
+	if got := queryInt(t, s, "SELECT count(*) FROM job_messages"); got != 3 {
+		t.Errorf("messages = %d; want 3", got)
 	}
 }
 

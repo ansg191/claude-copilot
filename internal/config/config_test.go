@@ -11,7 +11,7 @@ var envVars = []string{
 	"PUBLIC_URL", "SYSTEM_HOOK_SECRET", "RECONCILE_INTERVAL", "BOT_USERNAME", "ANTHROPIC_API_KEY",
 	"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_PROXY_URL", "CLAUDE_PROXY_ADDR",
 	"CLAUDE_MODEL", "CLAUDE_MAX_TURNS", "CLAUDE_COMMAND", "SANDBOX_KIND",
-	"WORKERS", "POLL_INTERVAL", "LEASE_TIMEOUT", "MAX_JOB_DURATION",
+	"WORKERS", "POLL_INTERVAL", "LEASE_TIMEOUT", "MAX_JOB_DURATION", "MAX_CI_FIXES",
 	"LOG_LEVEL", "LOG_FORMAT",
 }
 
@@ -59,6 +59,7 @@ func TestLoadDefaults(t *testing.T) {
 		PollInterval:      time.Second,
 		LeaseTimeout:      2 * time.Minute,
 		MaxJobDuration:    time.Hour,
+		MaxCIFixes:        3,
 		ReconcileInterval: time.Hour,
 		LogLevel:          "info",
 		LogFormat:         "text",
@@ -91,6 +92,7 @@ func TestLoadParsesEachVar(t *testing.T) {
 		"POLL_INTERVAL":           "250ms",
 		"LEASE_TIMEOUT":           "30s",
 		"MAX_JOB_DURATION":        "90m",
+		"MAX_CI_FIXES":            "5",
 		"LOG_LEVEL":               "debug",
 		"LOG_FORMAT":              "json",
 	})
@@ -117,6 +119,7 @@ func TestLoadParsesEachVar(t *testing.T) {
 		PollInterval:      250 * time.Millisecond,
 		LeaseTimeout:      30 * time.Second,
 		MaxJobDuration:    90 * time.Minute,
+		MaxCIFixes:        5,
 		LogLevel:          "debug",
 		LogFormat:         "json",
 	}
@@ -132,6 +135,7 @@ func TestLoadUnparseableFallsBackToDefault(t *testing.T) {
 		"POLL_INTERVAL":    "soon",
 		"LEASE_TIMEOUT":    "30", // missing unit
 		"MAX_JOB_DURATION": "1 hour",
+		"MAX_CI_FIXES":     "a few",
 	})
 	assertDefaultNumbers(t, &got)
 }
@@ -152,12 +156,21 @@ func TestLoadNonPositiveFallsBackToDefault(t *testing.T) {
 func assertDefaultNumbers(t *testing.T, got *Config) {
 	t.Helper()
 
-	if got.MaxTurns != 50 || got.Workers != 2 {
-		t.Errorf("ints = (%d, %d), want (50, 2)", got.MaxTurns, got.Workers)
+	if got.MaxTurns != 50 || got.Workers != 2 || got.MaxCIFixes != 3 {
+		t.Errorf("ints = (%d, %d, %d), want (50, 2, 3)", got.MaxTurns, got.Workers, got.MaxCIFixes)
 	}
 
 	if got.PollInterval != time.Second || got.LeaseTimeout != 2*time.Minute || got.MaxJobDuration != time.Hour {
 		t.Errorf("durations = (%v, %v, %v), want defaults", got.PollInterval, got.LeaseTimeout, got.MaxJobDuration)
+	}
+}
+
+func TestLoadMaxCIFixes(t *testing.T) {
+	cases := map[string]int{"": 3, "0": 0, "1": 1, "-1": 3}
+	for in, want := range cases {
+		if got := loadConfig(t, map[string]string{"MAX_CI_FIXES": in}).MaxCIFixes; got != want {
+			t.Errorf("MAX_CI_FIXES=%q -> %d, want %d", in, got, want)
+		}
 	}
 }
 

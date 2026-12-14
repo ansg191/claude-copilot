@@ -103,6 +103,8 @@ func (f *fakeGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.serveGroupProjects(w, r)
 	case strings.HasPrefix(path, "/api/v4/projects/7/hooks"):
 		f.serveHooks(w, r)
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/api/v4/projects/7/merge_requests"):
+		f.serveMergeRequests(w, r)
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/api/v4/projects/"):
 		serveProject(w, r)
 	case r.Method == http.MethodPost && path == "/api/v4/users/12/personal_access_tokens":
@@ -188,6 +190,30 @@ func serveProject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, makeProjectJSON(id))
+}
+
+// serveMergeRequests answers a lookup of project 7's merge request 3, and
+// a list of the open merge requests the bot opened from branch "fix", which
+// is merge requests 3 and 4.
+func (f *fakeGitLab) serveMergeRequests(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Path {
+	case "/api/v4/projects/7/merge_requests/3":
+		writeJSON(w, http.StatusOK, `{"iid":3,"state":"opened","author":{"username":"claude"},"sha":"abc","head_pipeline":{"id":77}}`)
+	case "/api/v4/projects/7/merge_requests":
+		q := r.URL.Query()
+		if q.Get("state") != "opened" || q.Get("author_username") != "claude" {
+			f.t.Errorf("list merge requests: query %v, want state=opened and author_username=claude", q)
+		}
+
+		if q.Get("source_branch") != "fix" {
+			writeJSON(w, http.StatusOK, `[]`)
+			return
+		}
+
+		writeJSON(w, http.StatusOK, `[{"iid":3},{"iid":4}]`)
+	default:
+		writeJSON(w, http.StatusNotFound, `{"message":"404 Not found"}`)
+	}
 }
 
 // serveHooks answers the calls on project 7's webhooks.

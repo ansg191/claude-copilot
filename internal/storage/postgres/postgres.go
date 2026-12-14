@@ -56,6 +56,10 @@ var (
 	// errDuplicate rolls back a SubmitMessage transaction whose message lost a
 	// delivery_id race.
 	errDuplicate = errors.New("postgres: duplicate delivery")
+
+	// errFixLimit rolls back a SubmitMessage transaction whose pipeline
+	// failure is one fix too many.
+	errFixLimit = errors.New("postgres: pipeline fix limit reached")
 )
 
 // Store wraps a pgx pool and the sqlc-generated queries. Each method is a
@@ -186,6 +190,10 @@ func (s *Store) submitMessageTx(ctx context.Context, j *job.Job, m *job.Message,
 			return nil
 		}
 
+		if err := numberPipelineFix(ctx, q, j.Target, kind, m.Pipeline); err != nil {
+			return err
+		}
+
 		active, err := s.findOrCreateJob(ctx, q, j, m.Author, kind)
 		if err != nil {
 			return err
@@ -198,6 +206,10 @@ func (s *Store) submitMessageTx(ctx context.Context, j *job.Job, m *job.Message,
 
 	if errors.Is(err, errDuplicate) {
 		return storage.SubmitResult{Duplicate: true}, nil
+	}
+
+	if errors.Is(err, errFixLimit) {
+		return storage.SubmitResult{FixLimitReached: true}, nil
 	}
 
 	if err != nil {
@@ -224,6 +236,43 @@ func isDelivered(ctx context.Context, q *sqlcdb.Queries, deliveryID pgtype.Text)
 	}
 
 	return exists, nil
+}
+
+// numberPipelineFix sets p.Attempt to the number of target's pipeline
+// fixes in a row, this one included, or returns errFixLimit if there would
+// be more than p.MaxAttempts. It does nothing if p is nil. It holds a lock on
+// target until the transaction ends, so two failures on one target are
+// numbered one after the other.
+func numberPipelineFix(ctx context.Context, q *sqlcdb.Queries, target job.Target, kind string, p *job.Pipeline) error {
+	if p == nil {
+		return nil
+	}
+
+	err := q.LockPipelineFixes(ctx, sqlcdb.LockPipelineFixesParams{
+		ProjectID:  target.ProjectID,
+		TargetKind: kind,
+		TargetIid:  target.IID,
+	})
+	if err != nil {
+		return fmt.Errorf("lock pipeline fixes: %w", err)
+	}
+
+	n, err := q.CountPipelineFixes(ctx, sqlcdb.CountPipelineFixesParams{
+		ProjectID:  target.ProjectID,
+		TargetKind: kind,
+		TargetIid:  target.IID,
+	})
+	if err != nil {
+		return fmt.Errorf("count pipeline fixes: %w", err)
+	}
+
+	if int(n) >= p.MaxAttempts {
+		return errFixLimit
+	}
+
+	p.Attempt = int(n) + 1
+
+	return nil
 }
 
 // activeJob is the job a submitted message goes to.
@@ -331,7 +380,8 @@ func createJob(ctx context.Context, q *sqlcdb.Queries, j *job.Job, lockParams sq
 }
 
 // insertMessage stores m in the job jobID. It returns errDuplicate if a
-// concurrent submit stored the same deliveryID first.
+// concurrent submit stored the same deliveryID first, or if m is about a
+// pipeline that already has a message.
 func insertMessage(ctx context.Context, q *sqlcdb.Queries, jobID int64, deliveryID pgtype.Text, m *job.Message) error {
 	// A nil DiffLine is stored as four NULLs.
 	var diff job.DiffLine
@@ -339,7 +389,7 @@ func insertMessage(ctx context.Context, q *sqlcdb.Queries, jobID int64, delivery
 		diff = *m.DiffLine
 	}
 
-	n, err := q.InsertMessage(ctx, sqlcdb.InsertMessageParams{
+	params := sqlcdb.InsertMessageParams{
 		JobID:        jobID,
 		DeliveryID:   deliveryID,
 		Reason:       string(m.Reason),
@@ -351,7 +401,16 @@ func insertMessage(ctx context.Context, q *sqlcdb.Queries, jobID int64, delivery
 		DiffOldLine:  makeInt8(diff.OldLine),
 		DiffNewPath:  makeText(diff.NewPath),
 		DiffNewLine:  makeInt8(diff.NewLine),
-	})
+	}
+
+	// A nil Pipeline is stored as three NULLs.
+	if p := m.Pipeline; p != nil {
+		params.PipelineID = pgtype.Int8{Int64: p.ID, Valid: true}
+		params.PipelineAttempt = pgtype.Int4{Int32: int32(p.Attempt), Valid: true}
+		params.PipelineMaxAttempts = pgtype.Int4{Int32: int32(p.MaxAttempts), Valid: true}
+	}
+
+	n, err := q.InsertMessage(ctx, params)
 	if err != nil {
 		return fmt.Errorf("insert message: %w", err)
 	}
@@ -544,6 +603,7 @@ func makeMessages(rows []sqlcdb.TakeUndeliveredRow) []job.Message {
 			NoteID:       r.NoteID,
 			DiscussionID: r.DiscussionID,
 			DiffLine:     readDiffLine(r),
+			Pipeline:     readPipeline(r),
 		})
 	}
 
@@ -562,6 +622,20 @@ func readDiffLine(r *sqlcdb.TakeUndeliveredRow) *job.DiffLine {
 		OldLine: readInt8(r.DiffOldLine),
 		NewPath: readText(r.DiffNewPath),
 		NewLine: readInt8(r.DiffNewLine),
+	}
+}
+
+// readPipeline returns a message row's Pipeline, or nil if the message is
+// not about a pipeline.
+func readPipeline(r *sqlcdb.TakeUndeliveredRow) *job.Pipeline {
+	if !r.PipelineID.Valid {
+		return nil
+	}
+
+	return &job.Pipeline{
+		ID:          r.PipelineID.Int64,
+		Attempt:     int(r.PipelineAttempt.Int32),
+		MaxAttempts: int(r.PipelineMaxAttempts.Int32),
 	}
 }
 
