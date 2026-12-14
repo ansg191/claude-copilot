@@ -58,9 +58,9 @@ spec:
               containerPort: 8080
             - name: claude-proxy
               containerPort: 8081
-          # There is no health endpoint, and the webhook handler logs a
-          # warning for every GET, so check that the port is open. It opens
-          # once the database is migrated and the sandbox provider is ready.
+          # There is no health endpoint, so check that the port is open. It
+          # opens once the database is migrated and the sandbox provider is
+          # ready.
           readinessProbe:
             tcpSocket:
               port: webhook
