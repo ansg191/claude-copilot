@@ -97,7 +97,7 @@ func TestReconcileProjectAddsHook(t *testing.T) {
 	api.botProjects[5] = true
 	r := NewReconciler(api, store, testHookURL)
 
-	if err := r.ReconcileProject(context.Background(), 5); err != nil {
+	if err := r.ReconcileProject(t.Context(), 5); err != nil {
 		t.Fatalf("ReconcileProject: %v", err)
 	}
 	token := store.tokens[5]
@@ -121,7 +121,7 @@ func TestReconcileProjectKeepsToken(t *testing.T) {
 	api.hooks[5] = "whsec_something_else"
 	r := NewReconciler(api, store, testHookURL)
 
-	if err := r.ReconcileProject(context.Background(), 5); err != nil {
+	if err := r.ReconcileProject(t.Context(), 5); err != nil {
 		t.Fatalf("ReconcileProject: %v", err)
 	}
 	if store.tokens[5] != "whsec_old" || api.hooks[5] != "whsec_old" {
@@ -135,7 +135,7 @@ func TestReconcileProjectRemovesHook(t *testing.T) {
 	api.hooks[5] = "whsec_old"
 	r := NewReconciler(api, store, testHookURL)
 
-	if err := r.ReconcileProject(context.Background(), 5); err != nil {
+	if err := r.ReconcileProject(t.Context(), 5); err != nil {
 		t.Fatalf("ReconcileProject: %v", err)
 	}
 	if _, ok := store.tokens[5]; ok {
@@ -150,7 +150,7 @@ func TestReconcileProjectError(t *testing.T) {
 	api, store := makeFakes()
 	api.failProject = 5
 	r := NewReconciler(api, store, testHookURL)
-	if err := r.ReconcileProject(context.Background(), 5); err == nil {
+	if err := r.ReconcileProject(t.Context(), 5); err == nil {
 		t.Error("ReconcileProject: no error, want one")
 	}
 }
@@ -164,7 +164,7 @@ func TestReconcileGroup(t *testing.T) {
 	api.hooks[7] = "whsec_other_group" // not in the group: left alone
 	r := NewReconciler(api, store, testHookURL)
 
-	if err := r.ReconcileGroup(context.Background(), 9); err != nil {
+	if err := r.ReconcileGroup(t.Context(), 9); err != nil {
 		t.Fatalf("ReconcileGroup: %v", err)
 	}
 	if got := slices.Sorted(maps.Keys(api.hooks)); !slices.Equal(got, []int64{5, 7}) {
@@ -184,7 +184,7 @@ func TestReconcileAll(t *testing.T) {
 	api.hooks[7] = "whsec_seven"
 	r := NewReconciler(api, store, testHookURL)
 
-	if err := r.ReconcileAll(context.Background()); err != nil {
+	if err := r.ReconcileAll(t.Context()); err != nil {
 		t.Fatalf("ReconcileAll: %v", err)
 	}
 	if got := slices.Sorted(maps.Keys(api.hooks)); !slices.Equal(got, []int64{5, 6}) {
@@ -207,7 +207,7 @@ func TestReconcileAllGoesOn(t *testing.T) {
 	api.failProject = 5
 	r := NewReconciler(api, store, testHookURL)
 
-	if err := r.ReconcileAll(context.Background()); err == nil {
+	if err := r.ReconcileAll(t.Context()); err == nil {
 		t.Error("ReconcileAll: no error, want project 5's")
 	}
 	if _, ok := api.hooks[6]; !ok {

@@ -558,7 +558,7 @@ func makeSandboxWithSecrets(t *testing.T, p *Provider, secrets map[string]string
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	t.Cleanup(func() { _ = sb.Destroy(context.Background()) })
+	t.Cleanup(func() { _ = sb.Destroy(context.WithoutCancel(t.Context())) })
 	return sb.(*openshellSandbox)
 }
 

@@ -1,7 +1,6 @@
 package gitlabadmin
 
 import (
-	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -31,7 +30,7 @@ func TestCreateJobToken(t *testing.T) {
 	f, url := startFakeGitLab(t)
 	c := makeClient(t, url, testAdminToken, "claude")
 
-	tok, err := c.CreateJobToken(context.Background(), "claude-copilot-job-5", 7, "alice", true)
+	tok, err := c.CreateJobToken(t.Context(), "claude-copilot-job-5", 7, "alice", true)
 	if err != nil {
 		t.Fatalf("CreateJobToken: %v", err)
 	}
@@ -84,7 +83,7 @@ func TestCreateJobTokenNoPush(t *testing.T) {
 	f, url := startFakeGitLab(t)
 	c := makeClient(t, url, testAdminToken, "claude")
 
-	if _, err := c.CreateJobToken(context.Background(), "n", 7, "alice", false); err != nil {
+	if _, err := c.CreateJobToken(t.Context(), "n", 7, "alice", false); err != nil {
 		t.Fatalf("CreateJobToken: %v", err)
 	}
 	scopes := decodeScopes(t, f.createBody)
@@ -132,7 +131,7 @@ func TestCreateJobTokenReadAccess(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f, url := startFakeGitLab(t)
 			c := makeClient(t, url, testAdminToken, "claude")
-			if _, err := c.CreateJobToken(context.Background(), "n", tc.projectID, tc.asker, true); err != nil {
+			if _, err := c.CreateJobToken(t.Context(), "n", tc.projectID, tc.asker, true); err != nil {
 				t.Fatalf("CreateJobToken: %v", err)
 			}
 
@@ -189,7 +188,7 @@ func TestCreateJobTokenErrors(t *testing.T) {
 				f.createReply = tc.reply
 			}
 			c := makeClient(t, url, tc.admin, tc.bot)
-			_, err := c.CreateJobToken(context.Background(), "n", tc.projectID, tc.asker, true)
+			_, err := c.CreateJobToken(t.Context(), "n", tc.projectID, tc.asker, true)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want it to contain %q", err, tc.want)
 			}
@@ -202,14 +201,14 @@ func TestCreateJobTokenErrors(t *testing.T) {
 
 func TestRevokeToken(t *testing.T) {
 	f, url := startFakeGitLab(t)
-	if err := makeClient(t, url, testAdminToken, "claude").RevokeToken(context.Background(), 99); err != nil {
+	if err := makeClient(t, url, testAdminToken, "claude").RevokeToken(t.Context(), 99); err != nil {
 		t.Fatalf("RevokeToken: %v", err)
 	}
 	if !slices.Equal(f.revoked, []string{"99"}) {
 		t.Errorf("revoked = %v, want [99]", f.revoked)
 	}
 
-	err := makeClient(t, url, "wrong", "claude").RevokeToken(context.Background(), 99)
+	err := makeClient(t, url, "wrong", "claude").RevokeToken(t.Context(), 99)
 	if err == nil || !strings.Contains(err.Error(), "401") {
 		t.Errorf("RevokeToken with a bad admin token: err = %v, want 401", err)
 	}

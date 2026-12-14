@@ -1,0 +1,12 @@
+load("@rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "usetesting",
+    srcs = ["usetesting.go"],
+    importpath = "github.com/ansg191/claude-copilot/tools/lint/usetesting",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@com_github_ldez_usetesting//:usetesting",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)

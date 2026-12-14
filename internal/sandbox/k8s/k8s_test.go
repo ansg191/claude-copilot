@@ -404,7 +404,7 @@ func makeSandbox(t *testing.T, p *Provider) *k8sSandbox {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	t.Cleanup(func() { _ = sb.Destroy(context.Background()) })
+	t.Cleanup(func() { _ = sb.Destroy(context.WithoutCancel(t.Context())) })
 	return sb.(*k8sSandbox)
 }
 
@@ -415,7 +415,7 @@ func TestSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	t.Cleanup(func() { _ = sb.Destroy(context.Background()) })
+	t.Cleanup(func() { _ = sb.Destroy(context.WithoutCancel(t.Context())) })
 
 	for range 2 {
 		res, err := sandbox.Run(t.Context(), sb, sandbox.ExecRequest{

@@ -1,7 +1,6 @@
 package gitlabadmin
 
 import (
-	"context"
 	"slices"
 	"testing"
 )
@@ -13,7 +12,7 @@ func TestHasBotAccess(t *testing.T) {
 	// In project 7, alice is a Developer, bob a Reporter and dave nothing.
 	for bot, want := range map[string]bool{"alice": true, "bob": false, "dave": false} {
 		c := makeClient(t, url, testAdminToken, bot)
-		got, err := c.HasBotAccess(context.Background(), 7)
+		got, err := c.HasBotAccess(t.Context(), 7)
 		if err != nil {
 			t.Errorf("HasBotAccess as %s: %v", bot, err)
 		}
@@ -26,7 +25,7 @@ func TestHasBotAccess(t *testing.T) {
 func TestListBotProjects(t *testing.T) {
 	_, url := startFakeGitLab(t)
 	c := makeClient(t, url, testAdminToken, "claude")
-	got, err := c.ListBotProjects(context.Background())
+	got, err := c.ListBotProjects(t.Context())
 	if err != nil {
 		t.Fatalf("ListBotProjects: %v", err)
 	}
@@ -38,7 +37,7 @@ func TestListBotProjects(t *testing.T) {
 func TestListBotProjectsNoBot(t *testing.T) {
 	_, url := startFakeGitLab(t)
 	c := makeClient(t, url, testAdminToken, "nobody")
-	if _, err := c.ListBotProjects(context.Background()); err == nil {
+	if _, err := c.ListBotProjects(t.Context()); err == nil {
 		t.Error("ListBotProjects without a bot user: no error, want one")
 	}
 }
@@ -46,7 +45,7 @@ func TestListBotProjectsNoBot(t *testing.T) {
 func TestListGroupProjects(t *testing.T) {
 	_, url := startFakeGitLab(t)
 	c := makeClient(t, url, testAdminToken, "claude")
-	got, err := c.ListGroupProjects(context.Background(), 3)
+	got, err := c.ListGroupProjects(t.Context(), 3)
 	if err != nil {
 		t.Fatalf("ListGroupProjects: %v", err)
 	}
@@ -54,7 +53,7 @@ func TestListGroupProjects(t *testing.T) {
 		t.Errorf("ListGroupProjects = %v, want %v", got, want)
 	}
 
-	got, err = c.ListGroupProjects(context.Background(), 404)
+	got, err = c.ListGroupProjects(t.Context(), 404)
 	if err != nil || len(got) != 0 {
 		t.Errorf("ListGroupProjects of a missing group = %v, %v; want none and no error", got, err)
 	}
@@ -66,7 +65,7 @@ func TestSaveProjectHookAdds(t *testing.T) {
 	f.nextHookID = 50
 	c := makeClient(t, url, testAdminToken, "claude")
 
-	if err := c.SaveProjectHook(context.Background(), 7, testHookURL, "whsec_new"); err != nil {
+	if err := c.SaveProjectHook(t.Context(), 7, testHookURL, "whsec_new"); err != nil {
 		t.Fatalf("SaveProjectHook: %v", err)
 	}
 	if len(f.hooks) != 2 {
@@ -84,7 +83,7 @@ func TestSaveProjectHookUpdatesAndDedups(t *testing.T) {
 	}
 	c := makeClient(t, url, testAdminToken, "claude")
 
-	if err := c.SaveProjectHook(context.Background(), 7, testHookURL, "whsec_new"); err != nil {
+	if err := c.SaveProjectHook(t.Context(), 7, testHookURL, "whsec_new"); err != nil {
 		t.Fatalf("SaveProjectHook: %v", err)
 	}
 	var ids []int64
@@ -127,7 +126,7 @@ func TestRemoveProjectHooks(t *testing.T) {
 	}
 	c := makeClient(t, url, testAdminToken, "claude")
 
-	if err := c.RemoveProjectHooks(context.Background(), 7, testHookURL); err != nil {
+	if err := c.RemoveProjectHooks(t.Context(), 7, testHookURL); err != nil {
 		t.Fatalf("RemoveProjectHooks: %v", err)
 	}
 	if len(f.hooks) != 1 || f.hooks[0].id != 50 {
@@ -138,7 +137,7 @@ func TestRemoveProjectHooks(t *testing.T) {
 func TestRemoveProjectHooksNoProject(t *testing.T) {
 	_, url := startFakeGitLab(t)
 	c := makeClient(t, url, testAdminToken, "claude")
-	if err := c.RemoveProjectHooks(context.Background(), 404, testHookURL); err != nil {
+	if err := c.RemoveProjectHooks(t.Context(), 404, testHookURL); err != nil {
 		t.Errorf("RemoveProjectHooks of a missing project: %v, want no error", err)
 	}
 }

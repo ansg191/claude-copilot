@@ -164,7 +164,7 @@ func startSession(t *testing.T, ctx context.Context, fs *fakeSandbox, req Reques
 
 func awaitTurn(t *testing.T, s *Session) (Result, error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	return s.AwaitTurn(ctx)
 }
@@ -236,15 +236,15 @@ func TestBuildArgs(t *testing.T) {
 func TestStartPassesRequestAndNoPrompt(t *testing.T) {
 	fs := &fakeSandbox{respond: makeEchoResponder()}
 	req := Request{Dir: "repo", Env: map[string]string{"ANTHROPIC_API_KEY": "k"}}
-	s := startSession(t, context.Background(), fs, req)
+	s := startSession(t, t.Context(), fs, req)
 	const prompt = "SECRET PROMPT TEXT"
-	if err := s.Send(context.Background(), prompt); err != nil {
+	if err := s.Send(t.Context(), prompt); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	if _, err := awaitTurn(t, s); err != nil {
 		t.Fatalf("AwaitTurn: %v", err)
 	}
-	if err := s.Close(context.Background()); err != nil {
+	if err := s.Close(t.Context()); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 
@@ -265,15 +265,15 @@ func TestStartPassesRequestAndNoPrompt(t *testing.T) {
 
 func TestSendWritesExactLine(t *testing.T) {
 	fs := &fakeSandbox{respond: makeEchoResponder()}
-	s := startSession(t, context.Background(), fs, Request{})
+	s := startSession(t, t.Context(), fs, Request{})
 	text := "fix \"this\"\nplease ü"
-	if err := s.Send(context.Background(), text); err != nil {
+	if err := s.Send(t.Context(), text); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	if _, err := awaitTurn(t, s); err != nil {
 		t.Fatalf("AwaitTurn: %v", err)
 	}
-	if err := s.Close(context.Background()); err != nil {
+	if err := s.Close(t.Context()); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 	want := `{"type":"user","message":{"role":"user","content":"fix \"this\"\nplease ü"},"parent_tool_use_id":null,"client_composed":true,"priority":"later","origin":{"kind":"human"}}` + "\n"
@@ -285,13 +285,13 @@ func TestSendWritesExactLine(t *testing.T) {
 
 func TestSendCancelledContext(t *testing.T) {
 	fs := &fakeSandbox{respond: makeEchoResponder()}
-	s := startSession(t, context.Background(), fs, Request{})
-	ctx, cancel := context.WithCancel(context.Background())
+	s := startSession(t, t.Context(), fs, Request{})
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := s.Send(ctx, "x"); !errors.Is(err, context.Canceled) {
 		t.Errorf("Send err = %v, want context.Canceled", err)
 	}
-	if err := s.Close(context.Background()); err != nil {
+	if err := s.Close(t.Context()); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 	if got := fs.proc.copyStdinLines(); len(got) != 0 {
@@ -301,9 +301,9 @@ func TestSendCancelledContext(t *testing.T) {
 
 func TestMultiTurn(t *testing.T) {
 	fs := &fakeSandbox{respond: makeEchoResponder()}
-	s := startSession(t, context.Background(), fs, Request{})
+	s := startSession(t, t.Context(), fs, Request{})
 	for i := 1; i <= 3; i++ {
-		if err := s.Send(context.Background(), fmt.Sprintf("msg %d", i)); err != nil {
+		if err := s.Send(t.Context(), fmt.Sprintf("msg %d", i)); err != nil {
 			t.Fatalf("Send %d: %v", i, err)
 		}
 		got, err := awaitTurn(t, s)
@@ -315,7 +315,7 @@ func TestMultiTurn(t *testing.T) {
 			t.Errorf("turn %d = %+v, want %+v", i, got, want)
 		}
 	}
-	if err := s.Close(context.Background()); err != nil {
+	if err := s.Close(t.Context()); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 }
@@ -328,8 +328,8 @@ func TestLargeLine(t *testing.T) {
 			makeResultLine(big, false),
 		}, false
 	}}
-	s := startSession(t, context.Background(), fs, Request{})
-	if err := s.Send(context.Background(), "go"); err != nil {
+	s := startSession(t, t.Context(), fs, Request{})
+	if err := s.Send(t.Context(), "go"); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	got, err := awaitTurn(t, s)
@@ -339,7 +339,7 @@ func TestLargeLine(t *testing.T) {
 	if got.Text != big {
 		t.Errorf("result text length = %d, want %d", len(got.Text), len(big))
 	}
-	if err := s.Close(context.Background()); err != nil {
+	if err := s.Close(t.Context()); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 }
@@ -367,8 +367,8 @@ func TestOutputLimitsKillSession(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fs := &fakeSandbox{respond: func(string) ([]string, bool) { return tt.out, false }}
-			s := startSession(t, context.Background(), fs, Request{})
-			if err := s.Send(context.Background(), "go"); err != nil {
+			s := startSession(t, t.Context(), fs, Request{})
+			if err := s.Send(t.Context(), "go"); err != nil {
 				t.Fatalf("Send: %v", err)
 			}
 			// Let the decoder see all the output before taking any result.
@@ -380,7 +380,7 @@ func TestOutputLimitsKillSession(t *testing.T) {
 			if _, err := awaitTurn(t, s); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Errorf("AwaitTurn err = %v, want it to contain %q", err, tt.wantErr)
 			}
-			if err := s.Close(context.Background()); err == nil {
+			if err := s.Close(t.Context()); err == nil {
 				t.Error("Close: want error from the killed process, got nil")
 			}
 		})
@@ -424,8 +424,8 @@ func TestStreamEndsBeforeResult(t *testing.T) {
 		exitCode: 3,
 		stderr:   "boom: invalid api key",
 	}
-	s := startSession(t, context.Background(), fs, Request{})
-	if err := s.Send(context.Background(), "go"); err != nil {
+	s := startSession(t, t.Context(), fs, Request{})
+	if err := s.Send(t.Context(), "go"); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	_, err := awaitTurn(t, s)
@@ -439,7 +439,7 @@ func TestStreamEndsBeforeResult(t *testing.T) {
 	}
 
 	// Close after the early exit reuses the recorded status: Wait runs once.
-	err = s.Close(context.Background())
+	err = s.Close(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "exit code 3") {
 		t.Errorf("Close err = %v, want it to contain %q", err, "exit code 3")
 	}
@@ -453,25 +453,25 @@ func TestAwaitTurnContextCancel(t *testing.T) {
 
 	t.Run("await ctx", func(t *testing.T) {
 		fs := &fakeSandbox{respond: hang}
-		s := startSession(t, context.Background(), fs, Request{})
-		if err := s.Send(context.Background(), "go"); err != nil {
+		s := startSession(t, t.Context(), fs, Request{})
+		if err := s.Send(t.Context(), "go"); err != nil {
 			t.Fatalf("Send: %v", err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 		defer cancel()
 		if _, err := s.AwaitTurn(ctx); !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("AwaitTurn err = %v, want DeadlineExceeded", err)
 		}
-		if err := s.Close(context.Background()); err != nil {
+		if err := s.Close(t.Context()); err != nil {
 			t.Fatalf("Close: %v", err)
 		}
 	})
 
 	t.Run("start ctx", func(t *testing.T) {
 		fs := &fakeSandbox{respond: hang}
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		s := startSession(t, ctx, fs, Request{})
-		if err := s.Send(context.Background(), "go"); err != nil {
+		if err := s.Send(t.Context(), "go"); err != nil {
 			t.Fatalf("Send: %v", err)
 		}
 		cancel() // only after Send returned, so the kill can't race the write
@@ -480,7 +480,7 @@ func TestAwaitTurnContextCancel(t *testing.T) {
 		}
 		// Once the kill lands, Close reports the abnormal exit.
 		<-fs.proc.done
-		if err := s.Close(context.Background()); err == nil {
+		if err := s.Close(t.Context()); err == nil {
 			t.Error("Close after kill: want error, got nil")
 		}
 	})
@@ -498,14 +498,14 @@ func TestCloseExitStatus(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fs := &fakeSandbox{respond: makeEchoResponder(), exitCode: tt.exitCode, stderr: "bye"}
-			s := startSession(t, context.Background(), fs, Request{})
-			if err := s.Send(context.Background(), "hi"); err != nil {
+			s := startSession(t, t.Context(), fs, Request{})
+			if err := s.Send(t.Context(), "hi"); err != nil {
 				t.Fatalf("Send: %v", err)
 			}
 			if _, err := awaitTurn(t, s); err != nil {
 				t.Fatalf("AwaitTurn: %v", err)
 			}
-			err := s.Close(context.Background())
+			err := s.Close(t.Context())
 			if tt.wantErr == "" {
 				if err != nil {
 					t.Fatalf("Close: %v", err)
@@ -536,8 +536,8 @@ func TestTaskNotificationResultSkipped(t *testing.T) {
 			makeResultLineWithOrigin("answer", "human"),
 		}, false
 	}}
-	s := startSession(t, context.Background(), fs, Request{})
-	if err := s.Send(context.Background(), "go"); err != nil {
+	s := startSession(t, t.Context(), fs, Request{})
+	if err := s.Send(t.Context(), "go"); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	got, err := awaitTurn(t, s)
@@ -547,7 +547,7 @@ func TestTaskNotificationResultSkipped(t *testing.T) {
 	if got.Text != "answer" {
 		t.Errorf("result text = %q, want answer", got.Text)
 	}
-	if err := s.Close(context.Background()); err != nil {
+	if err := s.Close(t.Context()); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 }
@@ -603,8 +603,8 @@ func TestMistypedResultEndsTurn(t *testing.T) {
 	fs := &fakeSandbox{respond: func(string) ([]string, bool) {
 		return []string{`{"type":"result","result":"x","is_error":"no"}`}, false
 	}}
-	s := startSession(t, context.Background(), fs, Request{})
-	if err := s.Send(context.Background(), "go"); err != nil {
+	s := startSession(t, t.Context(), fs, Request{})
+	if err := s.Send(t.Context(), "go"); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	got, err := awaitTurn(t, s)
@@ -614,7 +614,7 @@ func TestMistypedResultEndsTurn(t *testing.T) {
 	if !got.IsError || !strings.Contains(got.Text, "decode result event") {
 		t.Errorf("result = %+v, want IsError decode failure", got)
 	}
-	if err := s.Close(context.Background()); err != nil {
+	if err := s.Close(t.Context()); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 }
@@ -633,14 +633,14 @@ func TestSendStripsLeadingSlashes(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.text, func(t *testing.T) {
 			fs := &fakeSandbox{respond: makeEchoResponder()}
-			s := startSession(t, context.Background(), fs, Request{})
-			if err := s.Send(context.Background(), tt.text); err != nil {
+			s := startSession(t, t.Context(), fs, Request{})
+			if err := s.Send(t.Context(), tt.text); err != nil {
 				t.Fatalf("Send: %v", err)
 			}
 			if _, err := awaitTurn(t, s); err != nil {
 				t.Fatalf("AwaitTurn: %v", err)
 			}
-			if err := s.Close(context.Background()); err != nil {
+			if err := s.Close(t.Context()); err != nil {
 				t.Fatalf("Close: %v", err)
 			}
 
@@ -661,8 +661,8 @@ func TestSendStripsLeadingSlashes(t *testing.T) {
 
 func TestCloseTimeoutKillsAndWaitsOnce(t *testing.T) {
 	fs := &fakeSandbox{respond: makeEchoResponder(), hangEOF: true}
-	s := startSession(t, context.Background(), fs, Request{})
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	s := startSession(t, t.Context(), fs, Request{})
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 	if err := s.Close(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Close err = %v, want DeadlineExceeded", err)
@@ -698,15 +698,15 @@ func TestTailBufferHugeWrite(t *testing.T) {
 
 func TestSendAfterExit(t *testing.T) {
 	fs := &fakeSandbox{respond: func(string) ([]string, bool) { return nil, true }}
-	s := startSession(t, context.Background(), fs, Request{})
-	if err := s.Send(context.Background(), "first"); err != nil {
+	s := startSession(t, t.Context(), fs, Request{})
+	if err := s.Send(t.Context(), "first"); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	<-fs.proc.done
-	if err := s.Send(context.Background(), "second"); err == nil {
+	if err := s.Send(t.Context(), "second"); err == nil {
 		t.Error("Send after exit: want error, got nil")
 	}
-	if err := s.Close(context.Background()); err != nil {
+	if err := s.Close(t.Context()); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 }
@@ -716,8 +716,8 @@ func TestResultBeforeEndOfStream(t *testing.T) {
 		respond:  func(string) ([]string, bool) { return []string{makeResultLine("last", false)}, true },
 		exitCode: 1,
 	}
-	s := startSession(t, context.Background(), fs, Request{})
-	if err := s.Send(context.Background(), "go"); err != nil {
+	s := startSession(t, t.Context(), fs, Request{})
+	if err := s.Send(t.Context(), "go"); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	<-fs.proc.done // stream has ended before the first AwaitTurn
@@ -733,14 +733,14 @@ func TestResultBeforeEndOfStream(t *testing.T) {
 func TestCloseAfterExitIgnoresDoneCtx(t *testing.T) {
 	for i := 0; i < 50; i++ {
 		fs := &fakeSandbox{respond: func(string) ([]string, bool) { return nil, true }}
-		s := startSession(t, context.Background(), fs, Request{})
-		if err := s.Send(context.Background(), "go"); err != nil {
+		s := startSession(t, t.Context(), fs, Request{})
+		if err := s.Send(t.Context(), "go"); err != nil {
 			t.Fatalf("Send: %v", err)
 		}
 		if _, err := awaitTurn(t, s); err == nil {
 			t.Fatal("AwaitTurn: want stream end")
 		}
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		if err := s.Close(ctx); err != nil {
 			t.Fatalf("iteration %d: Close on an exited process with a done ctx = %v, want nil", i, err)
@@ -767,15 +767,15 @@ func TestStderrSecretsRedacted(t *testing.T) {
 		"SHORT":             "on", // under minSecretLen: left alone
 		"EMPTY":             "",
 	}}
-	s := startSession(t, context.Background(), fs, req)
-	if err := s.Send(context.Background(), "go"); err != nil {
+	s := startSession(t, t.Context(), fs, req)
+	if err := s.Send(t.Context(), "go"); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	_, err := awaitTurn(t, s)
 	if err == nil {
 		t.Fatal("AwaitTurn: want error")
 	}
-	closeErr := s.Close(context.Background())
+	closeErr := s.Close(t.Context())
 	for _, e := range []error{err, closeErr} {
 		msg := e.Error()
 		if strings.Contains(msg, apiKey) || strings.Contains(msg, token) {

@@ -9,9 +9,12 @@ load("@rules_go//go:def.bzl", "TOOLS_NOGO", "nogo")
 gazelle(name = "gazelle")
 
 # Static analysis run on every Go package of this repo as part of its build:
-# the go vet analyzers rules_go ships. Registered in MODULE.bazel.
+# the go vet analyzers rules_go ships, plus the ones in tools/lint.
+# Registered in MODULE.bazel.
 nogo(
     name = "nogo",
     visibility = ["//visibility:public"],
-    deps = TOOLS_NOGO,
+    deps = TOOLS_NOGO + [
+        "//tools/lint/usetesting",
+    ],
 )

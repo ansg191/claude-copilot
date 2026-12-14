@@ -1,7 +1,6 @@
 package gitlabadmin
 
 import (
-	"context"
 	"strings"
 	"testing"
 )
@@ -9,7 +8,7 @@ import (
 func TestGetCloneURL(t *testing.T) {
 	_, url := startFakeGitLab(t)
 	c := makeClient(t, url, testAdminToken, "claude")
-	got, err := c.GetCloneURL(context.Background(), 7)
+	got, err := c.GetCloneURL(t.Context(), 7)
 	if err != nil {
 		t.Fatalf("GetCloneURL: %v", err)
 	}
@@ -21,7 +20,7 @@ func TestGetCloneURL(t *testing.T) {
 func TestGetCloneURLNoProject(t *testing.T) {
 	_, url := startFakeGitLab(t)
 	c := makeClient(t, url, testAdminToken, "claude")
-	_, err := c.GetCloneURL(context.Background(), 404)
+	_, err := c.GetCloneURL(t.Context(), 404)
 	if err == nil || !strings.Contains(err.Error(), "404") {
 		t.Errorf("GetCloneURL of a missing project: err = %v, want a 404 error", err)
 	}

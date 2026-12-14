@@ -109,7 +109,7 @@ func TestRunJobLocalSandbox(t *testing.T) {
 			sandboxRoot := t.TempDir()
 			inbox := &fakeInbox{t: t, steps: []inboxStep{{msgs: []job.Message{mention("alice", "go")}}, {closed: true}}}
 			r := NewRunner(local.NewProvider(t.Context(), local.Config{Root: sandboxRoot}), agent.NewClaudeCode([]string{script}, "", 0), inbox, &fakeTokens{}, testOpts)
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			o, err := r.RunJob(ctx, tc.j)
 			if err != nil {
@@ -198,7 +198,7 @@ func TestRunJobRejectsBadRefs(t *testing.T) {
 			r := NewRunner(local.NewProvider(t.Context(), local.Config{Root: t.TempDir()}), agent.NewClaudeCode([]string{"claude"}, "", 0), inbox, &fakeTokens{}, testOpts)
 			j := job.Job{Target: job.Target{Kind: job.TargetMergeRequest, IID: 1}, CloneURL: "file:///nonexistent",
 				Ref: "refs/merge-requests/1/head", SourceBranch: name, TargetBranch: "main"}
-			_, err := r.RunJob(context.Background(), j)
+			_, err := r.RunJob(t.Context(), j)
 			if err == nil || !strings.Contains(err.Error(), "invalid ref") {
 				t.Fatalf("RunJob err = %v, want invalid ref", err)
 			}

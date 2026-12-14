@@ -55,13 +55,13 @@ func TestMain(m *testing.M) {
 // drops the database when the test ends.
 func openTestStore(t *testing.T) *Store {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	admin, err := pgx.Connect(ctx, adminURL)
 	if err != nil {
 		t.Fatalf("connect admin: %v", err)
 	}
-	t.Cleanup(func() { _ = admin.Close(context.Background()) })
+	t.Cleanup(func() { _ = admin.Close(context.WithoutCancel(t.Context())) })
 
 	buf := make([]byte, 8)
 	_, _ = rand.Read(buf)
@@ -70,7 +70,7 @@ func openTestStore(t *testing.T) *Store {
 		t.Fatalf("create database: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = admin.Exec(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)")
+		_, _ = admin.Exec(context.WithoutCancel(t.Context()), "DROP DATABASE "+name+" WITH (FORCE)")
 	})
 
 	u, err := url.Parse(adminURL)
@@ -114,7 +114,7 @@ func makeMention(body string) job.Message {
 
 func submitMessage(t *testing.T, s *Store, iid int64, body, deliveryID string) storage.SubmitResult {
 	t.Helper()
-	res, err := s.SubmitMessage(context.Background(), makeJob(iid), makeMention(body), deliveryID)
+	res, err := s.SubmitMessage(t.Context(), makeJob(iid), makeMention(body), deliveryID)
 	if err != nil {
 		t.Fatalf("SubmitMessage(%d, %q): %v", iid, body, err)
 	}
@@ -126,7 +126,7 @@ func submitAs(t *testing.T, s *Store, iid int64, author string) storage.SubmitRe
 	t.Helper()
 	m := makeMention("hi from " + author)
 	m.Author = author
-	res, err := s.SubmitMessage(context.Background(), makeJob(iid), m, "")
+	res, err := s.SubmitMessage(t.Context(), makeJob(iid), m, "")
 	if err != nil {
 		t.Fatalf("SubmitMessage(%d) by %s: %v", iid, author, err)
 	}
@@ -135,7 +135,7 @@ func submitAs(t *testing.T, s *Store, iid int64, author string) storage.SubmitRe
 
 func claimJob(t *testing.T, s *Store) job.Job {
 	t.Helper()
-	j, err := s.ClaimJob(context.Background())
+	j, err := s.ClaimJob(t.Context())
 	if err != nil {
 		t.Fatalf("ClaimJob = %v; want a job", err)
 	}
@@ -144,7 +144,7 @@ func claimJob(t *testing.T, s *Store) job.Job {
 
 func takeMessages(t *testing.T, s *Store, jobID int64) ([]string, bool) {
 	t.Helper()
-	msgs, err := s.NextMessages(context.Background(), jobID)
+	msgs, err := s.NextMessages(t.Context(), jobID)
 	if errors.Is(err, storage.ErrJobClosed) {
 		return nil, true
 	}
@@ -161,7 +161,7 @@ func takeMessages(t *testing.T, s *Store, jobID int64) ([]string, bool) {
 // backdateHeartbeat makes a running job's lease stale.
 func backdateHeartbeat(t *testing.T, s *Store, jobID int64) {
 	t.Helper()
-	_, err := s.pool.Exec(context.Background(),
+	_, err := s.pool.Exec(t.Context(),
 		"UPDATE jobs SET heartbeat_at = now() - interval '1 hour' WHERE id = $1", jobID)
 	if err != nil {
 		t.Fatalf("backdate heartbeat: %v", err)
@@ -171,7 +171,7 @@ func backdateHeartbeat(t *testing.T, s *Store, jobID int64) {
 func queryInt(t *testing.T, s *Store, sql string, args ...any) int64 {
 	t.Helper()
 	var n int64
-	if err := s.pool.QueryRow(context.Background(), sql, args...).Scan(&n); err != nil {
+	if err := s.pool.QueryRow(t.Context(), sql, args...).Scan(&n); err != nil {
 		t.Fatalf("query %q: %v", sql, err)
 	}
 	return n
@@ -180,7 +180,7 @@ func queryInt(t *testing.T, s *Store, sql string, args ...any) int64 {
 func queryJobStatus(t *testing.T, s *Store, jobID int64) string {
 	t.Helper()
 	var st string
-	if err := s.pool.QueryRow(context.Background(), "SELECT status FROM jobs WHERE id = $1", jobID).Scan(&st); err != nil {
+	if err := s.pool.QueryRow(t.Context(), "SELECT status FROM jobs WHERE id = $1", jobID).Scan(&st); err != nil {
 		t.Fatalf("job status: %v", err)
 	}
 	return st
@@ -189,7 +189,7 @@ func queryJobStatus(t *testing.T, s *Store, jobID int64) string {
 func TestMigrateIdempotent(t *testing.T) {
 	s := openTestStore(t)
 	for range 2 {
-		if err := s.Migrate(context.Background()); err != nil {
+		if err := s.Migrate(t.Context()); err != nil {
 			t.Fatalf("Migrate again: %v", err)
 		}
 	}
@@ -250,7 +250,7 @@ func TestSubmitMessageConcurrent(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range n {
 		wg.Go(func() {
-			results[i], errs[i] = s.SubmitMessage(context.Background(), makeJob(1),
+			results[i], errs[i] = s.SubmitMessage(t.Context(), makeJob(1),
 				makeMention(fmt.Sprint(i)), fmt.Sprintf("d-%d", i))
 		})
 	}
@@ -285,7 +285,7 @@ func TestSubmitMessageConcurrent(t *testing.T) {
 	)
 	for range n {
 		wg.Go(func() {
-			r, err := s.SubmitMessage(context.Background(), makeJob(2), makeMention("x"), "same")
+			r, err := s.SubmitMessage(t.Context(), makeJob(2), makeMention("x"), "same")
 			if err != nil {
 				t.Errorf("SubmitMessage: %v", err)
 				return
@@ -311,7 +311,7 @@ func TestSubmitMessageConcurrent(t *testing.T) {
 
 func TestClaimJob(t *testing.T) {
 	s := openTestStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	if _, err := s.ClaimJob(ctx); !errors.Is(err, storage.ErrQueueEmpty) {
 		t.Fatalf("ClaimJob on empty queue = %v; want ErrQueueEmpty", err)
@@ -355,7 +355,7 @@ func TestSubmitMessageSeparatesAuthors(t *testing.T) {
 	}
 	for id, want := range map[int64]string{alice.JobID: "alice", bob.JobID: "bob"} {
 		var got string
-		if err := s.pool.QueryRow(context.Background(), "SELECT author FROM jobs WHERE id = $1", id).Scan(&got); err != nil {
+		if err := s.pool.QueryRow(t.Context(), "SELECT author FROM jobs WHERE id = $1", id).Scan(&got); err != nil {
 			t.Fatalf("job author: %v", err)
 		}
 		if got != want {
@@ -368,7 +368,7 @@ func TestSubmitMessageSeparatesAuthors(t *testing.T) {
 // another job of its target runs, and that jobs of other targets don't.
 func TestClaimJobOneRunningPerTarget(t *testing.T) {
 	s := openTestStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	alice := submitAs(t, s, 1, "alice")
 	bob := submitAs(t, s, 1, "bob")
@@ -400,7 +400,7 @@ func TestClaimJobOneRunningPerTarget(t *testing.T) {
 // bob's job queued.
 func TestClaimJobRacesClaimOnSameTarget(t *testing.T) {
 	s := openTestStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	alice := submitAs(t, s, 1, "alice")
 	bob := submitAs(t, s, 1, "bob")
 
@@ -441,7 +441,7 @@ func TestClaimJobConcurrent(t *testing.T) {
 	for range workers {
 		wg.Go(func() {
 			for {
-				j, err := s.ClaimJob(context.Background())
+				j, err := s.ClaimJob(t.Context())
 				if errors.Is(err, storage.ErrQueueEmpty) {
 					return
 				}
@@ -465,7 +465,7 @@ func TestClaimJobConcurrent(t *testing.T) {
 
 func TestStaleLeaseHandsOffUndelivered(t *testing.T) {
 	s := openTestStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	submitMessage(t, s, 1, "m1", "")
 	old := claimJob(t, s)
@@ -517,7 +517,7 @@ func TestStaleLeaseNoEmptyReplacement(t *testing.T) {
 	takeMessages(t, s, j.ID)
 	backdateHeartbeat(t, s, j.ID)
 
-	if _, err := s.ClaimJob(context.Background()); !errors.Is(err, storage.ErrQueueEmpty) {
+	if _, err := s.ClaimJob(t.Context()); !errors.Is(err, storage.ErrQueueEmpty) {
 		t.Fatalf("ClaimJob = %v; want ErrQueueEmpty", err)
 	}
 	if st := queryJobStatus(t, s, j.ID); st != "failed" {
@@ -566,7 +566,7 @@ func TestSubmitMessageExpiresStaleJob(t *testing.T) {
 
 func TestHeartbeat(t *testing.T) {
 	s := openTestStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	queued := submitMessage(t, s, 1, "m1", "")
 	if err := s.Heartbeat(ctx, queued.JobID); !errors.Is(err, storage.ErrLeaseLost) {
@@ -604,7 +604,7 @@ func TestHeartbeat(t *testing.T) {
 // or 0 if it finds none.
 func findClaudeTokenJob(t *testing.T, s *Store, sha256 []byte) int64 {
 	t.Helper()
-	jobID, found, err := s.FindClaudeTokenJob(context.Background(), sha256)
+	jobID, found, err := s.FindClaudeTokenJob(t.Context(), sha256)
 	if err != nil {
 		t.Fatalf("FindClaudeTokenJob: %v", err)
 	}
@@ -616,7 +616,7 @@ func findClaudeTokenJob(t *testing.T, s *Store, sha256 []byte) int64 {
 
 func TestClaudeTokenLivesWithTheJob(t *testing.T) {
 	s := openTestStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	sha := []byte("hash-of-token-one")
 
 	queued := submitMessage(t, s, 1, "m1", "")
@@ -655,7 +655,7 @@ func TestClaudeTokenLivesWithTheJob(t *testing.T) {
 // worker stops sending heartbeats, before any sweep expires the job.
 func TestClaudeTokenDiesWithTheLease(t *testing.T) {
 	s := openTestStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	sha := []byte("hash-of-token-two")
 
 	submitMessage(t, s, 1, "m1", "")
@@ -674,7 +674,7 @@ func TestClaudeTokenDiesWithTheLease(t *testing.T) {
 
 func TestNextMessages(t *testing.T) {
 	s := openTestStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	const n = 50
 	var want []string
@@ -728,7 +728,7 @@ func TestNextMessages(t *testing.T) {
 // a message not on the diff comes back with a nil DiffLine.
 func TestNextMessagesKeepsFields(t *testing.T) {
 	s := openTestStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	unchanged := makeMention("@claude what does this line do?")
 	unchanged.DiffLine = &job.DiffLine{OldPath: new("a.py"), OldLine: new(int64(3)), NewPath: new("b.py"), NewLine: new(int64(4))}
@@ -762,7 +762,7 @@ func TestNextMessagesKeepsFields(t *testing.T) {
 func TestNextMessagesLeaseLost(t *testing.T) {
 	s := openTestStore(t)
 	queued := submitMessage(t, s, 1, "m1", "")
-	if _, err := s.NextMessages(context.Background(), queued.JobID); !errors.Is(err, storage.ErrLeaseLost) {
+	if _, err := s.NextMessages(t.Context(), queued.JobID); !errors.Is(err, storage.ErrLeaseLost) {
 		t.Errorf("NextMessages(queued) = %v; want ErrLeaseLost", err)
 	}
 	if got := queryInt(t, s, "SELECT count(*) FROM job_messages WHERE delivered_at IS NOT NULL"); got != 0 {
@@ -772,7 +772,7 @@ func TestNextMessagesLeaseLost(t *testing.T) {
 
 func TestFinishJob(t *testing.T) {
 	s := openTestStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	queued := submitMessage(t, s, 1, "m1", "")
 	if err := s.FinishJob(ctx, queued.JobID, job.Outcome{Status: job.StatusDone}); !errors.Is(err, storage.ErrLeaseLost) {
@@ -831,7 +831,7 @@ func TestFinishJobInvalidStatus(t *testing.T) {
 	submitMessage(t, s, 1, "m1", "")
 	j := claimJob(t, s)
 	for _, st := range []job.Status{"", job.StatusQueued, job.StatusRunning, job.StatusFinishing} {
-		if err := s.FinishJob(context.Background(), j.ID, job.Outcome{Status: st}); err == nil {
+		if err := s.FinishJob(t.Context(), j.ID, job.Outcome{Status: st}); err == nil {
 			t.Errorf("FinishJob(status %q) = nil; want error", st)
 		}
 	}
@@ -841,7 +841,7 @@ func TestFinishJobInvalidStatus(t *testing.T) {
 }
 
 func TestOpenRejectsNonPositiveLease(t *testing.T) {
-	if _, err := Open(context.Background(), "postgres://unused", 0); err == nil {
+	if _, err := Open(t.Context(), "postgres://unused", 0); err == nil {
 		t.Error("Open(lease 0) = nil error; want error")
 	}
 }
@@ -850,12 +850,12 @@ func TestOpenRejectsNonPositiveLease(t *testing.T) {
 // NextMessages do, so tests can force an interleaving.
 func lockJob(t *testing.T, s *Store, jobID int64) pgx.Tx {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) })
 	if _, err := tx.Exec(ctx, "SELECT id FROM jobs WHERE id = $1 FOR UPDATE", jobID); err != nil {
 		t.Fatal(err)
 	}
@@ -881,7 +881,7 @@ func waitForLockWaiters(t *testing.T, s *Store, n int64) {
 // its lock. The mention must start a new job, not attach to the finishing one.
 func TestSubmitMessageRacesClose(t *testing.T) {
 	s := openTestStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	submitMessage(t, s, 1, "m1", "")
 	j := claimJob(t, s)
 	takeMessages(t, s, j.ID)
@@ -917,7 +917,7 @@ func TestSubmitMessageRacesClose(t *testing.T) {
 // NextMessages waits. NextMessages must then deliver that message.
 func TestNextMessagesWaitsForSubmit(t *testing.T) {
 	s := openTestStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	submitMessage(t, s, 1, "m1", "")
 	j := claimJob(t, s)
 	takeMessages(t, s, j.ID)
@@ -964,7 +964,7 @@ func receiveWithin[T any](t *testing.T, ch <-chan T) T {
 // queues lock waiters in arrival order, so starting the callers one at a time
 // forces who expires the job.
 func TestSubmitMessageRacesSweep(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	submit := func(s *Store) error {
 		_, err := s.SubmitMessage(ctx, makeJob(1), makeMention("m2"), "")
 		return err
@@ -982,7 +982,7 @@ func TestSubmitMessageRacesSweep(t *testing.T) {
 
 func testSubmitMessageRacesSweep(t *testing.T, first, second func(*Store) error) {
 	s := openTestStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	submitMessage(t, s, 1, "m0", "")
 	j := claimJob(t, s)
 	takeMessages(t, s, j.ID)
@@ -1021,7 +1021,7 @@ func testSubmitMessageRacesSweep(t *testing.T, first, second func(*Store) error)
 
 func TestWebhookTokens(t *testing.T) {
 	s := openTestStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	if _, err := s.FindWebhookToken(ctx, 5); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("FindWebhookToken before any save: err %v; want ErrNotFound", err)
@@ -1064,7 +1064,7 @@ func TestWebhookTokens(t *testing.T) {
 // lock at once, and that other projects are not held up.
 func TestRunWithProjectLock(t *testing.T) {
 	s := openTestStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	inside := make(chan struct{})
 	release := make(chan struct{})
@@ -1117,7 +1117,7 @@ func TestRunWithProjectLock(t *testing.T) {
 // When the tokens needed a second connection, they waited forever.
 func TestRunWithProjectLockNeedsOneConnection(t *testing.T) {
 	s := openTestStore(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
 	callers := int(s.pool.Config().MaxConns)
@@ -1151,7 +1151,7 @@ func TestRunWithProjectLockNeedsOneConnection(t *testing.T) {
 // goes back to the pool without it.
 func TestRunWithProjectLockCanceled(t *testing.T) {
 	s := openTestStore(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 
 	err := s.RunWithProjectLock(ctx, 5, func(storage.WebhookTokens) error {
 		cancel()

@@ -17,7 +17,7 @@ func newSandbox(t *testing.T) sandbox.Sandbox {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = sb.Destroy(context.Background()) })
+	t.Cleanup(func() { _ = sb.Destroy(context.WithoutCancel(t.Context())) })
 	return sb
 }
 

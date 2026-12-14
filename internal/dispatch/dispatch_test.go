@@ -142,7 +142,7 @@ func TestRunsJobAndRecordsOutcome(t *testing.T) {
 			return want, nil
 		}), 1)
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		d.Start(ctx)
 
@@ -165,7 +165,7 @@ func TestRunJobErrorFailsJob(t *testing.T) {
 			return job.Outcome{Status: job.StatusDone, Summary: "partial"}, errors.New("boom")
 		}), 1)
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		d.Start(ctx)
 
@@ -188,7 +188,7 @@ func TestRunnerPanicFailsJobAndWorkerContinues(t *testing.T) {
 			return job.Outcome{Status: job.StatusDone}, nil
 		}), 1)
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		d.Start(ctx)
 
@@ -215,7 +215,7 @@ func TestStorePanicIsRecoveredAndWorkerSleeps(t *testing.T) {
 		s.claimFn = func(context.Context) (job.Job, error) { panic("claim kaboom") }
 		d := newTestDispatcher(s, runnerFunc(blockUntilDone), 1)
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		d.Start(ctx)
 
@@ -246,7 +246,7 @@ func TestPollsWithoutBusyLoop(t *testing.T) {
 					return job.Outcome{}, nil
 				}), 1)
 
-				ctx, cancel := context.WithCancel(context.Background())
+				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				d.Start(ctx)
 
@@ -269,7 +269,7 @@ func TestFinishErrorSleepsBeforeNextClaim(t *testing.T) {
 			return job.Outcome{Status: job.StatusDone}, nil
 		}), 1)
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		d.Start(ctx)
 
@@ -306,7 +306,7 @@ func TestHeartbeatInterval(t *testing.T) {
 			return job.Outcome{Status: job.StatusDone}, nil
 		}), 1)
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		d.Start(ctx)
 
@@ -344,7 +344,7 @@ func TestLeaseLostCancelsJob(t *testing.T) {
 			return out, err
 		}), 1)
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		d.Start(ctx)
 
@@ -375,7 +375,7 @@ func TestHeartbeatErrorsForLeaseTimeoutCancelJob(t *testing.T) {
 			return out, err
 		}), 1)
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		d.Start(ctx)
 
@@ -412,7 +412,7 @@ func TestIntermittentHeartbeatErrorsDoNotCancelJob(t *testing.T) {
 			return job.Outcome{Status: job.StatusDone}, nil
 		}), 1)
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		d.Start(ctx)
 
@@ -445,7 +445,7 @@ func TestHeartbeatContinuesUntilFinishJobReturns(t *testing.T) {
 			return job.Outcome{Status: job.StatusDone}, nil
 		}), 1)
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		d.Start(ctx)
 
@@ -487,7 +487,7 @@ func TestShutdownStillFinishesJobWithLiveContext(t *testing.T) {
 			return blockUntilDone(ctx, j)
 		}), 1)
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		d.Start(ctx)
 
@@ -538,7 +538,7 @@ func TestMaxJobDurationCancelsJobButFinishRuns(t *testing.T) {
 		d.maxJobDuration = 50 * time.Millisecond
 		d.leaseTimeout = time.Hour // keep heartbeat out of the way
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		d.Start(ctx)
 
@@ -575,7 +575,7 @@ func TestStartRunsWorkersConcurrently(t *testing.T) {
 			return job.Outcome{Status: job.StatusDone}, nil
 		}), n)
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		d.Start(ctx)
 
@@ -600,7 +600,7 @@ func TestWorkersExitAfterContextCancel(t *testing.T) {
 		s := newFakeStore()
 		d := newTestDispatcher(s, runnerFunc(blockUntilDone), 3)
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		d.Start(ctx)
 		time.Sleep(25 * time.Millisecond) // workers idle in their poll sleep
 		cancel()
@@ -630,7 +630,7 @@ func TestHungHeartbeatCancelsJobAtLeaseTimeout(t *testing.T) {
 			return out, err
 		}), 1)
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		d.Start(ctx)
 
@@ -648,7 +648,7 @@ func TestHeartbeatPanicCancelsJob(t *testing.T) {
 		s.heartbeatFn = func(context.Context, int64, int) error { panic("hb kaboom") }
 		d := newTestDispatcher(s, runnerFunc(blockUntilDone), 1)
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		d.Start(ctx)
 
@@ -679,7 +679,7 @@ func TestWaitBlocksUntilWorkersExit(t *testing.T) {
 			return job.Outcome{Status: job.StatusDone}, nil
 		}), 2)
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		d.Start(ctx)
 		synctest.Wait()
 		cancel()

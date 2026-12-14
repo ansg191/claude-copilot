@@ -24,7 +24,7 @@ func createSandbox(t *testing.T) (sandbox.Sandbox, string) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	t.Cleanup(func() { _ = sb.Destroy(context.Background()) })
+	t.Cleanup(func() { _ = sb.Destroy(context.WithoutCancel(t.Context())) })
 	entries, err := os.ReadDir(root)
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("expected one sandbox dir under root, got %v, err %v", entries, err)
@@ -190,7 +190,7 @@ func TestSecretsReachEveryProcess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	t.Cleanup(func() { _ = sb.Destroy(context.Background()) })
+	t.Cleanup(func() { _ = sb.Destroy(context.WithoutCancel(t.Context())) })
 
 	for range 2 {
 		out, _, _, err := runCmd(t, sb, sandbox.StartRequest{
@@ -567,7 +567,7 @@ func TestLoadConfig(t *testing.T) {
 		env  string
 		want string
 	}{
-		{"default", "", os.TempDir()},
+		{"default", "", os.TempDir()}, //nolint:usetesting // the real default, not a test dir
 		{"override", "/some/root", "/some/root"},
 	}
 	for _, tt := range tests {

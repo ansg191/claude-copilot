@@ -553,11 +553,6 @@
           "importpath": "k8s.io/apiextensions-apiserver",
           "sum": "h1:myaUiAlm1NRLYdpAvWYTqdgeiCepFupJiRFVVueMUYw=",
           "version": "v0.37.2"
-        },
-        {
-          "importpath": "golang.org/x/term",
-          "sum": "h1:G6UU1eiSB8nl3DzeUGt7Mg+2SctI8tPS6Z5/mBt6cOk=",
-          "version": "v0.48.0"
         }
       ],
       "required_mod_files_v1": [
@@ -580,6 +575,11 @@
           "importpath": "github.com/jackc/pgx/v5",
           "sha256": "87910b34ffe509e2bab3e82b717e3c4b1d3853831f9735c397b8b2ee61ff35f5",
           "version": "v5.13.0"
+        },
+        {
+          "importpath": "github.com/ldez/usetesting",
+          "sha256": "aa5369ea8d43a76f0ddf06cb2a203d12620a7af1ba796a39febb9ef9b976d075",
+          "version": "v0.5.1"
         },
         {
           "importpath": "github.com/moby/moby/api",
@@ -620,6 +620,11 @@
           "importpath": "gitlab.com/gitlab-org/api/client-go/v3",
           "sha256": "5d4faaa003643081e279d999692d145768352ebd5153ef0f6996570b5a32f693",
           "version": "v3.64.1"
+        },
+        {
+          "importpath": "golang.org/x/tools",
+          "sha256": "bca1e9ee923d2c490298a98ec17a0b4aebaa8f65e57114da73247a6267a52aef",
+          "version": "v0.53.0"
         },
         {
           "importpath": "google.golang.org/grpc",
@@ -1113,13 +1118,13 @@
         },
         {
           "importpath": "golang.org/x/crypto",
-          "sha256": "938883ec4a74e7fc05c46269e924dda334c2b7ca7ca219e4d27ca56d1891ccd3",
-          "version": "v0.58.0"
+          "sha256": "56b5c7e9254d137bc34876aa0d910f78fb0620f7302baa3ca278465a074ca94e",
+          "version": "v0.59.0"
         },
         {
           "importpath": "golang.org/x/net",
-          "sha256": "7bbcec6b6af859939ec01bbe5234e556c867bf80e171abc23ad16c2c8e3951fe",
-          "version": "v0.62.0"
+          "sha256": "e1b8a8430820a5fec0f88a7c6894f12b13d97db28e0b7f29d03d6687bffc737a",
+          "version": "v0.63.0"
         },
         {
           "importpath": "golang.org/x/oauth2",
@@ -1138,8 +1143,8 @@
         },
         {
           "importpath": "golang.org/x/term",
-          "sha256": "cfc437810b8822bf57ca3ea4e39ebd418dd5671d72f2b110ce5a3164fa541b0b",
-          "version": "v0.47.0"
+          "sha256": "318f24e4b41f082587d444e6b2053bd9ec2a6149f9b19772c3256d037123da6e",
+          "version": "v0.48.0"
         },
         {
           "importpath": "golang.org/x/text",
@@ -1235,21 +1240,6 @@
           "importpath": "github.com/golang/protobuf",
           "sha256": "c5f873c621cfaaf563f8b66a0501a5be14390cb0859e5187ce616d0312a6c8f8",
           "version": "v1.5.4"
-        },
-        {
-          "importpath": "golang.org/x/crypto",
-          "sha256": "56b5c7e9254d137bc34876aa0d910f78fb0620f7302baa3ca278465a074ca94e",
-          "version": "v0.59.0"
-        },
-        {
-          "importpath": "golang.org/x/net",
-          "sha256": "e1b8a8430820a5fec0f88a7c6894f12b13d97db28e0b7f29d03d6687bffc737a",
-          "version": "v0.63.0"
-        },
-        {
-          "importpath": "golang.org/x/tools",
-          "sha256": "bca1e9ee923d2c490298a98ec17a0b4aebaa8f65e57114da73247a6267a52aef",
-          "version": "v0.53.0"
         },
         {
           "importpath": "google.golang.org/genproto",

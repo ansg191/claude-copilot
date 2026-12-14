@@ -423,7 +423,7 @@ func checkNoSecretsInArgv(t *testing.T, reqs []sandbox.StartRequest) {
 
 func TestRunJobClosedBeforeStart(t *testing.T) {
 	h := makeHarness(t, replyEach, inboxStep{closed: true})
-	o, err := h.runJob(t, context.Background(), makeIssueJob())
+	o, err := h.runJob(t, t.Context(), makeIssueJob())
 	if err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
@@ -468,7 +468,7 @@ func TestRunJobClosedBeforeStart(t *testing.T) {
 
 func TestRunJobCloneMR(t *testing.T) {
 	h := makeHarness(t, replyEach, inboxStep{closed: true})
-	if _, err := h.runJob(t, context.Background(), makeMRJob()); err != nil {
+	if _, err := h.runJob(t, t.Context(), makeMRJob()); err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
 	var got [][]string
@@ -496,7 +496,7 @@ func TestRunJobForkMR(t *testing.T) {
 	h := makeHarness(t, replyEach, inboxStep{closed: true})
 	j := makeMRJob()
 	j.FromFork = true
-	if _, err := h.runJob(t, context.Background(), j); err != nil {
+	if _, err := h.runJob(t, t.Context(), j); err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
 	if want := []string{"claude-copilot-job-42 project=7 asker= push=false"}; !slices.Equal(h.tokens.created, want) {
@@ -517,7 +517,7 @@ func TestRunJobCloneFailure(t *testing.T) {
 		}
 		return 0, ""
 	}
-	_, err := h.runJob(t, context.Background(), makeIssueJob())
+	_, err := h.runJob(t, t.Context(), makeIssueJob())
 	if err == nil {
 		t.Fatal("RunJob succeeded despite failing fetch")
 	}
@@ -537,7 +537,7 @@ func TestRunJobRejectsDashArgs(t *testing.T) {
 	j := makeMRJob()
 	j.SourceBranch = "--upload-pack=evil"
 	h := makeHarness(t, replyEach)
-	if _, err := h.runJob(t, context.Background(), j); err == nil {
+	if _, err := h.runJob(t, t.Context(), j); err == nil {
 		t.Fatal("RunJob accepted a branch starting with '-'")
 	}
 	if len(h.sb.copyReqs()) != 0 {
@@ -550,7 +550,7 @@ func TestRunJobCreateError(t *testing.T) {
 	cc := agent.NewClaudeCode([]string{"claude"}, "", 0)
 	tokens := &fakeTokens{}
 	r := NewRunner(&fakeProvider{createErr: errors.New("no space")}, cc, &fakeInbox{t: t}, tokens, testOpts)
-	if _, err := r.RunJob(context.Background(), makeIssueJob()); err == nil || !strings.Contains(err.Error(), "no space") {
+	if _, err := r.RunJob(t.Context(), makeIssueJob()); err == nil || !strings.Contains(err.Error(), "no space") {
 		t.Fatalf("RunJob err = %v, want create error", err)
 	}
 	tokens.checkRevoked(t)
@@ -562,7 +562,7 @@ func TestRunJobCreateError(t *testing.T) {
 // gone.
 func TestRunJobToken(t *testing.T) {
 	h := makeHarness(t, replyEach, inboxStep{msgs: []job.Message{mention("a", "x")}}, inboxStep{closed: true})
-	if _, err := h.runJob(t, context.Background(), makeIssueJob()); err != nil {
+	if _, err := h.runJob(t, t.Context(), makeIssueJob()); err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
 	if want := []string{"claude-copilot-job-43 project=7 asker=alice push=true"}; !slices.Equal(h.tokens.created, want) {
@@ -588,7 +588,7 @@ func TestRunJobToken(t *testing.T) {
 func TestRunJobTokenError(t *testing.T) {
 	h := makeHarness(t, replyEach)
 	h.tokens.createErr = errors.New("gitlab down")
-	_, err := h.runJob(t, context.Background(), makeIssueJob())
+	_, err := h.runJob(t, t.Context(), makeIssueJob())
 	if err == nil || !strings.Contains(err.Error(), "create token: gitlab down") {
 		t.Fatalf("RunJob err = %v, want the token error", err)
 	}
@@ -606,7 +606,7 @@ func TestRunJobTokenError(t *testing.T) {
 func TestRunJobOneTurn(t *testing.T) {
 	msgs := []job.Message{mention("alice", "@claude-bot please fix")}
 	h := makeHarness(t, replyEach, inboxStep{msgs: msgs}, inboxStep{closed: true})
-	o, err := h.runJob(t, context.Background(), makeMRJob())
+	o, err := h.runJob(t, t.Context(), makeMRJob())
 	if err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
@@ -671,7 +671,7 @@ func TestRunJobFollowUps(t *testing.T) {
 		inboxStep{msgs: third},
 		inboxStep{closed: true},
 	)
-	o, err := h.runJob(t, context.Background(), makeIssueJob())
+	o, err := h.runJob(t, t.Context(), makeIssueJob())
 	if err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
@@ -695,7 +695,7 @@ func TestRunJobIsErrorResult(t *testing.T) {
 		return []string{makeResultLine("max turns reached", 1.5, true)}, actReply
 	}
 	h := makeHarness(t, script, inboxStep{msgs: []job.Message{mention("a", "x")}}, inboxStep{closed: true})
-	o, err := h.runJob(t, context.Background(), makeIssueJob())
+	o, err := h.runJob(t, t.Context(), makeIssueJob())
 	if err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
@@ -709,7 +709,7 @@ func TestRunJobIsErrorResult(t *testing.T) {
 func TestRunJobAwaitTurnError(t *testing.T) {
 	script := func(int, string) ([]string, claudeAction) { return nil, actExit }
 	h := makeHarness(t, script, inboxStep{msgs: []job.Message{mention("a", "x")}})
-	_, err := h.runJob(t, context.Background(), makeIssueJob())
+	_, err := h.runJob(t, t.Context(), makeIssueJob())
 	if err == nil || !strings.Contains(err.Error(), "await turn") {
 		t.Fatalf("RunJob err = %v, want await turn error", err)
 	}
@@ -726,7 +726,7 @@ func TestRunJobLeaseLost(t *testing.T) {
 		inboxStep{msgs: []job.Message{mention("a", "x")}},
 		inboxStep{err: errLeaseLost},
 	)
-	_, err := h.runJob(t, context.Background(), makeIssueJob())
+	_, err := h.runJob(t, t.Context(), makeIssueJob())
 	if !errors.Is(err, errLeaseLost) {
 		t.Fatalf("RunJob err = %v, want lease lost", err)
 	}
@@ -743,7 +743,7 @@ func TestRunJobLeaseLost(t *testing.T) {
 
 func TestRunJobLeaseLostAtStart(t *testing.T) {
 	h := makeHarness(t, replyEach, inboxStep{err: errLeaseLost})
-	if _, err := h.runJob(t, context.Background(), makeIssueJob()); !errors.Is(err, errLeaseLost) {
+	if _, err := h.runJob(t, t.Context(), makeIssueJob()); !errors.Is(err, errLeaseLost) {
 		t.Fatalf("RunJob err = %v, want lease lost", err)
 	}
 	if _, ok := h.sb.claudeReq(); ok {
@@ -753,7 +753,7 @@ func TestRunJobLeaseLostAtStart(t *testing.T) {
 }
 
 func TestRunJobCancelMidTurn(t *testing.T) {
-	ctx, cancelCause := context.WithCancelCause(context.Background())
+	ctx, cancelCause := context.WithCancelCause(t.Context())
 	defer cancelCause(nil)
 	cancel := func() { cancelCause(errLeaseLost) }
 	script := func(int, string) ([]string, claudeAction) { return nil, actHang }
@@ -841,7 +841,7 @@ func TestMakeGitEnvIdentity(t *testing.T) {
 func TestRunJobCloseErrorKeepsOutcome(t *testing.T) {
 	h := makeHarness(t, replyEach, inboxStep{msgs: []job.Message{mention("a", "x")}}, inboxStep{closed: true})
 	h.sb.eofExit = 3
-	o, err := h.runJob(t, context.Background(), makeIssueJob())
+	o, err := h.runJob(t, t.Context(), makeIssueJob())
 	if err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
@@ -858,7 +858,7 @@ func TestRunJobEmptyNotClosed(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := makeHarness(t, replyEach, steps...)
-			if _, err := h.runJob(t, context.Background(), makeIssueJob()); err == nil || !strings.Contains(err.Error(), "none and not closed") {
+			if _, err := h.runJob(t, t.Context(), makeIssueJob()); err == nil || !strings.Contains(err.Error(), "none and not closed") {
 				t.Fatalf("RunJob err = %v, want empty-messages error", err)
 			}
 			if p := h.sb.claudeProcOrNil(); p != nil && len(p.copyContents()) > 1 {
@@ -879,7 +879,7 @@ func TestRunJobInvalidRef(t *testing.T) {
 	}
 	j := makeMRJob()
 	j.TargetBranch = "a..b"
-	_, err := h.runJob(t, context.Background(), j)
+	_, err := h.runJob(t, t.Context(), j)
 	if err == nil || !strings.Contains(err.Error(), "invalid ref") {
 		t.Fatalf("RunJob err = %v, want invalid ref", err)
 	}
@@ -927,7 +927,7 @@ func TestRunJobRedactsSummary(t *testing.T) {
 		return []string{makeResultLine("leaked "+testAPIKey+" "+testOAuthToken+" "+testGitLabToken, 1, false)}, actReply
 	}
 	h := makeHarness(t, script, inboxStep{msgs: []job.Message{mention("a", "x")}}, inboxStep{closed: true})
-	o, err := h.runJob(t, context.Background(), makeIssueJob())
+	o, err := h.runJob(t, t.Context(), makeIssueJob())
 	if err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
@@ -941,7 +941,7 @@ func TestRunJobOmitsUnsetClaudeAuth(t *testing.T) {
 	opts := testOpts
 	opts.AnthropicAPIKey = ""
 	h.runner = NewRunner(&fakeProvider{sb: h.sb}, agent.NewClaudeCode([]string{"claude"}, "", 0), h.inbox, h.tokens, opts)
-	if _, err := h.runJob(t, context.Background(), makeIssueJob()); err != nil {
+	if _, err := h.runJob(t, t.Context(), makeIssueJob()); err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
 	if v, ok := h.sb.secrets["ANTHROPIC_API_KEY"]; ok {
@@ -987,7 +987,7 @@ func TestRunJobUsesClaudeProxy(t *testing.T) {
 	h.runner = NewRunner(&fakeProvider{sb: h.sb}, agent.NewClaudeCode([]string{"claude"}, "", 0), h.inbox, h.tokens, opts)
 
 	j := makeIssueJob()
-	o, err := h.runJob(t, context.Background(), j)
+	o, err := h.runJob(t, t.Context(), j)
 	if err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
@@ -1026,7 +1026,7 @@ func TestRunJobFailsWithoutClaudeToken(t *testing.T) {
 	opts.ClaudeProxyURL = "http://proxy.example:8081"
 	h.runner = NewRunner(&fakeProvider{sb: h.sb}, agent.NewClaudeCode([]string{"claude"}, "", 0), h.inbox, h.tokens, opts)
 
-	_, err := h.runJob(t, context.Background(), makeIssueJob())
+	_, err := h.runJob(t, t.Context(), makeIssueJob())
 	if !errors.Is(err, storage.ErrLeaseLost) {
 		t.Errorf("RunJob err = %v, want ErrLeaseLost", err)
 	}
@@ -1037,7 +1037,7 @@ func TestRunJobFailsWithoutClaudeToken(t *testing.T) {
 
 func TestRunJobWithoutClaudeProxySetsNoBaseURL(t *testing.T) {
 	h := makeHarness(t, replyEach, inboxStep{msgs: []job.Message{mention("a", "x")}}, inboxStep{closed: true})
-	if _, err := h.runJob(t, context.Background(), makeIssueJob()); err != nil {
+	if _, err := h.runJob(t, t.Context(), makeIssueJob()); err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
 	req, _ := h.sb.claudeReq()
@@ -1051,7 +1051,7 @@ func TestRunJobRejectsCloneScheme(t *testing.T) {
 		h := makeHarness(t, replyEach)
 		j := makeIssueJob()
 		j.CloneURL = cloneURL
-		_, err := h.runJob(t, context.Background(), j)
+		_, err := h.runJob(t, t.Context(), j)
 		if err == nil || !strings.Contains(err.Error(), "unsupported clone URL scheme") {
 			t.Errorf("%s: RunJob err = %v, want unsupported scheme", cloneURL, err)
 		}
@@ -1096,7 +1096,7 @@ func TestRunJobLogsNoSecrets(t *testing.T) {
 
 	var logs lockedBuffer
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	ctx := logging.Put(context.Background(), logger)
+	ctx := logging.Put(t.Context(), logger)
 	if _, err := h.runJob(t, ctx, makeMRJob()); err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}

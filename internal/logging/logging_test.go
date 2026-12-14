@@ -62,7 +62,7 @@ func makeTestContext() (context.Context, *bytes.Buffer) {
 }
 
 func TestGetWithoutLoggerReturnsDefault(t *testing.T) {
-	if Get(context.Background()) != slog.Default() {
+	if Get(t.Context()) != slog.Default() {
 		t.Error("Get(empty ctx) is not slog.Default()")
 	}
 }
@@ -122,7 +122,7 @@ func TestHideSecretsLongestFirst(t *testing.T) {
 }
 
 func TestHideSecretsNoneKept(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	if HideSecrets(ctx, "", "short") != ctx {
 		t.Error("HideSecrets with no long secrets changed ctx")
 	}

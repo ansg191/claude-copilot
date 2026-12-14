@@ -125,7 +125,7 @@ func TestSystemHandlerOutlivesRequest(t *testing.T) {
 		{groupEvent("user_add_to_group", testBot), "group 9"},
 		{projectEvent("project_create"), "project 5"},
 	} {
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/system-hook", strings.NewReader(tc.body))
 		r.Header.Set("X-Gitlab-Token", testSystemSecret)
