@@ -15,8 +15,6 @@ import (
 	"syscall"
 	"time"
 
-	standardwebhooks "github.com/standard-webhooks/standard-webhooks/libraries/go"
-
 	"github.com/ansg191/claude-copilot/internal/agent"
 	"github.com/ansg191/claude-copilot/internal/claudeproxy"
 	"github.com/ansg191/claude-copilot/internal/config"
@@ -40,6 +38,9 @@ func main() {
 	cfg, err := config.Load()
 	if err != nil {
 		exitWithError("load config", err)
+	}
+	if cfg.WebhookURL == "" || cfg.SystemHookSecret == "" {
+		exitWithError("configure automatic webhooks", errors.New("WEBHOOK_URL and SYSTEM_HOOK_SECRET are required"))
 	}
 
 	// Set the logger up first, so everything after logs in the right format.
@@ -92,25 +93,10 @@ func main() {
 	dispatcher := dispatch.NewDispatcher(store, run, cfg.Workers, cfg.PollInterval, cfg.LeaseTimeout, cfg.MaxJobDuration)
 	dispatcher.Start(ctx)
 
-	var signing *standardwebhooks.Webhook
-	if cfg.WebhookSigning != "" {
-		signing, err = standardwebhooks.NewWebhook(cfg.WebhookSigning)
-		if err != nil {
-			exitWithError("read WEBHOOK_SIGNING_TOKEN", err)
-		}
-	}
 	mux := http.NewServeMux()
-	mux.Handle("/", webhook.NewHandler(cfg.WebhookSecret, signing, cfg.BotUsername, store, admin))
-	if cfg.WebhookURL != "" || cfg.SystemHookSecret != "" {
-		if cfg.WebhookURL == "" || cfg.SystemHookSecret == "" || (cfg.WebhookSecret == "" && cfg.WebhookSigning == "") {
-			exitWithError("configure automatic webhooks", errors.New("WEBHOOK_URL, SYSTEM_HOOK_SECRET and project webhook authentication are required"))
-		}
-		if cfg.SystemHookSecret == cfg.WebhookSecret {
-			exitWithError("configure automatic webhooks", errors.New("SYSTEM_HOOK_SECRET must differ from WEBHOOK_SECRET"))
-		}
-		mux.Handle("/system-hook", webhook.NewSystemHandler(cfg.SystemHookSecret, cfg.BotUsername,
-			gitlabadmin.NewHookManager(admin, cfg.WebhookURL, cfg.WebhookSecret, cfg.WebhookSigning)))
-	}
+	mux.Handle("/", webhook.NewProjectHandler(cfg.BotUsername, store, store, admin))
+	mux.Handle("/system-hook", webhook.NewSystemHandler(cfg.SystemHookSecret, cfg.BotUsername,
+		gitlabadmin.NewHookManager(admin, cfg.WebhookURL, store)))
 	srv := &http.Server{
 		Addr:    cfg.ListenAddr,
 		Handler: mux,
@@ -172,16 +158,12 @@ func logConfig(cfg config.Config) {
 		"max_job_duration", cfg.MaxJobDuration,
 		"log_level", cfg.LogLevel,
 		"has_gitlab_admin_token", cfg.GitLabAdminToken != "",
-		"has_webhook_secret", cfg.WebhookSecret != "",
-		"has_webhook_signing_token", cfg.WebhookSigning != "",
+		"has_system_hook_secret", cfg.SystemHookSecret != "",
 		"has_anthropic_api_key", cfg.AnthropicAPIKey != "",
 		"has_claude_oauth_token", cfg.ClaudeOAuthToken != "",
 		"claude_proxy_url", cfg.ClaudeProxyURL,
 		"claude_proxy_addr", cfg.ClaudeProxyAddr,
 	)
-	if cfg.WebhookSecret == "" && cfg.WebhookSigning == "" {
-		slog.Warn("neither WEBHOOK_SECRET nor WEBHOOK_SIGNING_TOKEN is set: every webhook will be rejected")
-	}
 	if cfg.AnthropicAPIKey == "" && cfg.ClaudeOAuthToken == "" {
 		slog.Warn("neither ANTHROPIC_API_KEY nor CLAUDE_CODE_OAUTH_TOKEN is set: Claude Code may fail to log in")
 	}

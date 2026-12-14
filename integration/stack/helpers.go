@@ -34,9 +34,19 @@ func (s *Stack) CreateProject(ctx context.Context, opts *gitlab.CreateProjectOpt
 		return nil, err
 	}
 
+	secret, err := makeSecret()
+	if err != nil {
+		return nil, fmt.Errorf("generate webhook secret for %s: %w", project.PathWithNamespace, err)
+	}
+	if _, err := s.DB.Exec(ctx,
+		"INSERT INTO project_webhook_secrets (project_id, secret) VALUES ($1, $2)", project.ID, secret,
+	); err != nil {
+		return nil, fmt.Errorf("store webhook secret for %s: %w", project.PathWithNamespace, err)
+	}
+
 	_, _, err = s.Admin.Projects.AddProjectHook(project.ID, &gitlab.AddProjectHookOptions{
 		URL:                      new(WebhookURL),
-		SigningToken:             new(s.WebhookSigningToken),
+		Token:                    new(secret),
 		IssuesEvents:             new(true),
 		ConfidentialIssuesEvents: new(true),
 		NoteEvents:               new(true),

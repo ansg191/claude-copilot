@@ -10,6 +10,24 @@ import (
 	"testing"
 )
 
+type testHookSecrets struct {
+	secret  string
+	deleted []int64
+}
+
+func (s *testHookSecrets) GetProjectWebhookSecret(context.Context, int64) (string, bool, error) {
+	return s.secret, s.secret != "", nil
+}
+
+func (s *testHookSecrets) GetOrCreateProjectWebhookSecret(context.Context, int64) (string, error) {
+	return s.secret, nil
+}
+
+func (s *testHookSecrets) DeleteProjectWebhookSecret(_ context.Context, projectID int64) error {
+	s.deleted = append(s.deleted, projectID)
+	return nil
+}
+
 func TestHookReconciliation(t *testing.T) {
 	for _, tt := range []struct {
 		name       string
@@ -56,7 +74,7 @@ func TestHookReconciliation(t *testing.T) {
 								t.Errorf("%s = %v", key, body[key])
 							}
 						}
-						if body["url"] != "https://bot.example/hook" || body["token"] != "project-secret" || body["signing_token"] != "signing-value" || body["push_events"] != false {
+						if body["url"] != "https://bot.example/hook" || body["token"] != "project-secret" || body["push_events"] != false {
 							t.Errorf("unexpected hook options: %v", body)
 						}
 						fmt.Fprint(w, `{}`)
@@ -69,12 +87,16 @@ func TestHookReconciliation(t *testing.T) {
 				}
 			}))
 			defer srv.Close()
-			manager := NewHookManager(makeClient(t, srv.URL, testAdminToken, "claude"), "https://bot.example/hook", "project-secret", "signing-value")
+			secrets := &testHookSecrets{secret: "project-secret"}
+			manager := NewHookManager(makeClient(t, srv.URL, testAdminToken, "claude"), "https://bot.example/hook", secrets)
 			if err := manager.ReconcileProject(context.Background(), 5); err != nil {
 				t.Fatal(err)
 			}
 			if method != tt.wantMethod {
 				t.Fatalf("method = %q, want %q", method, tt.wantMethod)
+			}
+			if tt.level < 30 && len(secrets.deleted) != 1 {
+				t.Fatalf("deleted secrets = %v, want project 5", secrets.deleted)
 			}
 		})
 	}
@@ -107,7 +129,7 @@ func TestReconcileGroupPagination(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	manager := NewHookManager(makeClient(t, srv.URL, testAdminToken, "claude"), "https://bot.example/hook", "secret", "")
+	manager := NewHookManager(makeClient(t, srv.URL, testAdminToken, "claude"), "https://bot.example/hook", &testHookSecrets{secret: "secret"})
 	if err := manager.ReconcileGroup(context.Background(), 6); err != nil {
 		t.Fatal(err)
 	}

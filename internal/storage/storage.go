@@ -66,6 +66,14 @@ type Store interface {
 	FinishJob(ctx context.Context, id int64, o job.Outcome) error
 }
 
+// ProjectWebhookSecretStore persists the authentication secret for each
+// managed project webhook.
+type ProjectWebhookSecretStore interface {
+	GetProjectWebhookSecret(ctx context.Context, projectID int64) (string, bool, error)
+	GetOrCreateProjectWebhookSecret(ctx context.Context, projectID int64) (string, error)
+	DeleteProjectWebhookSecret(ctx context.Context, projectID int64) error
+}
+
 // SubmitResult describes what SubmitMessage did.
 type SubmitResult struct {
 	JobID      int64

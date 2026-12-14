@@ -13,6 +13,7 @@ go_library(
     visibility = ["//:__subpackages__"],
     deps = [
         "//internal/logging",
+        "//internal/storage",
         "@com_gitlab_gitlab_org_api_client_go_v3//:client-go",
     ],
 )

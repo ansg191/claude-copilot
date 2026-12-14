@@ -4,6 +4,7 @@ package webhook
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -46,6 +47,7 @@ type Handler struct {
 	signing     *standardwebhooks.Webhook // checks signatures made with the webhook's signing token
 	botUsername string
 	store       storage.Store
+	secrets     storage.ProjectWebhookSecretStore
 	checker     TriggerChecker
 }
 
@@ -60,13 +62,18 @@ func NewHandler(secret string, signing *standardwebhooks.Webhook, botUsername st
 	return &Handler{secret: secret, signing: signing, botUsername: botUsername, store: s, checker: checker}
 }
 
+// NewProjectHandler returns a Handler that authenticates deliveries with the
+// unique secret stored for the event's project.
+func NewProjectHandler(botUsername string, s storage.Store, secrets storage.ProjectWebhookSecretStore, checker TriggerChecker) *Handler {
+	return &Handler{botUsername: botUsername, store: s, secrets: secrets, checker: checker}
+}
+
 // ServeHTTP handles one webhook delivery, in this order:
 //
 //  1. Only POST is accepted (else 405).
-//  2. A delivery is signed if it has a webhook-signature header and we have
-//     a signing token. An unsigned one must have an X-Gitlab-Token that matches
-//     the secret (else 401). With no secret, every unsigned delivery is
-//     rejected.
+//  2. In project mode, X-Gitlab-Token must match that project's stored secret.
+//     In static mode, a signed delivery needs a valid signature; an unsigned
+//     one needs the configured X-Gitlab-Token (else 401).
 //  3. The body may be at most maxBodyBytes (else 413).
 //  4. A signed delivery's signature must match its webhook-id,
 //     webhook-timestamp and body, and webhook-timestamp must be within 5
@@ -103,7 +110,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// An unsigned delivery is checked before we read its body. A signature
 	// covers the body, so it is checked after.
 	signed := h.signing != nil && r.Header.Get("webhook-signature") != ""
-	if !signed && !h.isRightToken(r.Header.Get("X-Gitlab-Token")) {
+	if h.secrets == nil && !signed && !h.isRightToken(r.Header.Get("X-Gitlab-Token")) {
 		log.Warn("webhook: rejected: no webhook-signature, and wrong or missing X-Gitlab-Token", "remote_addr", r.RemoteAddr)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -123,7 +130,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if signed {
+	if h.secrets != nil {
+		rightToken, err := h.isRightProjectToken(ctx, body, r.Header.Get("X-Gitlab-Token"))
+		if err != nil {
+			log.Error("webhook: get project secret", "err", err)
+			http.Error(w, "authenticate webhook", http.StatusInternalServerError)
+			return
+		}
+		if !rightToken {
+			log.Warn("webhook: rejected: wrong or missing project token", "remote_addr", r.RemoteAddr)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+	} else if signed {
 		if err := h.signing.Verify(body, r.Header); err != nil {
 			log.Warn("webhook: rejected: bad signature", "err", err, "remote_addr", r.RemoteAddr)
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -184,6 +203,30 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // secret. With no secret, no token is right.
 func (h *Handler) isRightToken(token string) bool {
 	return h.secret != "" && subtle.ConstantTimeCompare([]byte(token), []byte(h.secret)) == 1
+}
+
+func (h *Handler) isRightProjectToken(ctx context.Context, body []byte, token string) (bool, error) {
+	var event struct {
+		ProjectID int64 `json:"project_id"`
+		Project   struct {
+			ID int64 `json:"id"`
+		} `json:"project"`
+	}
+	if err := json.Unmarshal(body, &event); err != nil {
+		return false, nil
+	}
+	projectID := event.ProjectID
+	if projectID == 0 {
+		projectID = event.Project.ID
+	}
+	if projectID <= 0 {
+		return false, nil
+	}
+	secret, found, err := h.secrets.GetProjectWebhookSecret(ctx, projectID)
+	if err != nil {
+		return false, err
+	}
+	return found && secret != "" && subtle.ConstantTimeCompare([]byte(token), []byte(secret)) == 1, nil
 }
 
 // logSubmitResult logs what storing a message did with it.

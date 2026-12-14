@@ -90,6 +90,46 @@ func openTestStore(t *testing.T) *Store {
 	return s
 }
 
+func TestProjectWebhookSecretStore(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+
+	if _, found, err := s.GetProjectWebhookSecret(ctx, 5); err != nil || found {
+		t.Fatalf("GetProjectWebhookSecret before create = (%v, %v), want no secret", found, err)
+	}
+
+	first, err := s.GetOrCreateProjectWebhookSecret(ctx, 5)
+	if err != nil {
+		t.Fatalf("GetOrCreateProjectWebhookSecret(5): %v", err)
+	}
+	if len(first) != 64 {
+		t.Errorf("secret length = %d, want 64 hex characters", len(first))
+	}
+
+	again, err := s.GetOrCreateProjectWebhookSecret(ctx, 5)
+	if err != nil {
+		t.Fatalf("GetOrCreateProjectWebhookSecret(5) again: %v", err)
+	}
+	if again != first {
+		t.Errorf("second secret = %q, want stable secret %q", again, first)
+	}
+
+	second, err := s.GetOrCreateProjectWebhookSecret(ctx, 6)
+	if err != nil {
+		t.Fatalf("GetOrCreateProjectWebhookSecret(6): %v", err)
+	}
+	if second == first {
+		t.Fatal("secrets were reused across projects")
+	}
+
+	if err := s.DeleteProjectWebhookSecret(ctx, 5); err != nil {
+		t.Fatalf("DeleteProjectWebhookSecret: %v", err)
+	}
+	if _, found, err := s.GetProjectWebhookSecret(ctx, 5); err != nil || found {
+		t.Errorf("GetProjectWebhookSecret after delete = (%v, %v), want no secret", found, err)
+	}
+}
+
 func makeJob(iid int64) job.Job {
 	return job.Job{
 		Target:       job.Target{ProjectID: 7, Kind: job.TargetMergeRequest, IID: iid},

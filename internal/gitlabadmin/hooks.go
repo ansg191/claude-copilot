@@ -5,20 +5,20 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/ansg191/claude-copilot/internal/storage"
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 )
 
 // HookManager reconciles the hook at URL with the bot's effective project access.
 type HookManager struct {
+	mu      sync.Mutex
 	client  *Client
 	url     string
-	secret  string
-	signing string
-	mu      sync.Mutex
+	secrets storage.ProjectWebhookSecretStore
 }
 
-func NewHookManager(client *Client, url, secret, signing string) *HookManager {
-	return &HookManager{client: client, url: url, secret: secret, signing: signing}
+func NewHookManager(client *Client, url string, secrets storage.ProjectWebhookSecretStore) *HookManager {
+	return &HookManager{client: client, url: url, secrets: secrets}
 }
 
 func (m *HookManager) ReconcileProject(ctx context.Context, projectID int64) error {
@@ -32,6 +32,7 @@ func (m *HookManager) reconcileProject(ctx context.Context, projectID int64) err
 	if err != nil {
 		return err
 	}
+
 	var hooks []*gitlab.ProjectHook
 	opts := &gitlab.ListProjectHooksOptions{ListOptions: gitlab.ListOptions{PerPage: 100}}
 	for {
@@ -45,6 +46,7 @@ func (m *HookManager) reconcileProject(ctx context.Context, projectID int64) err
 		}
 		opts.Page = resp.NextPage
 	}
+
 	var existing *gitlab.ProjectHook
 	for _, hook := range hooks {
 		if hook.URL == m.url {
@@ -57,19 +59,21 @@ func (m *HookManager) reconcileProject(ctx context.Context, projectID int64) err
 			}
 		}
 	}
+
 	if !allowed {
-		return nil
+		return m.secrets.DeleteProjectWebhookSecret(ctx, projectID)
+	}
+
+	secret, err := m.secrets.GetOrCreateProjectWebhookSecret(ctx, projectID)
+	if err != nil {
+		return err
 	}
 	options := gitlab.AddProjectHookOptions{
 		URL: &m.url, PushEvents: new(false), NoteEvents: new(true), ConfidentialNoteEvents: new(true),
 		IssuesEvents: new(true), ConfidentialIssuesEvents: new(true), MergeRequestsEvents: new(true),
 	}
-	if m.secret != "" {
-		options.Token = &m.secret
-	}
-	if m.signing != "" {
-		options.SigningToken = &m.signing
-	}
+	options.Token = &secret
+
 	if existing == nil {
 		_, _, err = m.client.api.Projects.AddProjectHook(projectID, &options, gitlab.WithContext(ctx))
 	} else {

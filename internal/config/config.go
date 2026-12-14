@@ -16,8 +16,6 @@ type Config struct {
 	GitLabURL        string        // GITLAB_URL, e.g. "https://gitlab.com"
 	GitLabAdminToken string        // GITLAB_ADMIN_TOKEN: administrator's token (api scope) that creates and revokes each job's bot token
 	GitLabMCPURL     string        // GITLAB_MCP_URL, default GitLabURL + "/api/v4/mcp" (empty if GitLabURL is unset)
-	WebhookSecret    string        // WEBHOOK_SECRET: the webhook's secret token, sent as X-Gitlab-Token
-	WebhookSigning   string        // WEBHOOK_SIGNING_TOKEN: the webhook's signing token ("whsec_..."), which signs each delivery
 	WebhookURL       string        // WEBHOOK_URL: project webhook URL as reachable by GitLab
 	SystemHookSecret string        // SYSTEM_HOOK_SECRET: separate secret for GitLab system hooks
 	BotUsername      string        // BOT_USERNAME, without "@"
@@ -47,8 +45,6 @@ func Load() (Config, error) {
 		DatabaseURL:      os.Getenv("DATABASE_URL"),
 		GitLabURL:        os.Getenv("GITLAB_URL"),
 		GitLabAdminToken: os.Getenv("GITLAB_ADMIN_TOKEN"),
-		WebhookSecret:    os.Getenv("WEBHOOK_SECRET"),
-		WebhookSigning:   os.Getenv("WEBHOOK_SIGNING_TOKEN"),
 		WebhookURL:       os.Getenv("WEBHOOK_URL"),
 		SystemHookSecret: os.Getenv("SYSTEM_HOOK_SECRET"),
 		BotUsername:      os.Getenv("BOT_USERNAME"),

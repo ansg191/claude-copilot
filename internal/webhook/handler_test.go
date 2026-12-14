@@ -42,6 +42,26 @@ type fakeStore struct {
 	err   error
 }
 
+type fakeProjectSecrets struct {
+	secret string
+	found  bool
+	err    error
+	asked  []int64
+}
+
+func (f *fakeProjectSecrets) GetProjectWebhookSecret(_ context.Context, projectID int64) (string, bool, error) {
+	f.asked = append(f.asked, projectID)
+	return f.secret, f.found, f.err
+}
+
+func (*fakeProjectSecrets) GetOrCreateProjectWebhookSecret(context.Context, int64) (string, error) {
+	panic("unexpected GetOrCreateProjectWebhookSecret")
+}
+
+func (*fakeProjectSecrets) DeleteProjectWebhookSecret(context.Context, int64) error {
+	panic("unexpected DeleteProjectWebhookSecret")
+}
+
 func (f *fakeStore) SubmitMessage(_ context.Context, j job.Job, m job.Message, deliveryID string) (storage.SubmitResult, error) {
 	f.calls = append(f.calls, submitCall{j, m, deliveryID})
 	return storage.SubmitResult{}, f.err
@@ -168,6 +188,41 @@ func TestServeHTTP(t *testing.T) {
 			}
 			if len(store.calls) != tt.wantCalls {
 				t.Errorf("SubmitMessage calls = %d, want %d", len(store.calls), tt.wantCalls)
+			}
+		})
+	}
+}
+
+func TestProjectHandlerAuthenticatesWithProjectSecret(t *testing.T) {
+	body := notePayload("Issue", "alice", "@claude fix it")
+	for _, tt := range []struct {
+		name       string
+		secret     fakeProjectSecrets
+		token      string
+		wantStatus int
+		wantCalls  int
+	}{
+		{"right project token", fakeProjectSecrets{secret: testSecret, found: true}, testSecret, 202, 1},
+		{"wrong token", fakeProjectSecrets{secret: testSecret, found: true}, "wrong", 401, 0},
+		{"project has no managed hook", fakeProjectSecrets{}, testSecret, 401, 0},
+		{"secret lookup error", fakeProjectSecrets{err: errors.New("db down")}, testSecret, 500, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			store := &fakeStore{}
+			secrets := &tt.secret
+			r := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(body))
+			r.Header.Set("X-Gitlab-Event", "Note Hook")
+			r.Header.Set("X-Gitlab-Token", tt.token)
+			w := httptest.NewRecorder()
+			NewProjectHandler(testBot, store, secrets, &fakeChecker{}).ServeHTTP(w, r)
+			if w.Code != tt.wantStatus {
+				t.Errorf("status = %d, want %d", w.Code, tt.wantStatus)
+			}
+			if len(store.calls) != tt.wantCalls {
+				t.Errorf("SubmitMessage calls = %d, want %d", len(store.calls), tt.wantCalls)
+			}
+			if len(secrets.asked) != 1 || secrets.asked[0] != 5 {
+				t.Errorf("secret lookups = %v, want [5]", secrets.asked)
 			}
 		})
 	}

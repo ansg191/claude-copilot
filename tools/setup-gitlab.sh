@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sets up the local GitLab from compose.yaml for the bot, and writes what the
 # bot needs into .env. It is meant for a fresh GitLab: it reuses the bot,
-# project and webhook if they exist, but each run creates another admin token.
+# project and system hook if they exist, but each run creates another admin token.
 #
 #   bazel run //tools:setup-gitlab
 #
@@ -11,7 +11,7 @@
 #   2. creates root's token for the orchestrator (GITLAB_ADMIN_TOKEN), which
 #      it uses to give each job its own bot token for one project,
 #   3. creates the project root/<project> and adds the bot as a Developer,
-#   4. allows webhooks to the local network and adds the project webhook.
+#   4. allows webhooks to the local network and registers the system hook.
 #
 # Settings, from the environment:
 #   BOT_USERNAME  the bot's username (default claude)
@@ -192,24 +192,20 @@ allow_local_webhooks() {
   call_api PUT /application/settings --data allow_local_requests_from_web_hooks_and_services=true >/dev/null
 }
 
-# save_webhook adds the project webhook, or updates the one already pointing
-# at WEBHOOK_URL so its signing token matches.
-save_webhook() {
-  local project_id=$1 signing_token=$2 hook_id
+# save_system_hook adds or updates the system hook for the application.
+save_system_hook() {
+  local system_url="${WEBHOOK_URL%/}/system-hook" hook_id
   local settings=(
-    --data-urlencode "url=$WEBHOOK_URL" --data-urlencode "signing_token=$signing_token"
-    --data push_events=false
-    --data issues_events=true --data confidential_issues_events=true
-    --data note_events=true --data confidential_note_events=true
-    --data merge_requests_events=true
+    --data-urlencode "url=$system_url" --data-urlencode "token=$SYSTEM_HOOK_SECRET"
+    --data enable_ssl_verification=true
   )
-  hook_id=$(call_api GET "/projects/$project_id/hooks" |
-    jq -r --arg url "$WEBHOOK_URL" '.[] | select(.url == $url) | .id' | head -1)
+  hook_id=$(call_api GET /hooks |
+    jq -r --arg url "$system_url" '.[] | select(.url == $url) | .id' | head -1)
   if [[ -n $hook_id ]]; then
-    call_api PUT "/projects/$project_id/hooks/$hook_id" "${settings[@]}" >/dev/null
+    call_api PUT "/hooks/$hook_id" "${settings[@]}" >/dev/null
   else
-    echo "Adding the webhook to root/$PROJECT_NAME..."
-    call_api POST "/projects/$project_id/hooks" "${settings[@]}" >/dev/null
+    echo "Adding the system hook at $system_url..."
+    call_api POST /hooks "${settings[@]}" >/dev/null
   fi
 }
 
@@ -236,7 +232,7 @@ main() {
   print_root_password
   create_admin_token
 
-  local bot_id project_id admin_token signing_token
+  local bot_id project_id admin_token system_hook_secret
   bot_id=$(find_or_create_bot)
   echo "Creating the orchestrator's admin token..."
   admin_token=$(create_orchestrator_token)
@@ -248,17 +244,19 @@ main() {
     cp .env.example .env
     chmod 600 .env
   fi
-  signing_token=$(read_env_var WEBHOOK_SIGNING_TOKEN)
-  if [[ -z $signing_token ]]; then
-    signing_token="whsec_$(openssl rand -base64 32)"
+  system_hook_secret=$(read_env_var SYSTEM_HOOK_SECRET)
+  if [[ -z $system_hook_secret ]]; then
+    system_hook_secret=$(openssl rand -hex 32)
   fi
+  SYSTEM_HOOK_SECRET=$system_hook_secret
   allow_local_webhooks
-  save_webhook "$project_id" "$signing_token"
+  save_system_hook
 
   set_env_var GITLAB_URL "$GITLAB_URL"
   set_env_var BOT_USERNAME "$BOT_USERNAME"
   set_env_var GITLAB_ADMIN_TOKEN "$admin_token"
-  set_env_var WEBHOOK_SIGNING_TOKEN "$signing_token"
+  set_env_var WEBHOOK_URL "$WEBHOOK_URL"
+  set_env_var SYSTEM_HOOK_SECRET "$system_hook_secret"
 
   echo
   echo "Done. GitLab is at $GITLAB_URL/root/$PROJECT_NAME and .env has the orchestrator's admin token."
