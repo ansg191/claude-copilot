@@ -91,8 +91,10 @@ The flow of one request, all wired up in `cmd/claude-copilot/main.go`:
 3. The handler asks GitLab (`internal/gitlabadmin`, with the admin token)
    whether the author may trigger the bot (Developer+) and for the clone URL.
    The clone URL always comes from the API, never from the webhook body.
-   For a pipeline fix, the author is the MR's assignee, and the handler
-   counts the fixes in a row (`MAX_CI_FIXES`) before submitting.
+   For a pipeline fix, the author is the MR's assignee. Storage numbers the
+   fixes in a row and enforces `MAX_CI_FIXES` inside the submit
+   transaction, under a lock on the target, so failures that arrive at once
+   can't get past the limit.
 4. **`internal/storage`** (interface) / **`storage/postgres`** (sqlc + pgx,
    goose migrations embedded): `SubmitMessage` appends to the active job of
    (target, author) or creates one. Invariants: one job per target+author is

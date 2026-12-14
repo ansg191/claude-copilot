@@ -38,6 +38,16 @@ INSERT INTO job_messages (
 )
 ON CONFLICT DO NOTHING;
 
+-- name: LockPipelineFixes :exec
+-- Held until the transaction ends, so two submits never number a target's
+-- pipeline fixes at once. The key is a hash of the target: two targets with
+-- the same hash only wait for each other. Two-key advisory locks never
+-- collide with the one-key locks of LockProjectWebhook.
+SELECT pg_advisory_xact_lock(
+    hashtext('pipeline_fixes'),
+    hashtext(sqlc.arg(project_id)::bigint || ':' || sqlc.arg(target_kind)::text || ':' || sqlc.arg(target_iid)::bigint)
+);
+
 -- name: CountPipelineFixes :one
 -- The pipeline failures sent to the bot on a target since the last message
 -- of another kind there: a person addressing the bot starts the count again.

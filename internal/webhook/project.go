@@ -48,11 +48,9 @@ type Store interface {
 	// FindWebhookToken returns the signing token of projectID's webhook, or
 	// storage.ErrNotFound if it has none.
 	FindWebhookToken(ctx context.Context, projectID int64) (string, error)
-	// SubmitMessage stores m for j; see storage.Store.
+	// SubmitMessage stores m for j; see storage.Store. For a pipeline
+	// failure, it also numbers the fix, or refuses one too many.
 	SubmitMessage(ctx context.Context, j *job.Job, m *job.Message, deliveryID string) (storage.SubmitResult, error)
-	// CountPipelineFixes returns how many pipeline failures were sent to
-	// the bot on target since a person last addressed it there.
-	CountPipelineFixes(ctx context.Context, target job.Target) (int, error)
 }
 
 // ProjectHandler is the http.Handler for the project webhooks that
@@ -235,9 +233,10 @@ func (h *ProjectHandler) detectRequest(ctx context.Context, event any) (botReque
 // what must hold). A branch pipeline's merge requests are the bot's open
 // ones from that branch.
 //
-// After maxCIFixes fixes in a row on a merge request, failures are ignored
-// until a person addresses the bot there. The last fix's prompt tells the
-// bot to say so.
+// The message allows maxCIFixes fixes in a row on the merge request. The
+// store numbers it, and ignores it if there would be more (see
+// storage.Store.SubmitMessage): failures are then ignored until a person
+// addresses the bot there. The last fix's prompt tells the bot to say so.
 func (h *ProjectHandler) detectPipelineFix(ctx context.Context, p trigger.FailedPipeline) (botRequest, error) {
 	log := logging.Get(ctx).With("pipeline", p.PipelineID)
 	if h.maxCIFixes == 0 {
@@ -257,16 +256,10 @@ func (h *ProjectHandler) detectPipelineFix(ctx context.Context, p trigger.Failed
 		}
 
 		j, m, ok := trigger.DetectPipelineJob(p, mr, h.botUsername)
-		if !ok {
-			continue
+		if ok {
+			m.Pipeline.MaxAttempts = h.maxCIFixes
+			return botRequest{job: j, msg: m}, nil
 		}
-
-		req := botRequest{job: j, msg: m}
-		if err := h.numberPipelineFix(ctx, &req); err != nil {
-			return botRequest{}, err
-		}
-
-		return req, nil
 	}
 
 	log.Debug("webhook: ignored: pipeline is not on the head of a merge request the bot opened and someone is assigned")
@@ -283,29 +276,6 @@ func (h *ProjectHandler) listPipelineMergeRequests(ctx context.Context, p trigge
 	}
 
 	return h.api.ListBotMergeRequests(ctx, p.ProjectID, p.Ref)
-}
-
-// numberPipelineFix sets which fix in a row req asks for, or returns
-// errNotForBot if the bot already made maxCIFixes fixes in a row on req's
-// merge request.
-func (h *ProjectHandler) numberPipelineFix(ctx context.Context, req *botRequest) error {
-	n, err := h.store.CountPipelineFixes(ctx, req.job.Target)
-	if err != nil {
-		return err
-	}
-
-	p := req.msg.Pipeline
-	if n >= h.maxCIFixes {
-		logging.Get(ctx).Info("webhook: ignored: the bot already tried to fix this merge request's pipeline as often as it may",
-			"target", req.job.Target, "pipeline", p.ID, "fixes", n)
-
-		return errNotForBot
-	}
-
-	p.Attempt = n + 1
-	p.MaxAttempts = h.maxCIFixes
-
-	return nil
 }
 
 // checkSignature checks that the delivery was signed with the signing token
@@ -366,6 +336,8 @@ func logSubmitResult(log *slog.Logger, res storage.SubmitResult) {
 	switch {
 	case res.Duplicate:
 		log.Info("webhook: ignored: delivery, or pipeline, already stored")
+	case res.FixLimitReached:
+		log.Info("webhook: ignored: the bot already made as many pipeline fixes in a row on this merge request as it may")
 	case res.CreatedJob:
 		log.Info("webhook: queued a new job", "job", res.JobID)
 	default:

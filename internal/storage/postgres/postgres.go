@@ -56,6 +56,10 @@ var (
 	// errDuplicate rolls back a SubmitMessage transaction whose message lost a
 	// delivery_id race.
 	errDuplicate = errors.New("postgres: duplicate delivery")
+
+	// errFixLimit rolls back a SubmitMessage transaction whose pipeline
+	// failure is one fix too many.
+	errFixLimit = errors.New("postgres: pipeline fix limit reached")
 )
 
 // Store wraps a pgx pool and the sqlc-generated queries. Each method is a
@@ -186,6 +190,10 @@ func (s *Store) submitMessageTx(ctx context.Context, j *job.Job, m *job.Message,
 			return nil
 		}
 
+		if err := numberPipelineFix(ctx, q, j.Target, kind, m.Pipeline); err != nil {
+			return err
+		}
+
 		active, err := s.findOrCreateJob(ctx, q, j, m.Author, kind)
 		if err != nil {
 			return err
@@ -198,6 +206,10 @@ func (s *Store) submitMessageTx(ctx context.Context, j *job.Job, m *job.Message,
 
 	if errors.Is(err, errDuplicate) {
 		return storage.SubmitResult{Duplicate: true}, nil
+	}
+
+	if errors.Is(err, errFixLimit) {
+		return storage.SubmitResult{FixLimitReached: true}, nil
 	}
 
 	if err != nil {
@@ -224,6 +236,43 @@ func isDelivered(ctx context.Context, q *sqlcdb.Queries, deliveryID pgtype.Text)
 	}
 
 	return exists, nil
+}
+
+// numberPipelineFix sets p.Attempt to the number of target's pipeline
+// fixes in a row, this one included, or returns errFixLimit if there would
+// be more than p.MaxAttempts. It does nothing if p is nil. It holds a lock on
+// target until the transaction ends, so two failures on one target are
+// numbered one after the other.
+func numberPipelineFix(ctx context.Context, q *sqlcdb.Queries, target job.Target, kind string, p *job.Pipeline) error {
+	if p == nil {
+		return nil
+	}
+
+	err := q.LockPipelineFixes(ctx, sqlcdb.LockPipelineFixesParams{
+		ProjectID:  target.ProjectID,
+		TargetKind: kind,
+		TargetIid:  target.IID,
+	})
+	if err != nil {
+		return fmt.Errorf("lock pipeline fixes: %w", err)
+	}
+
+	n, err := q.CountPipelineFixes(ctx, sqlcdb.CountPipelineFixesParams{
+		ProjectID:  target.ProjectID,
+		TargetKind: kind,
+		TargetIid:  target.IID,
+	})
+	if err != nil {
+		return fmt.Errorf("count pipeline fixes: %w", err)
+	}
+
+	if int(n) >= p.MaxAttempts {
+		return errFixLimit
+	}
+
+	p.Attempt = int(n) + 1
+
+	return nil
 }
 
 // activeJob is the job a submitted message goes to.
@@ -588,28 +637,6 @@ func readPipeline(r *sqlcdb.TakeUndeliveredRow) *job.Pipeline {
 		Attempt:     int(r.PipelineAttempt.Int32),
 		MaxAttempts: int(r.PipelineMaxAttempts.Int32),
 	}
-}
-
-// CountPipelineFixes returns how many pipeline failures (messages with
-// reason job.ReasonPipelineFailed) were sent to the bot on target since a
-// person last addressed it there, by any other message. Each one is an
-// automatic fix the bot was asked to make.
-func (s *Store) CountPipelineFixes(ctx context.Context, target job.Target) (int, error) {
-	kind, err := encodeTargetKind(target.Kind)
-	if err != nil {
-		return 0, err
-	}
-
-	n, err := s.q.CountPipelineFixes(ctx, sqlcdb.CountPipelineFixesParams{
-		ProjectID:  target.ProjectID,
-		TargetKind: kind,
-		TargetIid:  target.IID,
-	})
-	if err != nil {
-		return 0, fmt.Errorf("postgres: count pipeline fixes: %w", err)
-	}
-
-	return int(n), nil
 }
 
 // makeText turns nil into NULL.

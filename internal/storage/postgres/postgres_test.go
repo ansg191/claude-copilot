@@ -855,7 +855,7 @@ func TestNextMessagesKeepsFields(t *testing.T) {
 	added.DiffLine = &job.DiffLine{OldPath: new("a.py"), NewPath: new("a.py"), NewLine: new(int64(5))} // no old line
 	notOnDiff := makeMention("@claude and in general?")
 	failed := makePipelineFailure(900)
-	failed.Pipeline.Attempt = 2
+	failed.Pipeline.Attempt = 1 // set by SubmitMessage: the mentions came before it
 
 	want := []job.Message{*unchanged, *added, *notOnDiff, *failed}
 	for _, m := range want {
@@ -885,76 +885,72 @@ func TestNextMessagesKeepsFields(t *testing.T) {
 }
 
 // makePipelineFailure returns a message about pipeline pipelineID failing,
-// the first automatic fix of three, for alice like makeMention.
+// for alice like makeMention. The bot may make three fixes in a row.
 func makePipelineFailure(pipelineID int64) *job.Message {
 	return &job.Message{
 		Reason:   job.ReasonPipelineFailed,
 		Author:   "alice",
-		Pipeline: &job.Pipeline{ID: pipelineID, Attempt: 1, MaxAttempts: 3},
+		Pipeline: &job.Pipeline{ID: pipelineID, MaxAttempts: 3},
 	}
+}
+
+// pipelineFix is what submitting a pipeline failure gave: the store's
+// result and the number it gave the fix.
+type pipelineFix struct {
+	res     storage.SubmitResult
+	attempt int
 }
 
 // submitPipelineFailure submits a failure of pipeline pipelineID on target
 // iid.
-func submitPipelineFailure(t *testing.T, s *Store, iid, pipelineID int64) storage.SubmitResult {
+func submitPipelineFailure(t *testing.T, s *Store, iid, pipelineID int64) pipelineFix {
 	t.Helper()
 
-	res, err := s.SubmitMessage(t.Context(), makeJob(iid), makePipelineFailure(pipelineID), "")
+	m := makePipelineFailure(pipelineID)
+
+	res, err := s.SubmitMessage(t.Context(), makeJob(iid), m, "")
 	if err != nil {
 		t.Fatalf("SubmitMessage(%d) of pipeline %d: %v", iid, pipelineID, err)
 	}
 
-	return res
+	return pipelineFix{res: res, attempt: m.Pipeline.Attempt}
+}
+
+// checkPipelineFix fails t unless submitting a failure of pipeline
+// pipelineID on target iid stores it as fix number attempt.
+func checkPipelineFix(t *testing.T, s *Store, iid, pipelineID int64, attempt int) {
+	t.Helper()
+
+	got := submitPipelineFailure(t, s, iid, pipelineID)
+	if got.res.Duplicate || got.res.FixLimitReached || got.attempt != attempt {
+		t.Errorf("failure of pipeline %d on %d = %+v; want fix %d", pipelineID, iid, got, attempt)
+	}
 }
 
 func TestSubmitMessageOnePerPipeline(t *testing.T) {
 	s := openTestStore(t)
 
-	if res := submitPipelineFailure(t, s, 1, 900); res.Duplicate {
-		t.Fatal("first failure of pipeline 900 is a duplicate")
-	}
+	checkPipelineFix(t, s, 1, 900, 1)
 
 	// A pipeline can fail again after someone retries a job in it. That
 	// is not a new failure to fix.
-	if res := submitPipelineFailure(t, s, 1, 900); !res.Duplicate {
-		t.Errorf("second failure of pipeline 900 = %+v; want a duplicate", res)
+	if got := submitPipelineFailure(t, s, 1, 900); !got.res.Duplicate {
+		t.Errorf("second failure of pipeline 900 = %+v; want a duplicate", got)
 	}
 
-	if res := submitPipelineFailure(t, s, 1, 901); res.Duplicate {
-		t.Error("failure of pipeline 901 is a duplicate")
-	}
+	checkPipelineFix(t, s, 1, 901, 2)
 
 	if got := queryInt(t, s, "SELECT count(*) FROM job_messages"); got != 2 {
 		t.Errorf("messages = %d; want 2", got)
 	}
 }
 
-func TestCountPipelineFixes(t *testing.T) {
+func TestSubmitMessagePipelineFixLimit(t *testing.T) {
 	s := openTestStore(t)
-	target := makeJob(1).Target
 
-	count := func() int {
-		t.Helper()
-
-		n, err := s.CountPipelineFixes(t.Context(), target)
-		if err != nil {
-			t.Fatalf("CountPipelineFixes: %v", err)
-		}
-
-		return n
-	}
-
-	if got := count(); got != 0 {
-		t.Fatalf("count with no messages = %d; want 0", got)
-	}
-
-	submitPipelineFailure(t, s, 1, 900)
-	submitPipelineFailure(t, s, 1, 901)
-	submitPipelineFailure(t, s, 3, 902) // another merge request
-
-	if got := count(); got != 2 {
-		t.Errorf("count after two failures = %d; want 2", got)
-	}
+	checkPipelineFix(t, s, 1, 900, 1)
+	checkPipelineFix(t, s, 1, 901, 2)
+	checkPipelineFix(t, s, 3, 902, 1) // another merge request
 
 	// The fixes count across jobs, so finish the first one.
 	j := claimJob(t, s)
@@ -962,23 +958,61 @@ func TestCountPipelineFixes(t *testing.T) {
 		t.Fatalf("FinishJob: %v", err)
 	}
 
-	submitPipelineFailure(t, s, 1, 903)
+	checkPipelineFix(t, s, 1, 903, 3)
 
-	if got := count(); got != 3 {
-		t.Errorf("count after a third failure in a new job = %d; want 3", got)
+	if got := submitPipelineFailure(t, s, 1, 904); !got.res.FixLimitReached {
+		t.Errorf("fourth failure = %+v; want the limit reached", got)
 	}
 
 	// A person addressing the bot starts the count again.
 	submitAs(t, s, 1, "bob")
+	checkPipelineFix(t, s, 1, 905, 1)
 
-	if got := count(); got != 0 {
-		t.Errorf("count after a mention = %d; want 0", got)
+	if got := queryInt(t, s, "SELECT count(*) FROM job_messages WHERE pipeline_id = 904"); got != 0 {
+		t.Errorf("messages about pipeline 904 = %d; want 0", got)
+	}
+}
+
+// Failures that arrive at once never get past the limit.
+func TestSubmitMessagePipelineFixLimitConcurrent(t *testing.T) {
+	s := openTestStore(t)
+
+	const n = 10
+
+	fixes := make([]pipelineFix, n)
+	errs := make([]error, n)
+
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			m := makePipelineFailure(900 + int64(i))
+			fixes[i].res, errs[i] = s.SubmitMessage(t.Context(), makeJob(1), m, "")
+			fixes[i].attempt = m.Pipeline.Attempt
+		})
 	}
 
-	submitPipelineFailure(t, s, 1, 904)
+	wg.Wait()
 
-	if got := count(); got != 1 {
-		t.Errorf("count after a failure after the mention = %d; want 1", got)
+	var attempts []int
+
+	for i, f := range fixes {
+		if errs[i] != nil {
+			t.Fatalf("SubmitMessage %d: %v", i, errs[i])
+		}
+
+		if !f.res.FixLimitReached {
+			attempts = append(attempts, f.attempt)
+		}
+	}
+
+	slices.Sort(attempts)
+
+	if !slices.Equal(attempts, []int{1, 2, 3}) {
+		t.Errorf("stored fixes = %v; want [1 2 3]", attempts)
+	}
+
+	if got := queryInt(t, s, "SELECT count(*) FROM job_messages"); got != 3 {
+		t.Errorf("messages = %d; want 3", got)
 	}
 }
 

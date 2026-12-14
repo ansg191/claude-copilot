@@ -45,8 +45,10 @@ type fakeStore struct {
 	calls    []submitCall
 	err      error // SubmitMessage's error
 	tokenErr error // FindWebhookToken's error
-	fixes    int   // CountPipelineFixes' answer, for every target
-	countErr error // CountPipelineFixes' error
+	// fixes is how many pipeline fixes in a row every target has had.
+	// SubmitMessage numbers a pipeline failure after them, or refuses it,
+	// as storage does.
+	fixes int
 }
 
 func (f *fakeStore) FindWebhookToken(_ context.Context, projectID int64) (string, error) {
@@ -61,12 +63,17 @@ func (f *fakeStore) FindWebhookToken(_ context.Context, projectID int64) (string
 	return testSigningToken, nil
 }
 
-func (f *fakeStore) CountPipelineFixes(_ context.Context, _ job.Target) (int, error) {
-	return f.fixes, f.countErr
-}
-
 func (f *fakeStore) SubmitMessage(_ context.Context, j *job.Job, m *job.Message, deliveryID string) (storage.SubmitResult, error) {
+	if p := m.Pipeline; p != nil && f.err == nil {
+		if f.fixes >= p.MaxAttempts {
+			return storage.SubmitResult{FixLimitReached: true}, nil
+		}
+
+		p.Attempt = f.fixes + 1
+	}
+
 	f.calls = append(f.calls, submitCall{*j, *m, deliveryID})
+
 	return storage.SubmitResult{}, f.err
 }
 
@@ -490,27 +497,25 @@ func TestServeHTTPPipelineFailure(t *testing.T) {
 		body        string
 		mr          *gitlab.MergeRequest
 		fixes       int   // fixes the bot already made in a row
-		countErr    error // CountPipelineFixes' error
 		mrErr       error // the merge request lookups' error
 		wantStatus  int
 		wantAttempt int // the submitted fix's number; 0 for none
 	}{
-		{"merge request pipeline", pipelinePayload("failed", "abc", 12), botMR, 0, nil, nil, 202, 1},
-		{"branch pipeline", pipelinePayload("failed", "abc", 0), botMR, 0, nil, nil, 202, 1},
-		{"last fix", pipelinePayload("failed", "abc", 12), botMR, 2, nil, nil, 202, 3},
-		{"too many fixes", pipelinePayload("failed", "abc", 12), botMR, 3, nil, nil, 202, 0},
-		{"succeeded", pipelinePayload("success", "abc", 12), botMR, 0, nil, nil, 202, 0},
-		{"older commit", pipelinePayload("failed", "old", 12), botMR, 0, nil, nil, 202, 0},
-		{"a person's merge request", pipelinePayload("failed", "abc", 12), makeMergeRequest("alice", "bob"), 0, nil, nil, 202, 0},
-		{"a person's branch", pipelinePayload("failed", "abc", 0), makeMergeRequest("alice", "bob"), 0, nil, nil, 202, 0},
-		{"assignee may not trigger", pipelinePayload("failed", "abc", 12), makeMergeRequest(testBot, deniedAuthor), 0, nil, nil, 202, 0},
-		{"count error", pipelinePayload("failed", "abc", 12), botMR, 0, errors.New("db down"), nil, 500, 0},
-		{"merge request error", pipelinePayload("failed", "abc", 12), botMR, 0, nil, errors.New("gitlab down"), 500, 0},
-		{"branch list error", pipelinePayload("failed", "abc", 0), botMR, 0, nil, errors.New("gitlab down"), 500, 0},
+		{"merge request pipeline", pipelinePayload("failed", "abc", 12), botMR, 0, nil, 202, 1},
+		{"branch pipeline", pipelinePayload("failed", "abc", 0), botMR, 0, nil, 202, 1},
+		{"last fix", pipelinePayload("failed", "abc", 12), botMR, 2, nil, 202, 3},
+		{"too many fixes", pipelinePayload("failed", "abc", 12), botMR, 3, nil, 202, 0},
+		{"succeeded", pipelinePayload("success", "abc", 12), botMR, 0, nil, 202, 0},
+		{"older commit", pipelinePayload("failed", "old", 12), botMR, 0, nil, 202, 0},
+		{"a person's merge request", pipelinePayload("failed", "abc", 12), makeMergeRequest("alice", "bob"), 0, nil, 202, 0},
+		{"a person's branch", pipelinePayload("failed", "abc", 0), makeMergeRequest("alice", "bob"), 0, nil, 202, 0},
+		{"assignee may not trigger", pipelinePayload("failed", "abc", 12), makeMergeRequest(testBot, deniedAuthor), 0, nil, 202, 0},
+		{"merge request error", pipelinePayload("failed", "abc", 12), botMR, 0, errors.New("gitlab down"), 500, 0},
+		{"branch list error", pipelinePayload("failed", "abc", 0), botMR, 0, errors.New("gitlab down"), 500, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := &fakeStore{fixes: tt.fixes, countErr: tt.countErr}
+			store := &fakeStore{fixes: tt.fixes}
 			api := &fakeGitLab{mrs: map[int64]*gitlab.MergeRequest{12: tt.mr}, mrErr: tt.mrErr}
 
 			w := serve(t, store, api, request{event: "Pipeline Hook", body: tt.body})
