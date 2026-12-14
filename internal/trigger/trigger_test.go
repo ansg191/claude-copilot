@@ -144,12 +144,13 @@ func TestDetectJob(t *testing.T) {
 			wantMsg: job.Message{Reason: job.ReasonReviewRequested, Author: "alice"},
 		},
 		{
-			// The project is the target; the fork's facts must not leak in.
+			// The project is the target; the fork's facts must not leak in,
+			// and the job is marked so it never pushes ms-viewport here.
 			name: "fork merge request review requested", kind: gitlab.EventTypeMergeRequest, fixture: "mr_review_requested_fork", wantOK: true,
 			wantJob: job.Job{
 				Target:      job.Target{ProjectID: 1, Kind: job.TargetMergeRequest, IID: 42},
 				ProjectPath: path, CloneURL: cloneURL, Ref: "refs/merge-requests/42/head",
-				SourceBranch: "ms-viewport", TargetBranch: "main",
+				SourceBranch: "ms-viewport", TargetBranch: "main", FromFork: true,
 			},
 			wantMsg: job.Message{Reason: job.ReasonReviewRequested, Author: "alice"},
 		},

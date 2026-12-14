@@ -98,6 +98,7 @@ func makeJob(iid int64) job.Job {
 		Ref:          fmt.Sprintf("refs/merge-requests/%d/head", iid),
 		SourceBranch: "feature",
 		TargetBranch: "main",
+		FromFork:     iid%2 == 0, // so both values round-trip
 	}
 }
 
@@ -326,7 +327,7 @@ func TestClaimJob(t *testing.T) {
 			t.Fatalf("claim %d = job %d; want %d (oldest first)", i, j.ID, id)
 		}
 		if exp := makeJob(int64(i + 1)); j.Target != exp.Target || j.Ref != exp.Ref ||
-			j.CloneURL != exp.CloneURL || j.SourceBranch != exp.SourceBranch {
+			j.CloneURL != exp.CloneURL || j.SourceBranch != exp.SourceBranch || j.FromFork != exp.FromFork {
 			t.Errorf("claimed job = %+v; want fields of %+v", j, exp)
 		}
 		if st := queryJobStatus(t, s, id); st != "running" {

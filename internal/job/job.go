@@ -84,8 +84,12 @@ type Job struct {
 	ProjectPath  string // "group/project"
 	CloneURL     string // target project's HTTPS clone URL
 	Ref          string // issues: default branch; MRs: refs/merge-requests/<iid>/head (works for forks)
-	SourceBranch string // MRs: branch to push fixes to (Ref is detached)
+	SourceBranch string // MRs: the MR's branch; the job pushes fixes to it unless FromFork
 	TargetBranch string // MRs: diff base for review
+	// FromFork is true for an MR whose source branch is in another project.
+	// SourceBranch then names a branch of the fork, not of this project, so
+	// the job must never push: its token gets no push_code.
+	FromFork bool
 }
 
 // Message is one request addressed to the bot: the trigger that created a

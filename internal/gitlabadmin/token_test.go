@@ -31,7 +31,7 @@ func TestCreateJobToken(t *testing.T) {
 	f, url := startFakeGitLab(t)
 	c := makeClient(t, url, testAdminToken, "claude")
 
-	tok, err := c.CreateJobToken(context.Background(), "claude-copilot-job-5", 7, "alice")
+	tok, err := c.CreateJobToken(context.Background(), "claude-copilot-job-5", 7, "alice", true)
 	if err != nil {
 		t.Fatalf("CreateJobToken: %v", err)
 	}
@@ -77,6 +77,29 @@ func TestCreateJobToken(t *testing.T) {
 	}
 }
 
+// TestCreateJobTokenNoPush checks that a token that may not push (a job on a
+// merge request from a fork) has no push_code anywhere, but can still clone
+// and comment.
+func TestCreateJobTokenNoPush(t *testing.T) {
+	f, url := startFakeGitLab(t)
+	c := makeClient(t, url, testAdminToken, "claude")
+
+	if _, err := c.CreateJobToken(context.Background(), "n", 7, "alice", false); err != nil {
+		t.Fatalf("CreateJobToken: %v", err)
+	}
+	scopes := decodeScopes(t, f.createBody)
+	for _, s := range scopes {
+		if slices.Contains(s.Permissions, "push_code") {
+			t.Errorf("scope %+v has push_code", s)
+		}
+	}
+	for _, p := range []string{"download_code", "create_merge_request"} {
+		if !slices.Contains(scopes[1].Permissions, p) {
+			t.Errorf("project scope lacks %s", p)
+		}
+	}
+}
+
 // TestCreateJobTokenReadAccess checks which other projects a job token may
 // read. See testProjects and testReporterOf for the setup.
 func TestCreateJobTokenReadAccess(t *testing.T) {
@@ -109,7 +132,7 @@ func TestCreateJobTokenReadAccess(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f, url := startFakeGitLab(t)
 			c := makeClient(t, url, testAdminToken, "claude")
-			if _, err := c.CreateJobToken(context.Background(), "n", tc.projectID, tc.asker); err != nil {
+			if _, err := c.CreateJobToken(context.Background(), "n", tc.projectID, tc.asker, true); err != nil {
 				t.Fatalf("CreateJobToken: %v", err)
 			}
 
@@ -166,7 +189,7 @@ func TestCreateJobTokenErrors(t *testing.T) {
 				f.createReply = tc.reply
 			}
 			c := makeClient(t, url, tc.admin, tc.bot)
-			_, err := c.CreateJobToken(context.Background(), "n", tc.projectID, tc.asker)
+			_, err := c.CreateJobToken(context.Background(), "n", tc.projectID, tc.asker, true)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want it to contain %q", err, tc.want)
 			}

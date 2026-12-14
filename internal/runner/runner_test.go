@@ -47,16 +47,16 @@ type fakeTokens struct {
 	sb        *fakeSandbox
 
 	mu                    sync.Mutex
-	created               []string // "<name> project=<id> asker=<username>"
+	created               []string // "<name> project=<id> asker=<username> push=<canPush>"
 	revoked               []int64
 	revokeCtxOK           bool // RevokeToken's ctx was not done when called
 	destroyedBeforeRevoke bool
 }
 
-func (f *fakeTokens) CreateJobToken(_ context.Context, name string, projectID int64, asker string) (gitlabadmin.Token, error) {
+func (f *fakeTokens) CreateJobToken(_ context.Context, name string, projectID int64, asker string, canPush bool) (gitlabadmin.Token, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.created = append(f.created, fmt.Sprintf("%s project=%d asker=%s", name, projectID, asker))
+	f.created = append(f.created, fmt.Sprintf("%s project=%d asker=%s push=%t", name, projectID, asker, canPush))
 	if f.createErr != nil {
 		return gitlabadmin.Token{}, f.createErr
 	}
@@ -489,6 +489,26 @@ func TestRunJobCloneMR(t *testing.T) {
 	}
 }
 
+// TestRunJobForkMR checks a job on a merge request from a fork: its token
+// cannot push, and the checkout is a detached HEAD, not a local branch named
+// after the fork's branch that a push to origin would create or overwrite.
+func TestRunJobForkMR(t *testing.T) {
+	h := makeHarness(t, replyEach, inboxStep{closed: true})
+	j := makeMRJob()
+	j.FromFork = true
+	if _, err := h.runJob(t, context.Background(), j); err != nil {
+		t.Fatalf("RunJob: %v", err)
+	}
+	if want := []string{"claude-copilot-job-42 project=7 asker= push=false"}; !slices.Equal(h.tokens.created, want) {
+		t.Errorf("created tokens = %q, want %q", h.tokens.created, want)
+	}
+	reqs := h.sb.gitReqs()
+	got := reqs[len(reqs)-1].Args
+	if want := []string{"git", "checkout", "-q", "--detach", mrHeadRef, "--"}; !slices.Equal(got, want) {
+		t.Errorf("checkout = %q, want %q", got, want)
+	}
+}
+
 func TestRunJobCloneFailure(t *testing.T) {
 	h := makeHarness(t, replyEach)
 	h.sb.gitExit = func(args []string) (int, string) {
@@ -545,7 +565,7 @@ func TestRunJobToken(t *testing.T) {
 	if _, err := h.runJob(t, context.Background(), makeIssueJob()); err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
-	if want := []string{"claude-copilot-job-43 project=7 asker=alice"}; !slices.Equal(h.tokens.created, want) {
+	if want := []string{"claude-copilot-job-43 project=7 asker=alice push=true"}; !slices.Equal(h.tokens.created, want) {
 		t.Errorf("created tokens = %q, want %q", h.tokens.created, want)
 	}
 	h.sb.checkDestroyed(t)

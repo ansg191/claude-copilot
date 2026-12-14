@@ -37,7 +37,8 @@ import (
 //     yields ok=false.
 //   - Ref is the project's default branch on issues and
 //     refs/merge-requests/<iid>/head on MRs; SourceBranch and TargetBranch
-//     come from the MR attributes.
+//     come from the MR attributes. FromFork is set when the MR's source
+//     project is not its target project, or either is missing (see isFork).
 //   - Every match produces the same generic job and one message. The agent
 //     decides whether to answer, change code, open an MR, or review
 //     (README.md:30-39).
@@ -73,7 +74,9 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 		mr := e.MergeRequest
 		msg := buildMentionMessage(e.User.Username, body, e.ObjectAttributes.ID, e.ObjectAttributes.DiscussionID)
 		msg.DiffLine = makeDiffLine(e.ObjectAttributes.Position)
-		return buildMergeRequestJob(e.ProjectID, mr.IID, e.Project.PathWithNamespace, e.Project.GitHTTPURL, mr.SourceBranch, mr.TargetBranch),
+		j := buildMergeRequestJob(e.ProjectID, mr.IID, e.Project.PathWithNamespace, e.Project.GitHTTPURL, mr.SourceBranch, mr.TargetBranch)
+		j.FromFork = isFork(mr.SourceProjectID, mr.TargetProjectID)
+		return j,
 			msg,
 			true
 
@@ -107,7 +110,9 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 		} else if ch := e.Changes.Reviewers; !containsReviewer(ch.Current, botUsername) || containsReviewer(ch.Previous, botUsername) {
 			return job.Job{}, job.Message{}, false
 		}
-		return buildMergeRequestJob(e.Project.ID, oa.IID, e.Project.PathWithNamespace, e.Project.GitHTTPURL, oa.SourceBranch, oa.TargetBranch),
+		j := buildMergeRequestJob(e.Project.ID, oa.IID, e.Project.PathWithNamespace, e.Project.GitHTTPURL, oa.SourceBranch, oa.TargetBranch)
+		j.FromFork = isFork(oa.SourceProjectID, oa.TargetProjectID)
+		return j,
 			job.Message{Reason: job.ReasonReviewRequested, Author: e.User.Username},
 			true
 	}
@@ -119,6 +124,13 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 // catch them. Older GitLab versions omit the action, which means create.
 func isNewNote(action gitlab.CommentEventAction) bool {
 	return action == "" || action == gitlab.CommentEventActionCreate
+}
+
+// isFork reports whether an MR comes from another project than the one it
+// targets. A missing (zero) ID counts as a fork, so a job never gets to push
+// unless GitLab said the branch is in the target project.
+func isFork(sourceProjectID, targetProjectID int64) bool {
+	return sourceProjectID == 0 || sourceProjectID != targetProjectID
 }
 
 // isBot reports whether username is the bot. GitLab usernames are

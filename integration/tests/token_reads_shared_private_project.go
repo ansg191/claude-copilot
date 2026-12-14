@@ -48,7 +48,7 @@ func tokenReadsSharedPrivateProject(ctx context.Context, s *stack.Stack) error {
 		return err
 	}
 
-	token, client, err := s.CreateJobToken(ctx, home, asker)
+	token, client, err := s.CreateJobToken(ctx, home, asker, true)
 	if err != nil {
 		return err
 	}

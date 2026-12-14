@@ -22,7 +22,7 @@ func revokedTokenRejected(ctx context.Context, s *stack.Stack) error {
 		return err
 	}
 
-	token, client, err := s.CreateJobToken(ctx, project, s.Root)
+	token, client, err := s.CreateJobToken(ctx, project, s.Root, true)
 	if err != nil {
 		return err
 	}

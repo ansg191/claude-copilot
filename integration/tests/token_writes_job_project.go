@@ -38,7 +38,7 @@ func tokenWritesJobProject(ctx context.Context, s *stack.Stack) error {
 		return err
 	}
 
-	token, client, err := s.CreateJobToken(ctx, project, asker)
+	token, client, err := s.CreateJobToken(ctx, project, asker, true)
 	if err != nil {
 		return err
 	}

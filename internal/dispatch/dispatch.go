@@ -142,7 +142,7 @@ func (d *Dispatcher) runIteration(ctx context.Context) (busy bool) {
 	ctx = logging.AddAttrs(ctx, "job", j.ID, "target", j.Target, "author", j.Author)
 	log := logging.Get(ctx)
 	log.Info("dispatch: claimed job", "project_path", j.ProjectPath, "ref", j.Ref,
-		"source_branch", j.SourceBranch, "target_branch", j.TargetBranch)
+		"source_branch", j.SourceBranch, "target_branch", j.TargetBranch, "from_fork", j.FromFork)
 	start := time.Now()
 
 	jobCtx, cancelJob := context.WithTimeout(ctx, d.maxJobDuration)

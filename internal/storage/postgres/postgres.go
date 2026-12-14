@@ -218,6 +218,7 @@ func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, d
 				Ref:          j.Ref,
 				SourceBranch: j.SourceBranch,
 				TargetBranch: j.TargetBranch,
+				FromFork:     j.FromFork,
 			})
 
 			switch {
@@ -639,5 +640,6 @@ func decodeJob(r sqlcdb.Job) (job.Job, error) {
 		Ref:          r.Ref,
 		SourceBranch: r.SourceBranch,
 		TargetBranch: r.TargetBranch,
+		FromFork:     r.FromFork,
 	}, nil
 }

@@ -38,7 +38,7 @@ func tokenCannotReadAskersHiddenProject(ctx context.Context, s *stack.Stack) err
 		return err
 	}
 
-	token, client, err := s.CreateJobToken(ctx, home, asker)
+	token, client, err := s.CreateJobToken(ctx, home, asker, true)
 	if err != nil {
 		return err
 	}

@@ -9,10 +9,10 @@ SELECT EXISTS (SELECT 1 FROM job_messages WHERE delivery_id = $1);
 -- means another active job exists: fall back to LockActiveJob.
 INSERT INTO jobs (
     project_id, target_kind, target_iid, author, project_path,
-    clone_url, ref, source_branch, target_branch
+    clone_url, ref, source_branch, target_branch, from_fork
 ) VALUES (
     $1, $2, $3, $4, $5,
-    $6, $7, $8, $9
+    $6, $7, $8, $9, $10
 )
 ON CONFLICT (project_id, target_kind, target_iid, author)
     WHERE status IN ('queued', 'running')
@@ -59,10 +59,10 @@ SELECT count(*) FROM job_messages WHERE job_id = $1 AND delivered_at IS NULL;
 -- keeps the expired job's created_at, so it keeps its place in the queue.
 INSERT INTO jobs (
     project_id, target_kind, target_iid, author, project_path,
-    clone_url, ref, source_branch, target_branch, created_at
+    clone_url, ref, source_branch, target_branch, from_fork, created_at
 )
 SELECT project_id, target_kind, target_iid, author, project_path,
-       clone_url, ref, source_branch, target_branch, created_at
+       clone_url, ref, source_branch, target_branch, from_fork, created_at
 FROM jobs WHERE jobs.id = $1
 RETURNING id;
 

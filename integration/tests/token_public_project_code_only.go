@@ -50,7 +50,7 @@ func tokenPublicProjectCodeOnly(ctx context.Context, s *stack.Stack) error {
 		return fmt.Errorf("create the confidential issue: %w", err)
 	}
 
-	token, client, err := s.CreateJobToken(ctx, home, asker)
+	token, client, err := s.CreateJobToken(ctx, home, asker, true)
 	if err != nil {
 		return err
 	}

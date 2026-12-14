@@ -36,6 +36,7 @@ go_library(
         "migrations/00002_job_author.sql",
         "migrations/00003_message_diff_line.sql",
         "migrations/00004_claude_token.sql",
+        "migrations/00005_job_from_fork.sql",
     ],
     importpath = "github.com/ansg191/claude-copilot/internal/storage/postgres",
     visibility = ["//:__subpackages__"],

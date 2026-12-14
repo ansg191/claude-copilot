@@ -11,6 +11,7 @@ go_library(
         "edited_note_does_not_trigger.go",
         "fix_from_review_thread.go",
         "follow_up_joins_job.go",
+        "fork_token_cannot_push.go",
         "group_developer_can_trigger.go",
         "guest_cannot_trigger.go",
         "helpers.go",

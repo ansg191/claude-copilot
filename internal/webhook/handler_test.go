@@ -61,7 +61,7 @@ func (f *fakeChecker) CanTrigger(_ context.Context, projectID int64, username st
 func notePayload(noteableType, author, note string) string {
 	extra := `"issue":{"id":92,"iid":17}`
 	if noteableType == "MergeRequest" {
-		extra = `"merge_request":{"id":7,"iid":3,"source_branch":"feat","target_branch":"main"}`
+		extra = `"merge_request":{"id":7,"iid":3,"source_project_id":5,"target_project_id":5,"source_branch":"feat","target_branch":"main"}`
 	}
 	return `{"object_kind":"note","event_type":"note","user":{"id":1,"username":"` + author + `"},` +
 		`"project_id":5,"project":{"id":5,"path_with_namespace":"grp/proj","git_http_url":"http://example.com/grp/proj.git","default_branch":"main"},` +
@@ -78,7 +78,7 @@ func issuePayload(author string) string {
 
 func mergeRequestPayload(author string) string {
 	return `{"object_kind":"merge_request","event_type":"merge_request","user":{"username":"` + author + `"},"project":` + projectJSON + `,` +
-		`"object_attributes":{"iid":42,"state":"opened","action":"update","source_branch":"feat","target_branch":"main"},` +
+		`"object_attributes":{"iid":42,"state":"opened","action":"update","source_project_id":5,"target_project_id":5,"source_branch":"feat","target_branch":"main"},` +
 		`"changes":{"reviewers":{"previous":[],"current":[{"username":"claude"}]}}}`
 }
 

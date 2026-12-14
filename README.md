@@ -477,6 +477,13 @@ request comments). The list is `projectPermissions` in
 `internal/gitlabadmin/token.go`. The bot's membership and role in the project
 still limit what it can do.
 
+On a merge request from a fork, the job token has no `push_code`. The MR's
+branch lives in the fork, and pushing it to the project would bring outside
+code into a project branch, where it would also run the project's CI with
+its variables and runners. So the bot only reviews and comments there; the
+author applies changes in their fork. An MR counts as from a fork unless
+GitLab's event gives the same source and target project.
+
 In another project where the bot is a Reporter or above, the token may also
 read (`internal/gitlabadmin/readaccess.go`):
 

@@ -5,9 +5,17 @@ You have been asked to work on a GitLab merge request.
 Target:
 - Project: {{quote .Job.ProjectPath}} (project ID {{.Job.Target.ProjectID}})
 - Merge request: !{{.Job.Target.IID}}
+{{- if .Job.FromFork}}
+- Source branch: {{quote .Job.SourceBranch}} in a fork, not in this project.
+  The checkout is a detached HEAD at the merge request's head. You cannot
+  push: do not push any branch, and do not open a merge request. Review and
+  comment only; if a change is needed, describe it or suggest it in a
+  comment for the author to apply in their fork.
+{{- else}}
 - Source branch: {{quote .Job.SourceBranch}}. The checkout is on a local
   branch of that name at the merge request's head; push fixes to it with:
   git push origin <source branch>
+{{- end}}
 - Target branch: {{quote .Job.TargetBranch}}, fetched as
   origin/<target branch>; it is the diff base for review.
 {{- else -}}

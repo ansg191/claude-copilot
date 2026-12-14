@@ -97,6 +97,25 @@ func TestBuildPromptMR(t *testing.T) {
 	}
 }
 
+func TestBuildPromptForkMR(t *testing.T) {
+	j := makeMRJob()
+	j.FromFork = true
+	p := buildPrompt(j, []job.Message{{Reason: job.ReasonReviewRequested, Author: "bob"}})
+	for _, want := range []string{
+		`Source branch: "feature/x" in a fork`,
+		"detached HEAD",
+		"do not push any branch",
+		"Review and\n  comment only",
+	} {
+		if !strings.Contains(p, want) {
+			t.Errorf("prompt missing %q", want)
+		}
+	}
+	if strings.Contains(p, "git push origin") {
+		t.Error("fork prompt tells the agent to push")
+	}
+}
+
 func TestBuildPromptIssue(t *testing.T) {
 	p := buildPrompt(makeIssueJob(), []job.Message{{Reason: job.ReasonAssigned, Author: "dave"}})
 	for _, want := range []string{

@@ -36,6 +36,7 @@ var All = []Test{
 	// What a job token can do.
 	testTokenWritesJobProject,
 	testTokenCannotWriteOtherProject,
+	testForkTokenCannotPush,
 	testTokenReadsSharedPrivateProject,
 	testTokenCannotReadAskersHiddenProject,
 	testTokenPublicProjectCodeOnly,

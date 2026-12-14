@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
@@ -12,11 +13,11 @@ import (
 )
 
 // projectPermissions are the fine-grained permissions a job token has in the
-// job's project: git clone and push (download_code, push_code), plus what the
-// GitLab MCP tools check. Other projects get at most read access (see
-// readaccess.go).
+// job's project: git clone (download_code), plus what the GitLab MCP tools
+// check. A job that may push also gets push_code. Other projects get at most
+// read access (see readaccess.go).
 var projectPermissions = []string{
-	"download_code", "push_code",
+	"download_code",
 	"read_project", "read_repository", "read_code", "read_commit", "read_branch", "read_label",
 	"read_work_item", "create_work_item", "update_work_item",
 	"read_merge_request", "create_merge_request", "update_merge_request",
@@ -33,9 +34,11 @@ type Token struct {
 // for a job in project projectID that the user named asker started. With git
 // and the GitLab MCP server, the token can work in project projectID, and
 // read the other projects that both the bot and asker can read (see
-// findReadableProjects). Revoke it with RevokeToken when the job ends; if
+// findReadableProjects). Only if canPush may it push to project projectID;
+// jobs on merge requests from forks must not, or they would push the fork's
+// code into the project. Revoke it with RevokeToken when the job ends; if
 // that fails, it still expires on its own (see makeExpiryDate).
-func (c *Client) CreateJobToken(ctx context.Context, name string, projectID int64, asker string) (Token, error) {
+func (c *Client) CreateJobToken(ctx context.Context, name string, projectID int64, asker string, canPush bool) (Token, error) {
 	bot, err := c.findUser(ctx, c.botUsername)
 	if err != nil {
 		return Token{}, err
@@ -58,7 +61,11 @@ func (c *Client) CreateJobToken(ctx context.Context, name string, projectID int6
 	if err != nil {
 		return Token{}, err
 	}
-	logging.Get(ctx).Info("gitlabadmin: creating job token", "name", name, "project", projectID, "asker", asker,
+	permissions := slices.Clone(projectPermissions)
+	if canPush {
+		permissions = append(permissions, "push_code")
+	}
+	logging.Get(ctx).Info("gitlabadmin: creating job token", "name", name, "project", projectID, "asker", asker, "can_push", canPush,
 		"bot_user_id", bot.ID, "asker_user_id", askerUser.ID,
 		"read_projects", readable.full, "code_read_projects", readable.codeOnly)
 
@@ -75,7 +82,7 @@ func (c *Client) CreateJobToken(ctx context.Context, name string, projectID int6
 			{
 				Access:      new(gitlab.GranularScopeAccessSelectedMemberships),
 				ProjectIDs:  []int64{projectID},
-				Permissions: projectPermissions,
+				Permissions: permissions,
 			},
 		},
 	}

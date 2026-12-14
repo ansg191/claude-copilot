@@ -41,9 +41,10 @@ type Options struct {
 // TokenIssuer gives each job a GitLab token of the bot, for both git and the
 // GitLab MCP server. *gitlabadmin.Client satisfies it.
 type TokenIssuer interface {
-	// CreateJobToken creates a token that can work in project projectID and
+	// CreateJobToken creates a token that can work in project projectID, and
+	// push there only if canPush, and
 	// read the other projects both the bot and the user named asker can read.
-	CreateJobToken(ctx context.Context, name string, projectID int64, asker string) (gitlabadmin.Token, error)
+	CreateJobToken(ctx context.Context, name string, projectID int64, asker string, canPush bool) (gitlabadmin.Token, error)
 	RevokeToken(ctx context.Context, id int64) error
 }
 
@@ -104,7 +105,8 @@ const (
 //     It can work in j's project and only read others: those both the bot
 //     and j.Author can read (gitlabadmin.CreateJobToken). It is the only
 //     GitLab credential the sandbox ever gets, so the agent cannot change
-//     any other project, nor read one j.Author cannot.
+//     any other project, nor read one j.Author cannot. A job on an MR from a
+//     fork (j.FromFork) gets a token that cannot push.
 //  3. Create a sandbox with the secrets GITLAB_TOKEN, plus Claude Code's
 //     credentials (see makeSecrets), then defer Destroy. Every process in
 //     the sandbox gets them as env.
@@ -140,7 +142,7 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 	}
 
 	start := time.Now()
-	token, err := r.tokens.CreateJobToken(ctx, "claude-copilot-job-"+strconv.FormatInt(j.ID, 10), j.Target.ProjectID, j.Author)
+	token, err := r.tokens.CreateJobToken(ctx, "claude-copilot-job-"+strconv.FormatInt(j.ID, 10), j.Target.ProjectID, j.Author, !j.FromFork)
 	if err != nil {
 		return job.Outcome{}, fmt.Errorf("runner: create token: %w", err)
 	}
@@ -370,14 +372,15 @@ func makeOutcome(res agent.Result, secrets ...string) job.Outcome {
 // also fetches j.TargetBranch, the diff base. It configures a git credential
 // helper (username oauth2, password read from $GITLAB_TOKEN at call time;
 // nothing written to .git/config), so the agent can push (to j.SourceBranch
-// for MRs). GITLAB_TOKEN comes from the sandbox's secrets; token is its
+// for MRs, unless j.FromFork). GITLAB_TOKEN comes from the sandbox's secrets; token is its
 // value, only to redact it from git's errors.
 //
 // The repo goes into repoDir, never the sandbox workdir itself. The helper
 // is passed as GIT_CONFIG_* env vars (see makeGitEnv), which the agent gets
 // too. For MRs the checkout is a local branch named j.SourceBranch (with no
-// upstream) at the MR head, or a detached HEAD if SourceBranch is empty; for
-// issues it is the default branch tracking origin.
+// upstream) at the MR head, or a detached HEAD if SourceBranch is empty or
+// the MR is from a fork (whose branch is not origin's); for issues it is the
+// default branch tracking origin.
 func cloneRepo(ctx context.Context, sb sandbox.Sandbox, j job.Job, token string) error {
 	if j.CloneURL == "" || j.Ref == "" {
 		return errors.New("runner: clone: job has no clone URL or ref")
@@ -445,7 +448,7 @@ func cloneRepo(ctx context.Context, sb sandbox.Sandbox, j job.Job, token string)
 		if err := git(repoDir, append([]string{"fetch", "-q", "origin"}, refspecs...)...); err != nil {
 			return err
 		}
-		if j.SourceBranch == "" {
+		if j.SourceBranch == "" || j.FromFork {
 			return git(repoDir, "checkout", "-q", "--detach", mrHeadRef, "--")
 		}
 		return git(repoDir, "checkout", "-q", "--no-track", "-B", j.SourceBranch, mrHeadRef, "--")

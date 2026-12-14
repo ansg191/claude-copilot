@@ -40,7 +40,7 @@ func tokenCannotWriteOtherProject(ctx context.Context, s *stack.Stack) error {
 		return err
 	}
 
-	token, client, err := s.CreateJobToken(ctx, home, s.Root)
+	token, client, err := s.CreateJobToken(ctx, home, s.Root, true)
 	if err != nil {
 		return err
 	}

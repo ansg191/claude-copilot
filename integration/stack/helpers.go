@@ -169,9 +169,10 @@ func (s *Stack) CreateMergeRequest(ctx context.Context, project *gitlab.Project,
 }
 
 // CreateJobToken creates the token the bot gets for a job in project that
-// asker started, and a GitLab client that uses it.
-func (s *Stack) CreateJobToken(ctx context.Context, project *gitlab.Project, asker *gitlab.User) (gitlabadmin.Token, *gitlab.Client, error) {
-	token, err := s.Orchestrator.CreateJobToken(ctx, "integration-"+project.Path, project.ID, asker.Username)
+// asker started, and a GitLab client that uses it. canPush is false for a
+// job on a merge request from a fork.
+func (s *Stack) CreateJobToken(ctx context.Context, project *gitlab.Project, asker *gitlab.User, canPush bool) (gitlabadmin.Token, *gitlab.Client, error) {
+	token, err := s.Orchestrator.CreateJobToken(ctx, "integration-"+project.Path, project.ID, asker.Username, canPush)
 	if err != nil {
 		return gitlabadmin.Token{}, nil, fmt.Errorf("create job token: %w", err)
 	}
