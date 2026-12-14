@@ -199,11 +199,18 @@ var asRoot = testcontainers.WithConfigModifier(func(c *container.Config) {
 	c.User = "0"
 })
 
+// asHostUser runs a container as the user running the tests, so that on
+// Linux the files it writes to dir belong to that user, who can read them.
+// (Docker on macOS gives the host user every file in a mount anyway.)
+var asHostUser = testcontainers.WithConfigModifier(func(c *container.Config) {
+	c.User = fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())
+})
+
 // generateCerts writes the gateway's TLS certificates (valid for
 // 127.0.0.1) and the keys it signs sandbox tokens with to dir/tls.
 func generateCerts(ctx context.Context, dir string) error {
 	ctr, err := testcontainers.Run(ctx, gatewayImage,
-		asRoot,
+		asHostUser,
 		bindDir(dir),
 		testcontainers.WithEntrypoint("/usr/local/bin/openshell-gateway"),
 		testcontainers.WithCmd("generate-certs", "--output-dir", filepath.Join(dir, "tls")),
