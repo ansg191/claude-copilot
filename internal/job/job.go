@@ -107,8 +107,8 @@ type Message struct {
 	DiscussionID string    // mentions: thread to answer in
 	DiffLine     *DiffLine // mentions in a thread on an MR's diff; nil otherwise
 	// PipelineID is the failed pipeline of a ReasonPipelineFailed message, 0
-	// otherwise. A message that has one always starts a new job: another
-	// failure of the same merge request means the previous fix did not work.
+	// otherwise. The webhook handler counts the jobs that have one to enforce
+	// the retry cap (gitlabadmin.MaxFixAttempts).
 	PipelineID int64
 }
 

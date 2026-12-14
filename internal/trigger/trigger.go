@@ -40,7 +40,8 @@ import (
 //     or 0 for a branch pipeline.
 //   - An empty botUsername never matches.
 //   - Any other type, or an event authored by botUsername (no self-loops),
-//     yields ok=false.
+//     yields ok=false. Pipeline events are the exception: they address the
+//     bot precisely because the bot ran the pipeline.
 //   - Ref is the project's default branch on issues and
 //     refs/merge-requests/<iid>/head on MRs; SourceBranch and TargetBranch
 //     come from the MR attributes. FromFork is set when the MR's source
