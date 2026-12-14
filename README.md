@@ -151,8 +151,9 @@ the pool named by `SANDBOX_K8S_WARM_POOL`, runs git and Claude Code in the
 claimed pod through
 [sandboxd](https://github.com/kubernetes-sigs/agent-sandbox/blob/main/packages/sandboxd/USER_GUIDE.md),
 agent-sandbox's runtime daemon, and deletes the claim when the job ends.
-The job's secrets (its GitLab token and the Anthropic key) go to each
-process over sandboxd's API, never into the template or the claim.
+The job's secrets (its GitLab token, and the Anthropic key or, with the
+[Claude proxy](#claude-proxy), the job's token for it) go to each process
+over sandboxd's API, never into the template or the claim.
 
 sandboxd must be the pod's main process, and processes run in its
 container. Either build your image `FROM registry.k8s.io/agent-sandbox/sandboxd:v1.0.14`
@@ -272,10 +273,11 @@ Without a `networkPolicy` in the template, the controller applies a default
 one: sandboxes reach only the public internet, through public DNS servers.
 Private addresses, the cloud metadata endpoint and cluster DNS are blocked,
 and only the sandbox-router may connect in; a port-forward is not affected.
-That also blocks a GitLab on a private network, and claude-copilot in the
-in-cluster modes. A `networkPolicy` of your own replaces the default, DNS
-included. Leave out `ingress` if you use `port-forward`, which needs no
-ingress rule. For example:
+That also blocks a GitLab on a private network, claude-copilot in the
+in-cluster modes, and the [Claude proxy](#claude-proxy). A `networkPolicy`
+of your own replaces the default, DNS included. Leave out `ingress` if you
+use `port-forward`, which needs no ingress rule, and the proxy rule if you
+don't use the proxy. For example:
 
 ```yaml
 spec:
@@ -290,6 +292,10 @@ spec:
       - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
         podSelector: {matchLabels: {k8s-app: kube-dns}}
       ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    - to:  # claude-copilot's Claude proxy
+      - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: claude-copilot}}
+        podSelector: {matchLabels: {app: claude-copilot}}
+      ports: [{protocol: TCP, port: 8081}]
     - to:  # your GitLab
       - ipBlock: {cidr: 10.0.12.0/24}
     - to:  # the public internet
@@ -486,6 +492,70 @@ bot reads may end up in a reply there: a job in a public project reads only
 public projects, and one in an internal project reads internal and public
 ones. git can also clone public projects without the token, as anyone can.
 
+### Claude proxy
+
+Claude Code's credential (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`)
+never expires, so a prompt-injected agent that reads it from its env could
+use it for good. The Claude proxy keeps it out of the sandbox. Set
+`CLAUDE_PROXY_URL` to turn it on.
+
+For each job, claude-copilot makes a random token and gives the sandbox that
+token in place of the real credential, under the same env var. It also sets
+`ANTHROPIC_BASE_URL` to `CLAUDE_PROXY_URL`, so Claude Code sends its API
+requests to the proxy. The proxy checks the token, swaps in the real
+credential, and forwards the request to `api.anthropic.com`, passing
+everything else through unchanged. It forwards only `/v1/messages` and
+`/v1/messages/count_tokens`.
+
+The token's SHA-256 is stored with its job in Postgres, so any replica of
+claude-copilot accepts it, and a restart does not lose it. The proxy accepts
+a token only while its job's lease is live: the job is running and its
+worker sent a heartbeat within `LEASE_TIMEOUT`. So a leaked token stops
+working once the job ends, or soon after its worker dies.
+
+The proxy listens on `CLAUDE_PROXY_ADDR` (default `:8081`), apart from
+webhooks. `CLAUDE_PROXY_URL` is its URL as sandboxes reach it: for the local
+sandbox, `http://127.0.0.1:8081`; for the docker sandbox,
+`http://host.docker.internal:8081`. The sandbox also gets
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, so the proxy is the only place
+Claude Code calls.
+
+For the k8s sandbox, sandbox pods must reach claude-copilot, so run it in the
+cluster, whichever `SANDBOX_K8S_CONNECTIVITY` you use. Put a Service in front
+of it and set `CLAUDE_PROXY_URL` to
+`http://claude-proxy.claude-copilot.svc.cluster.local:8081`:
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata: {name: claude-proxy, namespace: claude-copilot}
+spec:
+  selector: {app: claude-copilot}
+  ports: [{name: claude-proxy, port: 8081}]
+---
+# Only sandbox pods may reach the proxy. Once a policy selects claude-copilot's
+# pods, all other traffic to them is refused, so webhooks need a rule too.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: claude-copilot, namespace: claude-copilot}
+spec:
+  podSelector: {matchLabels: {app: claude-copilot}}
+  policyTypes: [Ingress]
+  ingress:
+  - from:  # sandbox pods, in SANDBOX_K8S_NAMESPACE
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: sandboxes}}
+    ports: [{protocol: TCP, port: 8081}]
+  - ports: [{protocol: TCP, port: 8080}]  # webhooks, from GitLab
+```
+
+The sandbox pods' own `networkPolicy` must let them reach the proxy and
+cluster DNS too (see [Kubernetes sandbox](#kubernetes-sandbox)). With the
+proxy, they no longer need the public internet to reach Anthropic.
+
+The openshell sandbox does not need the proxy, since its gateway keeps the
+credential out of the sandbox already, and claude-copilot refuses to start
+with both.
+
 ### Who can trigger the bot
 
 Only project members with at least the Developer role, directly or through a
@@ -535,6 +605,9 @@ with the permissions of its bot account. Before deploying it:
 - Give the bot account the least access it needs. Don't make it an
   owner or admin. Each job's token can change only the job's project, but
   inside it the bot can do whatever its role allows.
+- Set `CLAUDE_PROXY_URL`, unless you use the openshell sandbox, so the
+  sandbox never sees your Anthropic credential (see
+  [Claude proxy](#claude-proxy)).
 - Keep `GITLAB_ADMIN_TOKEN` to claude-copilot itself. The docker, k8s and
   openshell sandboxes never see it; the local sandbox (`SANDBOX_KIND=local`) is not isolated from the
   host, so use it only for development.

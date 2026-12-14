@@ -88,6 +88,7 @@ services:
       SANDBOX_KIND: docker
     ports:
       - "8080:8080" # webhooks, at http://host.docker.internal:8080/ from GitLab
+      - "8081:8081" # Claude proxy, at http://host.docker.internal:8081 from sandboxes
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     extra_hosts:

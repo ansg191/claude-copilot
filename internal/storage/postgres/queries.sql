@@ -116,3 +116,14 @@ WHERE id = $1 AND status IN ('running', 'finishing');
 -- name: ConsumeUndelivered :exec
 UPDATE job_messages SET delivered_at = now()
 WHERE job_id = $1 AND delivered_at IS NULL;
+
+-- name: SetClaudeToken :execrows
+UPDATE jobs SET claude_token_sha256 = $2
+WHERE id = $1 AND status = 'running';
+
+-- name: FindClaudeTokenJob :one
+-- Only a job with a live lease: running or finishing, with a fresh heartbeat.
+SELECT id FROM jobs
+WHERE claude_token_sha256 = $1
+  AND status IN ('running', 'finishing')
+  AND heartbeat_at >= now() - sqlc.arg(lease_timeout)::interval;

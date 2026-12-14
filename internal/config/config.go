@@ -20,6 +20,8 @@ type Config struct {
 	BotUsername      string        // BOT_USERNAME, without "@"
 	AnthropicAPIKey  string        // ANTHROPIC_API_KEY
 	ClaudeOAuthToken string        // CLAUDE_CODE_OAUTH_TOKEN: from `claude setup-token`, used in place of ANTHROPIC_API_KEY
+	ClaudeProxyURL   string        // CLAUDE_PROXY_URL, default none (no proxy): the Claude proxy's URL as sandboxes reach it
+	ClaudeProxyAddr  string        // CLAUDE_PROXY_ADDR, default ":8081": where the Claude proxy listens
 	Model            string        // CLAUDE_MODEL
 	MaxTurns         int           // CLAUDE_MAX_TURNS, default 50
 	ClaudeCommand    []string      // CLAUDE_COMMAND, default {"claude"}
@@ -46,6 +48,8 @@ func Load() (Config, error) {
 		BotUsername:      os.Getenv("BOT_USERNAME"),
 		AnthropicAPIKey:  os.Getenv("ANTHROPIC_API_KEY"),
 		ClaudeOAuthToken: os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"),
+		ClaudeProxyURL:   os.Getenv("CLAUDE_PROXY_URL"),
+		ClaudeProxyAddr:  getEnvDefault("CLAUDE_PROXY_ADDR", ":8081"),
 		Model:            os.Getenv("CLAUDE_MODEL"),
 		MaxTurns:         getEnvInt("CLAUDE_MAX_TURNS", 50),
 		ClaudeCommand:    claudeCommand(os.Getenv("CLAUDE_COMMAND")),

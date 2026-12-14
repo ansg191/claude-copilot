@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/ansg191/claude-copilot/internal/agent"
+	"github.com/ansg191/claude-copilot/internal/claudeproxy"
 	"github.com/ansg191/claude-copilot/internal/config"
 	"github.com/ansg191/claude-copilot/internal/dispatch"
 	"github.com/ansg191/claude-copilot/internal/gitlabadmin"
@@ -65,12 +68,24 @@ func main() {
 	if err != nil {
 		exitWithError("create GitLab admin client", err)
 	}
-	run := runner.NewRunner(sandboxes, claude, store, admin, runner.Options{
+	opts := runner.Options{
 		GitLabMCPURL:     cfg.GitLabMCPURL,
 		AnthropicAPIKey:  cfg.AnthropicAPIKey,
 		ClaudeOAuthToken: cfg.ClaudeOAuthToken,
 		BotUsername:      cfg.BotUsername,
-	})
+	}
+	var proxySrv *http.Server
+	if cfg.ClaudeProxyURL != "" {
+		if cfg.SandboxKind == "openshell" {
+			exitWithError("start Claude proxy", errors.New("CLAUDE_PROXY_URL does not work with the openshell sandbox, which keeps the credentials out of the sandbox itself"))
+		}
+		proxy := claudeproxy.NewProxy(anthropicURL, cfg.AnthropicAPIKey, cfg.ClaudeOAuthToken, store)
+		opts.ClaudeProxy = proxy
+		opts.ClaudeProxyURL = cfg.ClaudeProxyURL
+		proxySrv = &http.Server{Addr: cfg.ClaudeProxyAddr, Handler: proxy, ReadHeaderTimeout: 30 * time.Second}
+		go serveClaudeProxy(proxySrv)
+	}
+	run := runner.NewRunner(sandboxes, claude, store, admin, opts)
 
 	dispatcher := dispatch.NewDispatcher(store, run, cfg.Workers, cfg.PollInterval, cfg.LeaseTimeout, cfg.MaxJobDuration)
 	dispatcher.Start(ctx)
@@ -94,7 +109,23 @@ func main() {
 	}
 	// Let in-flight jobs record their outcome before exiting.
 	dispatcher.Wait()
+	// Jobs use the Claude proxy until they end, so it stops last.
+	if proxySrv != nil {
+		_ = proxySrv.Shutdown(context.Background())
+	}
 	slog.Info("stopped")
+}
+
+// anthropicURL is where the Claude proxy forwards requests.
+var anthropicURL = &url.URL{Scheme: "https", Host: "api.anthropic.com"}
+
+// serveClaudeProxy serves the Claude proxy until srv is shut down. If it
+// cannot listen, the service exits: jobs would fail without it.
+func serveClaudeProxy(srv *http.Server) {
+	slog.Info("listening for Claude Code API requests", "addr", srv.Addr)
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		exitWithError("serve Claude proxy", err)
+	}
 }
 
 // exitWithError logs msg and err, then exits with status 1.
@@ -123,6 +154,8 @@ func logConfig(cfg config.Config) {
 		"has_webhook_secret", cfg.WebhookSecret != "",
 		"has_anthropic_api_key", cfg.AnthropicAPIKey != "",
 		"has_claude_oauth_token", cfg.ClaudeOAuthToken != "",
+		"claude_proxy_url", cfg.ClaudeProxyURL,
+		"claude_proxy_addr", cfg.ClaudeProxyAddr,
 	)
 	if cfg.WebhookSecret == "" {
 		slog.Warn("WEBHOOK_SECRET is not set: every webhook will be rejected")

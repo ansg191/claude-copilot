@@ -599,6 +599,78 @@ func TestHeartbeat(t *testing.T) {
 	}
 }
 
+// findClaudeTokenJob returns the job FindClaudeTokenJob finds for sha256,
+// or 0 if it finds none.
+func findClaudeTokenJob(t *testing.T, s *Store, sha256 []byte) int64 {
+	t.Helper()
+	jobID, found, err := s.FindClaudeTokenJob(context.Background(), sha256)
+	if err != nil {
+		t.Fatalf("FindClaudeTokenJob: %v", err)
+	}
+	if !found {
+		return 0
+	}
+	return jobID
+}
+
+func TestClaudeTokenLivesWithTheJob(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	sha := []byte("hash-of-token-one")
+
+	queued := submitMessage(t, s, 1, "m1", "")
+	if err := s.SetClaudeToken(ctx, queued.JobID, sha); !errors.Is(err, storage.ErrLeaseLost) {
+		t.Errorf("SetClaudeToken(queued) = %v; want ErrLeaseLost", err)
+	}
+
+	j := claimJob(t, s)
+	if err := s.SetClaudeToken(ctx, j.ID, sha); err != nil {
+		t.Fatalf("SetClaudeToken(running): %v", err)
+	}
+	if got := findClaudeTokenJob(t, s, sha); got != j.ID {
+		t.Errorf("running: found job %d; want %d", got, j.ID)
+	}
+	if got := findClaudeTokenJob(t, s, []byte("some other hash")); got != 0 {
+		t.Errorf("other hash: found job %d; want none", got)
+	}
+
+	takeMessages(t, s, j.ID)
+	if _, closed := takeMessages(t, s, j.ID); !closed {
+		t.Fatal("NextMessages did not close")
+	}
+	if got := findClaudeTokenJob(t, s, sha); got != j.ID {
+		t.Errorf("finishing: found job %d; want %d", got, j.ID)
+	}
+
+	if err := s.FinishJob(ctx, j.ID, job.Outcome{Status: job.StatusDone}); err != nil {
+		t.Fatalf("FinishJob: %v", err)
+	}
+	if got := findClaudeTokenJob(t, s, sha); got != 0 {
+		t.Errorf("done: found job %d; want none", got)
+	}
+}
+
+// TestClaudeTokenDiesWithTheLease checks that a token stops working once its
+// worker stops sending heartbeats, before any sweep expires the job.
+func TestClaudeTokenDiesWithTheLease(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	sha := []byte("hash-of-token-two")
+
+	submitMessage(t, s, 1, "m1", "")
+	j := claimJob(t, s)
+	if err := s.SetClaudeToken(ctx, j.ID, sha); err != nil {
+		t.Fatalf("SetClaudeToken: %v", err)
+	}
+	backdateHeartbeat(t, s, j.ID)
+	if got := findClaudeTokenJob(t, s, sha); got != 0 {
+		t.Errorf("stale lease: found job %d; want none", got)
+	}
+	if st := queryJobStatus(t, s, j.ID); st != "running" {
+		t.Errorf("status = %q; want running (not yet swept)", st)
+	}
+}
+
 func TestNextMessages(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()

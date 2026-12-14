@@ -30,6 +30,12 @@ type Options struct {
 	AnthropicAPIKey  string
 	ClaudeOAuthToken string // CLAUDE_CODE_OAUTH_TOKEN, used in place of AnthropicAPIKey
 	BotUsername      string
+
+	// ClaudeProxy, if set, keeps the Anthropic credentials out of the
+	// sandbox: each job gets its own token for the proxy instead.
+	ClaudeProxy ClaudeProxy
+	// ClaudeProxyURL is the proxy's URL as the sandbox reaches it.
+	ClaudeProxyURL string
 }
 
 // TokenIssuer gives each job a GitLab token of the bot, for both git and the
@@ -39,6 +45,16 @@ type TokenIssuer interface {
 	// read the other projects both the bot and the user named asker can read.
 	CreateJobToken(ctx context.Context, name string, projectID int64, asker string) (gitlabadmin.Token, error)
 	RevokeToken(ctx context.Context, id int64) error
+}
+
+// ClaudeProxy forwards Claude Code's API requests to Anthropic, swapping
+// each job's token for the real credential. *claudeproxy.Proxy satisfies it.
+type ClaudeProxy interface {
+	// CreateToken creates a token for the running job jobID. It works until
+	// the job's lease ends, so it needs no revoking.
+	CreateToken(ctx context.Context, jobID int64) (string, error)
+	// CredentialEnv is the env var Claude Code reads the token from.
+	CredentialEnv() string
 }
 
 // Inbox is the part of storage the runner needs. storage.Store satisfies it.
@@ -82,20 +98,21 @@ const (
 )
 
 // RunJob does:
-//  1. Create the job's GitLab token for j.Author, then defer revoking it.
+//  1. With a Claude proxy, create the job's token for it. Without one, the
+//     sandbox gets the real Claude credentials.
+//  2. Create the job's GitLab token for j.Author, then defer revoking it.
 //     It can work in j's project and only read others: those both the bot
 //     and j.Author can read (gitlabadmin.CreateJobToken). It is the only
 //     GitLab credential the sandbox ever gets, so the agent cannot change
 //     any other project, nor read one j.Author cannot.
-//  2. Create a sandbox with the secrets GITLAB_TOKEN, plus
-//     ANTHROPIC_API_KEY and CLAUDE_CODE_OAUTH_TOKEN when set (see
-//     makeSecrets), then defer Destroy. Every process in the sandbox gets
-//     them as env.
-//  3. cloneRepo.
-//  4. msgs, closed := inbox.NextMessages. If closed, return done.
-//  5. sess := claude.Start with buildSystemPrompt, allowedTools and
+//  3. Create a sandbox with the secrets GITLAB_TOKEN, plus Claude Code's
+//     credentials (see makeSecrets), then defer Destroy. Every process in
+//     the sandbox gets them as env.
+//  4. cloneRepo.
+//  5. msgs, closed := inbox.NextMessages. If closed, return done.
+//  6. sess := claude.Start with buildSystemPrompt, allowedTools and
 //     buildMCPConfig; then sess.Send(buildPrompt(j, msgs)).
-//  6. Loop: res := sess.AwaitTurn; msgs, closed := inbox.NextMessages;
+//  7. Loop: res := sess.AwaitTurn; msgs, closed := inbox.NextMessages;
 //     if closed, sess.Close and return an Outcome built from res; otherwise
 //     sess.Send(buildFollowUp(msgs)).
 //
@@ -110,20 +127,25 @@ const (
 // Any error (token, sandbox, clone, agent, or NextMessages, including
 // storage.ErrLeaseLost) kills the session and is returned. A Close error
 // after the last turn is only logged: the turn's outcome stands. The sandbox
-// is destroyed and then the token revoked on every path, with a context
+// is destroyed and then the GitLab token revoked on every path, with a context
 // detached from ctx's cancellation. A failed revoke is only logged: the
 // token still expires on its own.
 //
 // Each step is logged with ctx's logger, with the job's token and the Claude
 // credentials hidden (logging.HideSecrets).
 func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
+	claudeToken, err := r.createClaudeToken(ctx, j.ID)
+	if err != nil {
+		return job.Outcome{}, fmt.Errorf("runner: create Claude token: %w", err)
+	}
+
 	start := time.Now()
 	token, err := r.tokens.CreateJobToken(ctx, "claude-copilot-job-"+strconv.FormatInt(j.ID, 10), j.Target.ProjectID, j.Author)
 	if err != nil {
 		return job.Outcome{}, fmt.Errorf("runner: create token: %w", err)
 	}
 	// Nothing logged for this job may show its secrets, whatever Claude does.
-	ctx = logging.HideSecrets(ctx, token.Value, r.opts.AnthropicAPIKey, r.opts.ClaudeOAuthToken)
+	ctx = logging.HideSecrets(ctx, token.Value, claudeToken, r.opts.AnthropicAPIKey, r.opts.ClaudeOAuthToken)
 	log := logging.Get(ctx)
 	log.Info("runner: created job token", "token_id", token.ID, "took", time.Since(start))
 
@@ -140,7 +162,7 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 	}()
 
 	start = time.Now()
-	sb, err := r.sandboxes.Create(ctx, sandbox.Spec{Secrets: r.makeSecrets(token.Value)})
+	sb, err := r.sandboxes.Create(ctx, sandbox.Spec{Secrets: r.makeSecrets(token.Value, claudeToken)})
 	if err != nil {
 		return job.Outcome{}, fmt.Errorf("runner: create sandbox: %w", err)
 	}
@@ -184,7 +206,7 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 		AppendSystemPrompt: buildSystemPrompt(r.opts.BotUsername),
 		AllowedTools:       allowedTools,
 		MCPConfig:          buildMCPConfig(r.opts.GitLabMCPURL),
-		Env:                makeGitEnv(nil, j.CloneURL, r.opts.BotUsername),
+		Env:                r.makeAgentEnv(j, claudeToken),
 	})
 	if err != nil {
 		return job.Outcome{}, fmt.Errorf("runner: %w", err)
@@ -214,7 +236,7 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 				log.Error("runner: close session", "err", err)
 			}
 			cancel()
-			return makeOutcome(res, r.opts.AnthropicAPIKey, r.opts.ClaudeOAuthToken, token.Value), nil
+			return makeOutcome(res, r.opts.AnthropicAPIKey, r.opts.ClaudeOAuthToken, token.Value, claudeToken), nil
 		}
 		if err != nil {
 			return job.Outcome{}, fmt.Errorf("runner: next messages: %w", err)
@@ -261,12 +283,40 @@ func logTurn(log *slog.Logger, turn int, res agent.Result, took time.Duration) {
 	log.Debug("runner: turn result", "result", logging.Shorten(res.Text, maxLoggedText))
 }
 
+// createClaudeToken returns a new token for the Claude proxy, or "" if
+// there is no proxy.
+func (r *Runner) createClaudeToken(ctx context.Context, jobID int64) (string, error) {
+	if r.opts.ClaudeProxy == nil {
+		return "", nil
+	}
+	return r.opts.ClaudeProxy.CreateToken(ctx, jobID)
+}
+
+// makeAgentEnv returns the env for Claude Code: git's settings, and the
+// Claude proxy's URL if the job has a token for it.
+func (r *Runner) makeAgentEnv(j job.Job, claudeToken string) map[string]string {
+	env := makeGitEnv(nil, j.CloneURL, r.opts.BotUsername)
+	if claudeToken != "" {
+		env["ANTHROPIC_BASE_URL"] = r.opts.ClaudeProxyURL
+		// Otherwise Claude Code also calls api.anthropic.com directly, for
+		// things a job does not need, and fails there with the job token.
+		env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+	}
+	return env
+}
+
 // makeSecrets returns the secrets for a job's sandbox: the job's GitLab
 // token, for git and the GitLab MCP server, and Claude Code's credentials.
-// Claude Code authenticates with whichever of these is set. An empty one is
-// left out rather than passed as "".
-func (r *Runner) makeSecrets(gitlabToken string) map[string]string {
+//
+// With a Claude proxy, Claude Code's only credential is the job's
+// claudeToken. Without one, it gets the real credentials and authenticates
+// with whichever is set. An empty one is left out rather than passed as "".
+func (r *Runner) makeSecrets(gitlabToken, claudeToken string) map[string]string {
 	secrets := map[string]string{"GITLAB_TOKEN": gitlabToken}
+	if claudeToken != "" {
+		secrets[r.opts.ClaudeProxy.CredentialEnv()] = claudeToken
+		return secrets
+	}
 	if r.opts.AnthropicAPIKey != "" {
 		secrets["ANTHROPIC_API_KEY"] = r.opts.AnthropicAPIKey
 	}

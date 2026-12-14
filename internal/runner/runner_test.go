@@ -932,6 +932,100 @@ func TestRunJobOmitsUnsetClaudeAuth(t *testing.T) {
 	}
 }
 
+// fakeClaudeProxy hands out the token testProxyToken, or fails with
+// createErr, and records which jobs it made tokens for.
+type fakeClaudeProxy struct {
+	createErr error
+
+	mu      sync.Mutex
+	created []int64
+}
+
+const testProxyToken = "sk-ant-api03-proxy-token-345"
+
+func (f *fakeClaudeProxy) CreateToken(_ context.Context, jobID int64) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.created = append(f.created, jobID)
+	if f.createErr != nil {
+		return "", f.createErr
+	}
+	return testProxyToken, nil
+}
+
+func (f *fakeClaudeProxy) CredentialEnv() string { return "ANTHROPIC_API_KEY" }
+
+func TestRunJobUsesClaudeProxy(t *testing.T) {
+	script := func(int, string) ([]string, claudeAction) {
+		return []string{makeResultLine("leaked "+testProxyToken, 1, false)}, actReply
+	}
+	h := makeHarness(t, script, inboxStep{msgs: []job.Message{mention("a", "x")}}, inboxStep{closed: true})
+	proxy := &fakeClaudeProxy{}
+	opts := testOpts
+	opts.ClaudeProxy = proxy
+	opts.ClaudeProxyURL = "http://proxy.example:8081"
+	h.runner = NewRunner(&fakeProvider{sb: h.sb}, agent.NewClaudeCode([]string{"claude"}, "", 0), h.inbox, h.tokens, opts)
+
+	j := makeIssueJob()
+	o, err := h.runJob(t, context.Background(), j)
+	if err != nil {
+		t.Fatalf("RunJob: %v", err)
+	}
+	proxy.mu.Lock()
+	if !slices.Equal(proxy.created, []int64{j.ID}) {
+		t.Errorf("created tokens for jobs %v, want [%d]", proxy.created, j.ID)
+	}
+	proxy.mu.Unlock()
+
+	// The sandbox gets the proxy's token, never the real credentials.
+	wantSecrets := map[string]string{"GITLAB_TOKEN": testGitLabToken, "ANTHROPIC_API_KEY": testProxyToken}
+	if !maps.Equal(h.sb.secrets, wantSecrets) {
+		t.Errorf("secrets = %v, want %v", h.sb.secrets, wantSecrets)
+	}
+	req, ok := h.sb.claudeReq()
+	if !ok {
+		t.Fatal("agent not started")
+	}
+	if got := req.Env["ANTHROPIC_BASE_URL"]; got != opts.ClaudeProxyURL {
+		t.Errorf("agent env ANTHROPIC_BASE_URL = %q, want %q", got, opts.ClaudeProxyURL)
+	}
+	if got := req.Env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]; got != "1" {
+		t.Errorf("agent env CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = %q, want 1", got)
+	}
+	if o.Summary != "leaked [REDACTED]" {
+		t.Errorf("Summary = %q, want the proxy token redacted", o.Summary)
+	}
+
+	h.sb.checkDestroyed(t)
+}
+
+func TestRunJobFailsWithoutClaudeToken(t *testing.T) {
+	h := makeHarness(t, replyEach)
+	opts := testOpts
+	opts.ClaudeProxy = &fakeClaudeProxy{createErr: storage.ErrLeaseLost}
+	opts.ClaudeProxyURL = "http://proxy.example:8081"
+	h.runner = NewRunner(&fakeProvider{sb: h.sb}, agent.NewClaudeCode([]string{"claude"}, "", 0), h.inbox, h.tokens, opts)
+
+	_, err := h.runJob(t, context.Background(), makeIssueJob())
+	if !errors.Is(err, storage.ErrLeaseLost) {
+		t.Errorf("RunJob err = %v, want ErrLeaseLost", err)
+	}
+	if len(h.tokens.created) != 0 || h.sb.secrets != nil {
+		t.Errorf("made a GitLab token (%v) or sandbox (%v) without a Claude token", h.tokens.created, h.sb.secrets)
+	}
+}
+
+func TestRunJobWithoutClaudeProxySetsNoBaseURL(t *testing.T) {
+	h := makeHarness(t, replyEach, inboxStep{msgs: []job.Message{mention("a", "x")}}, inboxStep{closed: true})
+	if _, err := h.runJob(t, context.Background(), makeIssueJob()); err != nil {
+		t.Fatalf("RunJob: %v", err)
+	}
+	req, _ := h.sb.claudeReq()
+	if v, ok := req.Env["ANTHROPIC_BASE_URL"]; ok {
+		t.Errorf("agent env ANTHROPIC_BASE_URL = %q, want it unset", v)
+	}
+}
+
 func TestRunJobRejectsCloneScheme(t *testing.T) {
 	for _, cloneURL := range []string{"ext::sh -c true", "fd::17", "git+ssh://host/p.git", "git://host/p.git", "foo://host/p.git", "ext::sh -c touch% /tmp/pwned"} {
 		h := makeHarness(t, replyEach)

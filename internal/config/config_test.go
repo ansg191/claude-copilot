@@ -9,7 +9,7 @@ import (
 var envVars = []string{
 	"LISTEN_ADDR", "DATABASE_URL", "GITLAB_URL", "GITLAB_ADMIN_TOKEN", "GITLAB_MCP_URL",
 	"WEBHOOK_SECRET", "BOT_USERNAME", "ANTHROPIC_API_KEY",
-	"CLAUDE_CODE_OAUTH_TOKEN",
+	"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_PROXY_URL", "CLAUDE_PROXY_ADDR",
 	"CLAUDE_MODEL", "CLAUDE_MAX_TURNS", "CLAUDE_COMMAND", "SANDBOX_KIND",
 	"WORKERS", "POLL_INTERVAL", "LEASE_TIMEOUT", "MAX_JOB_DURATION",
 	"LOG_LEVEL", "LOG_FORMAT",
@@ -45,16 +45,17 @@ func loadConfig(t *testing.T, env map[string]string) Config {
 func TestLoadDefaults(t *testing.T) {
 	got := loadConfig(t, nil)
 	want := Config{
-		ListenAddr:     ":8080",
-		MaxTurns:       50,
-		ClaudeCommand:  []string{"claude"},
-		SandboxKind:    "local",
-		Workers:        2,
-		PollInterval:   time.Second,
-		LeaseTimeout:   2 * time.Minute,
-		MaxJobDuration: time.Hour,
-		LogLevel:       "info",
-		LogFormat:      "text",
+		ListenAddr:      ":8080",
+		ClaudeProxyAddr: ":8081",
+		MaxTurns:        50,
+		ClaudeCommand:   []string{"claude"},
+		SandboxKind:     "local",
+		Workers:         2,
+		PollInterval:    time.Second,
+		LeaseTimeout:    2 * time.Minute,
+		MaxJobDuration:  time.Hour,
+		LogLevel:        "info",
+		LogFormat:       "text",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Load() = %+v, want %+v", got, want)
@@ -72,6 +73,8 @@ func TestLoadParsesEachVar(t *testing.T) {
 		"BOT_USERNAME":            "claude-bot",
 		"ANTHROPIC_API_KEY":       "key",
 		"CLAUDE_CODE_OAUTH_TOKEN": "oauth",
+		"CLAUDE_PROXY_URL":        "http://proxy:9001",
+		"CLAUDE_PROXY_ADDR":       ":9001",
 		"CLAUDE_MODEL":            "claude-opus-5-5",
 		"CLAUDE_MAX_TURNS":        "7",
 		"CLAUDE_COMMAND":          "npx claude",
@@ -93,6 +96,8 @@ func TestLoadParsesEachVar(t *testing.T) {
 		BotUsername:      "claude-bot",
 		AnthropicAPIKey:  "key",
 		ClaudeOAuthToken: "oauth",
+		ClaudeProxyURL:   "http://proxy:9001",
+		ClaudeProxyAddr:  ":9001",
 		Model:            "claude-opus-5-5",
 		MaxTurns:         7,
 		ClaudeCommand:    []string{"npx", "claude"},

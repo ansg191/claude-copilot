@@ -10,6 +10,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//internal/agent",
+        "//internal/claudeproxy",
         "//internal/config",
         "//internal/dispatch",
         "//internal/gitlabadmin",

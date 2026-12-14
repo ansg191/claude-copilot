@@ -479,6 +479,36 @@ func readInt8(n pgtype.Int8) *int64 {
 	return &n.Int64
 }
 
+// SetClaudeToken stores sha256, the hash of the job's Claude proxy token,
+// with the job. The job must be running, else ErrLeaseLost.
+func (s *Store) SetClaudeToken(ctx context.Context, jobID int64, sha256 []byte) error {
+	n, err := s.q.SetClaudeToken(ctx, sqlcdb.SetClaudeTokenParams{ID: jobID, ClaudeTokenSha256: sha256})
+	if err != nil {
+		return fmt.Errorf("postgres: set Claude token: %w", err)
+	}
+	if n == 0 {
+		return storage.ErrLeaseLost
+	}
+	return nil
+}
+
+// FindClaudeTokenJob returns the job whose Claude proxy token hashes to
+// sha256. found is false if there is no such job, or if its lease is no
+// longer live: it ended, or its worker stopped sending heartbeats.
+func (s *Store) FindClaudeTokenJob(ctx context.Context, sha256 []byte) (jobID int64, found bool, err error) {
+	jobID, err = s.q.FindClaudeTokenJob(ctx, sqlcdb.FindClaudeTokenJobParams{
+		ClaudeTokenSha256: sha256,
+		LeaseTimeout:      s.leaseTimeout,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("postgres: find Claude token job: %w", err)
+	}
+	return jobID, true, nil
+}
+
 // FinishJob rejects any status other than done or failed, so a job never
 // returns to the queue or looks alive. Then, in one transaction: the sqlc
 // FinishJob query (0 rows: ErrLeaseLost), then ConsumeUndelivered.

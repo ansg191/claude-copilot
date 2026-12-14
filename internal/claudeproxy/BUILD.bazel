@@ -1,0 +1,16 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "claudeproxy",
+    srcs = ["proxy.go"],
+    importpath = "github.com/ansg191/claude-copilot/internal/claudeproxy",
+    visibility = ["//:__subpackages__"],
+    deps = ["//internal/logging"],
+)
+
+go_test(
+    name = "claudeproxy_test",
+    size = "small",
+    srcs = ["proxy_test.go"],
+    embed = [":claudeproxy"],
+)
