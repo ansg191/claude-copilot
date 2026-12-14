@@ -1,0 +1,11 @@
+claude-copilot is starting in {{ .Release.Namespace }}, with sandboxes in {{ include "claude-copilot.sandboxNamespace" . }}.
+{{- if .Values.ingress.enabled }}
+
+Point your GitLab webhook at:
+
+  {{ if .Values.ingress.tls }}https{{ else }}http{{ end }}://{{ .Values.ingress.host }}/
+{{- end }}
+
+Check it with:
+
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "claude-copilot.fullname" . }}

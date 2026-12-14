@@ -1,0 +1,9 @@
+{{- if .Values.sandbox.createNamespace }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ include "claude-copilot.sandboxNamespace" . }}
+  labels:
+    {{- include "claude-copilot.labels" . | nindent 4 }}
+    pod-security.kubernetes.io/enforce: restricted
+{{- end }}

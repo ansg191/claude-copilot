@@ -1,0 +1,29 @@
+{{- if .Values.networkPolicy.enabled }}
+# Once a policy selects claude-copilot's pods, all other traffic to them is
+# refused.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "claude-copilot.fullname" . }}
+  labels:
+    {{- include "claude-copilot.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "claude-copilot.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    # Webhooks, from the ingress controller. Its namespace differs between
+    # clusters, so this lets in any pod.
+    - ports:
+        - protocol: TCP
+          port: 8080
+    # The Claude proxy, from sandbox pods only.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ include "claude-copilot.sandboxNamespace" . }}
+      ports:
+        - protocol: TCP
+          port: 8081
+{{- end }}

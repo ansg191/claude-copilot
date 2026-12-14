@@ -1,0 +1,12 @@
+# Sandboxes kept ready for jobs to claim (SANDBOX_K8S_WARM_POOL).
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxWarmPool
+metadata:
+  name: {{ include "claude-copilot.fullname" . }}
+  namespace: {{ include "claude-copilot.sandboxNamespace" . }}
+  labels:
+    {{- include "claude-copilot.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.sandbox.warmPoolReplicas }}
+  sandboxTemplateRef:
+    name: {{ include "claude-copilot.fullname" . }}

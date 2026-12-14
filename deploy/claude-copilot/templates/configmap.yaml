@@ -1,0 +1,19 @@
+{{- $settings := dict
+  "GITLAB_URL" (required "set gitlab.url" .Values.gitlab.url)
+  "BOT_USERNAME" .Values.gitlab.botUsername
+  "SANDBOX_KIND" "k8s"
+  "SANDBOX_K8S_NAMESPACE" (include "claude-copilot.sandboxNamespace" .)
+  "SANDBOX_K8S_WARM_POOL" (include "claude-copilot.fullname" .)
+  "SANDBOX_K8S_CONNECTIVITY" "in-cluster-service"
+  "CLAUDE_PROXY_URL" (printf "http://%s-claude-proxy.%s.svc:8081" (include "claude-copilot.fullname" .) .Release.Namespace)
+-}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "claude-copilot.fullname" . }}
+  labels:
+    {{- include "claude-copilot.labels" . | nindent 4 }}
+data:
+  {{- range $key, $value := mergeOverwrite $settings .Values.env }}
+  {{ $key }}: {{ $value | toString | quote }}
+  {{- end }}

@@ -1,0 +1,5 @@
+apiVersion: v2
+name: claude-copilot
+description: A self-hosted AI teammate for GitLab, powered by Claude. Runs each job in a Kubernetes sandbox.
+type: application
+version: 0.1.0

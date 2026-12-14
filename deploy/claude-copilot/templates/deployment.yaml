@@ -1,0 +1,73 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "claude-copilot.fullname" . }}
+  labels:
+    {{- include "claude-copilot.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels:
+      {{- include "claude-copilot.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "claude-copilot.selectorLabels" . | nindent 8 }}
+      annotations:
+        # Restart the pods when their settings change.
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        checksum/sandboxd: {{ include "claude-copilot.sandboxdToken" . | sha256sum }}
+    spec:
+      serviceAccountName: {{ include "claude-copilot.fullname" . }}
+      enableServiceLinks: false
+      # On SIGTERM, claude-copilot cancels its running jobs and takes a few
+      # seconds to record them and delete their sandboxes.
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: claude-copilot
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "claude-copilot.fullname" . }}
+            - secretRef:
+                name: {{ include "claude-copilot.secretName" . }}
+          env:
+            - name: SANDBOX_K8S_SANDBOXD_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "claude-copilot.sandboxdSecretName" . }}
+                  key: token
+            {{- if .Values.cnpg.enabled }}
+            # Wins over a DATABASE_URL from envFrom.
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "claude-copilot.cnpgClusterName" . }}-app
+                  key: uri
+            {{- end }}
+          ports:
+            - name: webhook
+              containerPort: 8080
+            - name: claude-proxy
+              containerPort: 8081
+          # There is no health endpoint, and the webhook handler logs a
+          # warning for every GET, so check that the port is open. It opens
+          # once the database is migrated and the sandbox provider is ready.
+          readinessProbe:
+            tcpSocket:
+              port: webhook
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}

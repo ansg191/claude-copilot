@@ -1,0 +1,30 @@
+# Webhooks from GitLab, through the Ingress.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "claude-copilot.fullname" . }}
+  labels:
+    {{- include "claude-copilot.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "claude-copilot.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: webhook
+      port: 8080
+      targetPort: webhook
+---
+# The Claude proxy, as sandbox pods reach it (CLAUDE_PROXY_URL). Not in the
+# Ingress: only sandboxes use it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "claude-copilot.fullname" . }}-claude-proxy
+  labels:
+    {{- include "claude-copilot.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "claude-copilot.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: claude-proxy
+      port: 8081
+      targetPort: claude-proxy

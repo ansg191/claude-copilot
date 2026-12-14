@@ -1,0 +1,22 @@
+{{- if .Values.cnpg.enabled }}
+# Postgres for claude-copilot, run by the CloudNativePG operator. CNPG makes
+# the database's owner and puts its credentials in the Secret
+# <cluster>-app, whose "uri" key the Deployment uses as DATABASE_URL.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ include "claude-copilot.cnpgClusterName" . }}
+  labels:
+    {{- include "claude-copilot.labels" . | nindent 4 }}
+spec:
+  instances: {{ .Values.cnpg.instances }}
+  bootstrap:
+    initdb:
+      database: claude_copilot
+      owner: claude_copilot
+  storage:
+    size: {{ .Values.cnpg.storage.size }}
+    {{- with .Values.cnpg.storage.storageClass }}
+    storageClass: {{ . }}
+    {{- end }}
+{{- end }}

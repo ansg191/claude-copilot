@@ -1,0 +1,116 @@
+image:
+  repository: ghcr.io/ansg191/claude-copilot
+  # Pin a commit tag (such as ff4122971b57) or a release instead of main.
+  tag: main
+  pullPolicy: IfNotPresent
+
+gitlab:
+  # Your GitLab, such as https://gitlab.example.com. Required.
+  url: ""
+  # The bot's username, without "@".
+  botUsername: claude
+
+# The secrets. Either name a Secret you made yourself, with the same keys as
+# `secrets` below, or fill in `secrets` and the chart makes the Secret.
+existingSecret: ""
+secrets:
+  # Postgres, such as postgres://user:password@host:5432/claude_copilot.
+  # Not needed with cnpg.enabled.
+  DATABASE_URL: ""
+  # A GitLab administrator's token with the api and sudo scopes.
+  GITLAB_ADMIN_TOKEN: ""
+  # Set one or both (see "Webhook authentication" in README.md).
+  WEBHOOK_SIGNING_TOKEN: ""
+  WEBHOOK_SECRET: ""
+  # Set one.
+  ANTHROPIC_API_KEY: ""
+  CLAUDE_CODE_OAUTH_TOKEN: ""
+
+# Other settings, as env vars. See .env.example and README.md for the list.
+# These win over the ones the chart sets.
+env:
+  LOG_FORMAT: json
+  # CLAUDE_MODEL: ""
+  # WORKERS: "2"
+
+# Run Postgres in the cluster with CloudNativePG, instead of giving
+# DATABASE_URL in the secrets. Needs the CloudNativePG operator. The chart
+# makes a CNPG Cluster, and claude-copilot connects with the credentials CNPG
+# makes for it (the Secret <cluster>-app). This DATABASE_URL wins over one in
+# existingSecret.
+cnpg:
+  enabled: false
+  instances: 1
+  storage:
+    size: 1Gi
+    # Default: the cluster's default StorageClass.
+    storageClass: ""
+
+replicas: 1
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+
+# GitLab runs outside the cluster, so it sends webhooks through an Ingress.
+# Set the project's or group's webhook URL to https://<host>/.
+ingress:
+  enabled: true
+  className: ""
+  annotations: {}
+  # Required when enabled, such as claude-copilot.example.com.
+  host: ""
+  # For example:
+  #   - secretName: claude-copilot-tls
+  #     hosts: [claude-copilot.example.com]
+  tls: []
+
+# Only webhooks (port 8080) and sandbox pods (the Claude proxy, port 8081)
+# may reach claude-copilot. Needs a network plugin that enforces
+# NetworkPolicy.
+networkPolicy:
+  enabled: true
+
+sandbox:
+  # Where sandbox pods run. They run untrusted code, so they get a namespace
+  # of their own. Default: "<release namespace>-sandboxes".
+  namespace: ""
+  # Make the namespace, with Pod Security "restricted". Turn this off if it
+  # already exists.
+  createNamespace: true
+
+  # The image jobs run in: it needs sh, git and Claude Code. Give its full
+  # name with the registry, and pin a tag or digest. Required.
+  image:
+    repository: ""
+    tag: ""
+
+  # agent-sandbox's runtime daemon, copied into each sandbox pod.
+  sandboxdImage: registry.k8s.io/agent-sandbox/sandboxd:v1.0.14
+
+  # The token claude-copilot sends sandboxd. Leave it empty and the chart
+  # makes one and keeps it across upgrades. Set it if you render the chart
+  # without a cluster (helm template, Argo CD), or each render makes a new
+  # one.
+  sandboxdToken: ""
+
+  # Sandboxes kept ready for jobs to claim.
+  warmPoolReplicas: 2
+
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      memory: 4Gi
+
+  networkPolicy:
+    # Let sandboxes reach the public internet: a GitLab with a public
+    # address, package registries. Private addresses stay blocked.
+    allowInternet: true
+    # Your GitLab's addresses, if it is on a private network, such as
+    # [10.0.12.0/24].
+    gitlabCIDRs: []

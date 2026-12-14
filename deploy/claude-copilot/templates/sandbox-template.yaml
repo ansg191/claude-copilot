@@ -1,0 +1,119 @@
+# What a sandbox is. sandboxd, agent-sandbox's runtime daemon, is copied in
+# by an init container and runs as the pod's main process; git and Claude
+# Code run in its container.
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: {{ include "claude-copilot.fullname" . }}
+  namespace: {{ include "claude-copilot.sandboxNamespace" . }}
+  labels:
+    {{- include "claude-copilot.labels" . | nindent 4 }}
+spec:
+  # A headless Service per Sandbox, which claude-copilot dials
+  # (SANDBOX_K8S_CONNECTIVITY=in-cluster-service).
+  service: true
+  # Replaces the controller's default policy, DNS included.
+  networkPolicy:
+    ingress:
+      - from: # claude-copilot, to reach sandboxd
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: {{ .Release.Namespace }}
+            podSelector:
+              matchLabels:
+                {{- include "claude-copilot.selectorLabels" . | nindent 16 }}
+        ports:
+          - protocol: TCP
+            port: 8080
+          - protocol: TCP
+            port: 9090
+    egress:
+      - to: # cluster DNS
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: kube-system
+            podSelector:
+              matchLabels:
+                k8s-app: kube-dns
+        ports:
+          - protocol: UDP
+            port: 53
+          - protocol: TCP
+            port: 53
+      - to: # claude-copilot's Claude proxy
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: {{ .Release.Namespace }}
+            podSelector:
+              matchLabels:
+                {{- include "claude-copilot.selectorLabels" . | nindent 16 }}
+        ports:
+          - protocol: TCP
+            port: 8081
+      {{- with .Values.sandbox.networkPolicy.gitlabCIDRs }}
+      - to: # GitLab, on a private network
+          {{- range . }}
+          - ipBlock:
+              cidr: {{ . }}
+          {{- end }}
+      {{- end }}
+      {{- if .Values.sandbox.networkPolicy.allowInternet }}
+      - to: # the public internet
+          - ipBlock:
+              cidr: 0.0.0.0/0
+              except:
+                - 10.0.0.0/8
+                - 172.16.0.0/12
+                - 192.168.0.0/16
+                - 169.254.0.0/16
+      {{- end }}
+  podTemplate:
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 0
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: install-sandboxd
+          image: {{ .Values.sandbox.sandboxdImage }}
+          command: ["cp", "/usr/local/bin/sandboxd", "/sandboxd-bin/sandboxd"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: sandboxd-bin
+              mountPath: /sandboxd-bin
+      containers:
+        - name: sandbox
+          image: "{{ required "set sandbox.image.repository" .Values.sandbox.image.repository }}:{{ required "set sandbox.image.tag" .Values.sandbox.image.tag }}"
+          command:
+            - /sandboxd-bin/sandboxd
+            - --root-dir=/workspace
+            # Only the token's digest: the agent runs in this container and
+            # could read the token, then run commands in other sandboxes.
+            - --auth-token-sha256={{ include "claude-copilot.sandboxdToken" . | sha256sum }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8080
+          resources:
+            {{- toYaml .Values.sandbox.resources | nindent 12 }}
+          volumeMounts:
+            - name: sandboxd-bin
+              mountPath: /sandboxd-bin
+              readOnly: true
+            - name: workspace
+              mountPath: /workspace
+      volumes:
+        - name: sandboxd-bin
+          emptyDir: {}
+        - name: workspace
+          emptyDir: {}
