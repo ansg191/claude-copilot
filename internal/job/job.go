@@ -82,7 +82,7 @@ type Job struct {
 	Target       Target
 	Author       string // the user whose messages the job serves; set by storage from the first message
 	ProjectPath  string // "group/project"
-	CloneURL     string // target project's HTTPS clone URL
+	CloneURL     string // target project's HTTP(S) clone URL, from the GitLab API (never from the webhook)
 	Ref          string // issues: default branch; MRs: refs/merge-requests/<iid>/head (works for forks)
 	SourceBranch string // MRs: the MR's branch; the job pushes fixes to it unless FromFork
 	TargetBranch string // MRs: diff base for review

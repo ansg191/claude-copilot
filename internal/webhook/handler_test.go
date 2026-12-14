@@ -47,23 +47,35 @@ func (f *fakeStore) SubmitMessage(_ context.Context, j job.Job, m job.Message, d
 	return storage.SubmitResult{}, f.err
 }
 
-// fakeChecker lets everyone trigger the bot except deniedAuthor, and fails
+// fakeGitLab lets everyone trigger the bot except deniedAuthor, and fails
 // for errorAuthor. It records the (project, author) pairs it was asked about.
-type fakeChecker struct {
-	asked []string
+// Every project's clone URL is testCloneURL, unless cloneErr is set.
+type fakeGitLab struct {
+	asked    []string
+	cloneErr error
 }
 
 const (
 	deniedAuthor = "guest"
 	errorAuthor  = "broken"
+	// testCloneURL differs from the payloads' git_http_url, so tests can
+	// tell which one the handler used.
+	testCloneURL = "https://gitlab.example.com/grp/proj.git"
 )
 
-func (f *fakeChecker) CanTrigger(_ context.Context, projectID int64, username string) (bool, error) {
+func (f *fakeGitLab) CanTrigger(_ context.Context, projectID int64, username string) (bool, error) {
 	f.asked = append(f.asked, fmt.Sprintf("%d/%s", projectID, username))
 	if username == errorAuthor {
 		return false, errors.New("gitlab down")
 	}
 	return username != deniedAuthor, nil
+}
+
+func (f *fakeGitLab) GetCloneURL(_ context.Context, _ int64) (string, error) {
+	if f.cloneErr != nil {
+		return "", f.cloneErr
+	}
+	return testCloneURL, nil
 }
 
 func notePayload(noteableType, author, note string) string {
@@ -120,7 +132,7 @@ func serveReader(t *testing.T, secret string, store *fakeStore, rq request, body
 		r.Header.Set(k, v)
 	}
 	w := httptest.NewRecorder()
-	NewHandler(secret, nil, testBot, store, &fakeChecker{}).ServeHTTP(w, r)
+	NewHandler(secret, nil, testBot, store, &fakeGitLab{}).ServeHTTP(w, r)
 	return w
 }
 
@@ -176,7 +188,7 @@ func TestServeHTTP(t *testing.T) {
 // TestServeHTTPChecksAuthor checks that the handler asks about the event's
 // author in the event's project, and only for events that address the bot.
 func TestServeHTTPChecksAuthor(t *testing.T) {
-	checker := &fakeChecker{}
+	api := &fakeGitLab{}
 	for _, body := range []string{
 		notePayload("Issue", "alice", "@claude fix it"),
 		notePayload("Issue", "alice", "no mention"),
@@ -184,10 +196,27 @@ func TestServeHTTPChecksAuthor(t *testing.T) {
 		r := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(body))
 		r.Header.Set("X-Gitlab-Token", testSecret)
 		r.Header.Set("X-Gitlab-Event", "Note Hook")
-		NewHandler(testSecret, nil, testBot, &fakeStore{}, checker).ServeHTTP(httptest.NewRecorder(), r)
+		NewHandler(testSecret, nil, testBot, &fakeStore{}, api).ServeHTTP(httptest.NewRecorder(), r)
 	}
-	if want := []string{"5/alice"}; !slices.Equal(checker.asked, want) {
-		t.Errorf("checker asked about %q, want %q", checker.asked, want)
+	if want := []string{"5/alice"}; !slices.Equal(api.asked, want) {
+		t.Errorf("api asked about %q, want %q", api.asked, want)
+	}
+}
+
+// TestServeHTTPCloneURLError checks that when GitLab cannot give the clone
+// URL, nothing is stored and GitLab is told to redeliver.
+func TestServeHTTPCloneURLError(t *testing.T) {
+	store := &fakeStore{}
+	r := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(notePayload("Issue", "alice", "@claude fix it")))
+	r.Header.Set("X-Gitlab-Token", testSecret)
+	r.Header.Set("X-Gitlab-Event", "Note Hook")
+	w := httptest.NewRecorder()
+	NewHandler(testSecret, nil, testBot, store, &fakeGitLab{cloneErr: errors.New("gitlab down")}).ServeHTTP(w, r)
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want 500", w.Code)
+	}
+	if len(store.calls) != 0 {
+		t.Errorf("SubmitMessage calls = %d, want 0", len(store.calls))
 	}
 }
 
@@ -206,7 +235,7 @@ func TestServeHTTPSubmitsExpectedJobAndMessage(t *testing.T) {
 			headers: map[string]string{"webhook-id": "msg_1", "Idempotency-Key": "idem_1"},
 			wantJob: job.Job{
 				Target:      job.Target{ProjectID: 5, Kind: job.TargetIssue, IID: 17},
-				ProjectPath: "grp/proj", CloneURL: "http://example.com/grp/proj.git", Ref: "main",
+				ProjectPath: "grp/proj", CloneURL: testCloneURL, Ref: "main",
 			},
 			wantMsg:      job.Message{Reason: job.ReasonMention, Author: "alice", Body: "@claude fix it", NoteID: 1244, DiscussionID: "abc123"},
 			wantDelivery: "msg_1",
@@ -217,7 +246,7 @@ func TestServeHTTPSubmitsExpectedJobAndMessage(t *testing.T) {
 			headers: map[string]string{"Idempotency-Key": "idem_2"},
 			wantJob: job.Job{
 				Target:      job.Target{ProjectID: 5, Kind: job.TargetMergeRequest, IID: 3},
-				ProjectPath: "grp/proj", CloneURL: "http://example.com/grp/proj.git", Ref: "refs/merge-requests/3/head",
+				ProjectPath: "grp/proj", CloneURL: testCloneURL, Ref: "refs/merge-requests/3/head",
 				SourceBranch: "feat", TargetBranch: "main",
 			},
 			wantMsg:      job.Message{Reason: job.ReasonMention, Author: "bob", Body: "@claude review", NoteID: 1244, DiscussionID: "abc123"},
@@ -228,7 +257,7 @@ func TestServeHTTPSubmitsExpectedJobAndMessage(t *testing.T) {
 			body: notePayload("Issue", "alice", "@claude fix it"),
 			wantJob: job.Job{
 				Target:      job.Target{ProjectID: 5, Kind: job.TargetIssue, IID: 17},
-				ProjectPath: "grp/proj", CloneURL: "http://example.com/grp/proj.git", Ref: "main",
+				ProjectPath: "grp/proj", CloneURL: testCloneURL, Ref: "main",
 			},
 			wantMsg:      job.Message{Reason: job.ReasonMention, Author: "alice", Body: "@claude fix it", NoteID: 1244, DiscussionID: "abc123"},
 			wantDelivery: "",
@@ -375,7 +404,7 @@ func TestServeHTTPSignedDeliveries(t *testing.T) {
 			}
 			store := &fakeStore{}
 			w := httptest.NewRecorder()
-			NewHandler(tt.secret, tt.signing, testBot, store, &fakeChecker{}).ServeHTTP(w, r)
+			NewHandler(tt.secret, tt.signing, testBot, store, &fakeGitLab{}).ServeHTTP(w, r)
 			if w.Code != tt.wantStatus {
 				t.Errorf("status = %d, want %d", w.Code, tt.wantStatus)
 			}

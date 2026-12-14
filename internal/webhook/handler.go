@@ -30,12 +30,14 @@ var handledEvents = map[gitlab.EventType]bool{
 	gitlab.EventTypeMergeRequest:  true,
 }
 
-// TriggerChecker decides who may trigger the bot. *gitlabadmin.Client
-// satisfies it.
-type TriggerChecker interface {
+// GitLabAPI is what the handler asks GitLab. *gitlabadmin.Client satisfies
+// it.
+type GitLabAPI interface {
 	// CanTrigger reports whether the user named username may trigger the bot
 	// in project projectID.
 	CanTrigger(ctx context.Context, projectID int64, username string) (bool, error)
+	// GetCloneURL returns the HTTP clone URL of project projectID.
+	GetCloneURL(ctx context.Context, projectID int64) (string, error)
 }
 
 // Handler is the http.Handler for GitLab webhooks. It authenticates the
@@ -46,18 +48,19 @@ type Handler struct {
 	signing     *standardwebhooks.Webhook // checks signatures made with the webhook's signing token
 	botUsername string
 	store       storage.Store
-	checker     TriggerChecker
+	api         GitLabAPI
 }
 
 // NewHandler returns a Handler that checks deliveries against secret and
 // signing (either may be empty or nil), detects mentions of botUsername, asks
-// checker whether the author may trigger the bot, and submits messages to s.
+// api whether the author may trigger the bot and for the project's clone URL,
+// and submits messages to s.
 //
 // signing comes from standardwebhooks.NewWebhook and the webhook's signing
 // token ("whsec_..."). GitLab signs deliveries as the Standard Webhooks spec
 // says.
-func NewHandler(secret string, signing *standardwebhooks.Webhook, botUsername string, s storage.Store, checker TriggerChecker) *Handler {
-	return &Handler{secret: secret, signing: signing, botUsername: botUsername, store: s, checker: checker}
+func NewHandler(secret string, signing *standardwebhooks.Webhook, botUsername string, s storage.Store, api GitLabAPI) *Handler {
+	return &Handler{secret: secret, signing: signing, botUsername: botUsername, store: s, api: api}
 }
 
 // ServeHTTP handles one webhook delivery, in this order:
@@ -74,15 +77,16 @@ func NewHandler(secret string, signing *standardwebhooks.Webhook, botUsername st
 //     401). A wrong signature is rejected even if X-Gitlab-Token is right.
 //  5. Event kinds not in handledEvents are ignored.
 //  6. The event is parsed. A body we cannot parse is logged and ignored.
-//  7. If the event addresses the bot (trigger.DetectJob), the checker decides
+//  7. If the event addresses the bot (trigger.DetectJob), GitLab decides
 //     whether its author may trigger the bot in the project. If not, the
 //     event is logged and ignored, without a reply.
-//  8. The message goes to storage, which adds it to the active job of the
+//  8. The job's clone URL comes from GitLab, not from the event.
+//  9. The message goes to storage, which adds it to the active job of the
 //     target and author or starts a new one. Its dedup key is the
 //     webhook-id header, else Idempotency-Key.
 //
 // A delivery that passes steps 1-4 gets 202, ignored or not, unless the
-// check or storing its message fails (500, so GitLab redelivers it).
+// GitLab calls or storing its message fail (500, so GitLab redelivers it).
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	deliveryID := r.Header.Get("webhook-id")
 	if deliveryID == "" {
@@ -157,7 +161,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	log = log.With("target", j.Target, "author", m.Author, "reason", m.Reason)
 	log.Debug("webhook: event addresses the bot", "note_id", m.NoteID, "discussion_id", m.DiscussionID)
 
-	allowed, err := h.checker.CanTrigger(ctx, j.Target.ProjectID, m.Author)
+	allowed, err := h.api.CanTrigger(ctx, j.Target.ProjectID, m.Author)
 	if err != nil {
 		log.Error("webhook: check author", "err", err)
 		http.Error(w, "check author", http.StatusInternalServerError)
@@ -166,6 +170,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !allowed {
 		log.Info("webhook: ignored: author may not trigger the bot")
 		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+
+	// Git hands the job's token to the clone URL's host. Anyone who can
+	// forge a delivery could put their own host in the event, so we ask
+	// GitLab instead.
+	j.CloneURL, err = h.api.GetCloneURL(ctx, j.Target.ProjectID)
+	if err != nil {
+		log.Error("webhook: get clone URL", "err", err)
+		http.Error(w, "get clone URL", http.StatusInternalServerError)
 		return
 	}
 

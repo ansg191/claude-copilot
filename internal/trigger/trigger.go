@@ -39,11 +39,13 @@ import (
 //     refs/merge-requests/<iid>/head on MRs; SourceBranch and TargetBranch
 //     come from the MR attributes. FromFork is set when the MR's source
 //     project is not its target project, or either is missing (see isFork).
+//   - CloneURL is left empty. The webhook handler asks GitLab for it, because
+//     git hands the job's token to the clone URL's host.
 //   - Every match produces the same generic job and one message. The agent
 //     decides whether to answer, change code, open an MR, or review
 //     (README.md:30-39).
 //   - Whether the author may trigger the bot is not decided here: the
-//     webhook handler asks GitLab (webhook.TriggerChecker).
+//     webhook handler asks GitLab (webhook.GitLabAPI).
 //   - TODO (deferred): carry the confidential flag of issues and notes
 //     (needs a schema change).
 func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
@@ -59,7 +61,7 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 			return job.Job{}, job.Message{}, false
 		}
 		body := strings.TrimSpace(e.ObjectAttributes.Note)
-		return buildIssueJob(e.ProjectID, e.Issue.IID, e.Project.PathWithNamespace, e.Project.GitHTTPURL, e.Project.DefaultBranch),
+		return buildIssueJob(e.ProjectID, e.Issue.IID, e.Project.PathWithNamespace, e.Project.DefaultBranch),
 			buildMentionMessage(e.User.Username, body, e.ObjectAttributes.ID, e.ObjectAttributes.DiscussionID),
 			true
 
@@ -74,7 +76,7 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 		mr := e.MergeRequest
 		msg := buildMentionMessage(e.User.Username, body, e.ObjectAttributes.ID, e.ObjectAttributes.DiscussionID)
 		msg.DiffLine = makeDiffLine(e.ObjectAttributes.Position)
-		j := buildMergeRequestJob(e.ProjectID, mr.IID, e.Project.PathWithNamespace, e.Project.GitHTTPURL, mr.SourceBranch, mr.TargetBranch)
+		j := buildMergeRequestJob(e.ProjectID, mr.IID, e.Project.PathWithNamespace, mr.SourceBranch, mr.TargetBranch)
 		j.FromFork = isFork(mr.SourceProjectID, mr.TargetProjectID)
 		return j,
 			msg,
@@ -91,7 +93,7 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 		} else if ch := e.Changes.Assignees; !containsUser(ch.Current, botUsername) || containsUser(ch.Previous, botUsername) {
 			return job.Job{}, job.Message{}, false
 		}
-		return buildIssueJob(e.Project.ID, e.ObjectAttributes.IID, e.Project.PathWithNamespace, e.Project.GitHTTPURL, e.Project.DefaultBranch),
+		return buildIssueJob(e.Project.ID, e.ObjectAttributes.IID, e.Project.PathWithNamespace, e.Project.DefaultBranch),
 			job.Message{Reason: job.ReasonAssigned, Author: e.User.Username},
 			true
 
@@ -110,7 +112,7 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 		} else if ch := e.Changes.Reviewers; !containsReviewer(ch.Current, botUsername) || containsReviewer(ch.Previous, botUsername) {
 			return job.Job{}, job.Message{}, false
 		}
-		j := buildMergeRequestJob(e.Project.ID, oa.IID, e.Project.PathWithNamespace, e.Project.GitHTTPURL, oa.SourceBranch, oa.TargetBranch)
+		j := buildMergeRequestJob(e.Project.ID, oa.IID, e.Project.PathWithNamespace, oa.SourceBranch, oa.TargetBranch)
 		j.FromFork = isFork(oa.SourceProjectID, oa.TargetProjectID)
 		return j,
 			job.Message{Reason: job.ReasonReviewRequested, Author: e.User.Username},
@@ -170,20 +172,18 @@ func containsUserValue(users []gitlab.EventUser, botUsername string) bool {
 	return false
 }
 
-func buildIssueJob(projectID, iid int64, path, cloneURL, defaultBranch string) job.Job {
+func buildIssueJob(projectID, iid int64, path, defaultBranch string) job.Job {
 	return job.Job{
 		Target:      job.Target{ProjectID: projectID, Kind: job.TargetIssue, IID: iid},
 		ProjectPath: path,
-		CloneURL:    cloneURL,
 		Ref:         defaultBranch,
 	}
 }
 
-func buildMergeRequestJob(projectID, iid int64, path, cloneURL, sourceBranch, targetBranch string) job.Job {
+func buildMergeRequestJob(projectID, iid int64, path, sourceBranch, targetBranch string) job.Job {
 	return job.Job{
 		Target:       job.Target{ProjectID: projectID, Kind: job.TargetMergeRequest, IID: iid},
 		ProjectPath:  path,
-		CloneURL:     cloneURL,
 		Ref:          fmt.Sprintf("refs/merge-requests/%d/head", iid),
 		SourceBranch: sourceBranch,
 		TargetBranch: targetBranch,

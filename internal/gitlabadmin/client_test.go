@@ -118,7 +118,7 @@ func (f *fakeGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func makeProjectJSON(id int64) string {
 	p := testProjects[id]
-	return fmt.Sprintf(`{"id":%d,"visibility":%q,"repository_access_level":%q}`, id, p[0], p[1])
+	return fmt.Sprintf(`{"id":%d,"visibility":%q,"repository_access_level":%q,"http_url_to_repo":"https://gitlab.example.com/p%d.git"}`, id, p[0], p[1], id)
 }
 
 func writeJSON(w http.ResponseWriter, status int, body string) {
