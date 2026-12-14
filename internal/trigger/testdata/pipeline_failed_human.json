@@ -1,0 +1,71 @@
+{
+  "object_kind": "pipeline",
+  "object_attributes": {
+    "id": 80,
+    "iid": 15,
+    "ref": "alice/feature",
+    "tag": false,
+    "sha": "bc1560886d4f094c3e6c9ef40349f7d38b5d27d8",
+    "before_sha": "0000000000000000000000000000000000000000",
+    "source": "push",
+    "status": "failed",
+    "detailed_status": "failed",
+    "stages": ["test"],
+    "created_at": "2026-12-14 13:00:00 UTC",
+    "finished_at": "2026-12-14 13:03:00 UTC",
+    "duration": 120,
+    "queued_duration": 5,
+    "url": "http://example.com/gitlabhq/gitlab-test/-/pipelines/80",
+    "variables": []
+  },
+  "merge_request": {
+    "id": 100,
+    "iid": 43,
+    "title": "Alice's change",
+    "source_branch": "alice/feature",
+    "source_project_id": 1,
+    "target_branch": "main",
+    "target_project_id": 1,
+    "state": "opened",
+    "merge_status": "can_be_merged",
+    "detailed_merge_status": "ci_must_pass",
+    "url": "http://example.com/gitlabhq/gitlab-test/-/merge_requests/43"
+  },
+  "user": {
+    "id": 4,
+    "name": "Alice",
+    "username": "alice",
+    "avatar_url": "https://gitlab.example.com/uploads/-/system/user/avatar/4/avatar.png",
+    "email": "[REDACTED]"
+  },
+  "project": {
+    "id": 1,
+    "name": "Gitlab Test",
+    "description": "Aut reprehenderit ut est.",
+    "web_url": "http://example.com/gitlabhq/gitlab-test",
+    "avatar_url": null,
+    "git_ssh_url": "git@example.com:gitlabhq/gitlab-test.git",
+    "git_http_url": "http://example.com/gitlabhq/gitlab-test.git",
+    "namespace": "GitlabHQ",
+    "visibility_level": 20,
+    "path_with_namespace": "gitlabhq/gitlab-test",
+    "default_branch": "main",
+    "ci_config_path": null,
+    "homepage": "http://example.com/gitlabhq/gitlab-test",
+    "url": "http://example.com/gitlabhq/gitlab-test.git",
+    "ssh_url": "git@example.com:gitlabhq/gitlab-test.git",
+    "http_url": "http://example.com/gitlabhq/gitlab-test.git"
+  },
+  "commit": {
+    "id": "bc1560886d4f094c3e6c9ef40349f7d38b5d27d8",
+    "message": "Alice's change\n",
+    "title": "Alice's change",
+    "timestamp": "2026-12-14T12:59:00+00:00",
+    "url": "http://example.com/gitlabhq/gitlab-test/-/commit/bc1560886d4f094c3e6c9ef40349f7d38b5d27d8",
+    "author": {
+      "name": "Alice",
+      "email": "alice@example.com"
+    }
+  },
+  "builds": []
+}

@@ -32,6 +32,12 @@ import (
 //   - *gitlab.MergeEvent where botUsername is in Changes.Reviewers.Current
 //     but not Previous yields ReasonReviewRequested. On Action "open" the
 //     MR's Reviewers are checked instead. The MR must be in state "opened".
+//   - *gitlab.PipelineEvent with Status "failed", run by botUsername, yields
+//     ReasonPipelineFailed (PipelineID = ObjectAttributes.ID, Author =
+//     botUsername). Whether the pipeline's merge request counts is decided
+//     from the API by the webhook handler, not here; see
+//     detectPipelineFailure. The Target's IID is the merge_request field's,
+//     or 0 for a branch pipeline.
 //   - An empty botUsername never matches.
 //   - Any other type, or an event authored by botUsername (no self-loops),
 //     yields ok=false.
@@ -62,6 +68,8 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 		return detectIssueAssignment(e, botUsername)
 	case *gitlab.MergeEvent:
 		return detectReviewRequest(e, botUsername)
+	case *gitlab.PipelineEvent:
+		return detectPipelineFailure(e, botUsername)
 	}
 
 	return job.Job{}, job.Message{}, false
@@ -160,6 +168,38 @@ func isNewReviewer(e *gitlab.MergeEvent, botUsername string) bool {
 	ch := e.Changes.Reviewers
 
 	return containsReviewer(ch.Current, botUsername) && !containsReviewer(ch.Previous, botUsername)
+}
+
+// detectPipelineFailure is DetectJob for a pipeline event. It reports a job
+// when the pipeline failed and the bot ran it (the event's user is who ran
+// the pipeline, and only the bot's own work gets automatic fixes). Which
+// merge request the pipeline belongs to, and whether it counts — the merge
+// request is open, authored by the bot, at the pipeline's SHA, and not from
+// a fork — is decided from the API by the webhook handler
+// (gitlabadmin.ResolvePipelineMR), not trusted from the event.
+func detectPipelineFailure(e *gitlab.PipelineEvent, botUsername string) (job.Job, job.Message, bool) {
+	oa := e.ObjectAttributes
+
+	if oa.Status != "failed" {
+		return job.Job{}, job.Message{}, false
+	}
+
+	if e.User == nil || !isBot(e.User.Username, botUsername) {
+		return job.Job{}, job.Message{}, false
+	}
+
+	j := job.Job{
+		Target:      job.Target{ProjectID: e.Project.ID, Kind: job.TargetMergeRequest, IID: e.MergeRequest.IID},
+		ProjectPath: e.Project.PathWithNamespace,
+	}
+
+	return j,
+		job.Message{
+			Reason:     job.ReasonPipelineFailed,
+			Author:     botUsername,
+			PipelineID: oa.ID,
+		},
+		true
 }
 
 // isNewNote reports whether a note event is a creation. GitLab sends a fresh

@@ -56,6 +56,9 @@ const (
 	ReasonAssigned Reason = "assigned"
 	// ReasonReviewRequested means the bot was added as a merge request reviewer.
 	ReasonReviewRequested Reason = "review_requested"
+	// ReasonPipelineFailed means a pipeline failed on a merge request the bot
+	// opened: read the failed jobs' logs and push a fix.
+	ReasonPipelineFailed Reason = "pipeline_failed"
 )
 
 // Status is the lifecycle state of a job.
@@ -103,6 +106,10 @@ type Message struct {
 	NoteID       int64     // mentions: the mentioning note
 	DiscussionID string    // mentions: thread to answer in
 	DiffLine     *DiffLine // mentions in a thread on an MR's diff; nil otherwise
+	// PipelineID is the failed pipeline of a ReasonPipelineFailed message, 0
+	// otherwise. A message that has one always starts a new job: another
+	// failure of the same merge request means the previous fix did not work.
+	PipelineID int64
 }
 
 // DiffLine is the place in a merge request's diff that a thread is on, as

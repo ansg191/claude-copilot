@@ -106,6 +106,10 @@ func (s *fakeStore) FinishJob(ctx context.Context, id int64, o job.Outcome) erro
 	return nil
 }
 
+func (s *fakeStore) CountPipelineFixJobs(context.Context, job.Target) (int64, error) {
+	return 0, errors.New("unexpected CountPipelineFixJobs")
+}
+
 func (s *fakeStore) heartbeatCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()

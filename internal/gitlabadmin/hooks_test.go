@@ -122,6 +122,7 @@ func checkHookBody(t *testing.T, body map[string]any, signingToken string) {
 		"note_events":                true,
 		"confidential_note_events":   true,
 		"merge_requests_events":      true,
+		"pipeline_events":            true,
 	}
 	for k, v := range want {
 		if body[k] != v {

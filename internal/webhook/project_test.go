@@ -17,6 +17,9 @@ import (
 	"testing"
 	"time"
 
+	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
+
+	"github.com/ansg191/claude-copilot/internal/gitlabadmin"
 	"github.com/ansg191/claude-copilot/internal/job"
 	"github.com/ansg191/claude-copilot/internal/storage"
 )
@@ -36,9 +39,11 @@ type submitCall struct {
 // fakeStore has a signing token for project 5 only, and records
 // SubmitMessage calls.
 type fakeStore struct {
-	calls    []submitCall
-	err      error // SubmitMessage's error
-	tokenErr error // FindWebhookToken's error
+	calls      []submitCall
+	err        error // SubmitMessage's error
+	tokenErr   error // FindWebhookToken's error
+	fixJobs    int64 // CountPipelineFixJobs's count
+	fixJobsErr error // CountPipelineFixJobs's error
 }
 
 func (f *fakeStore) FindWebhookToken(_ context.Context, projectID int64) (string, error) {
@@ -58,12 +63,21 @@ func (f *fakeStore) SubmitMessage(_ context.Context, j *job.Job, m *job.Message,
 	return storage.SubmitResult{}, f.err
 }
 
+func (f *fakeStore) CountPipelineFixJobs(_ context.Context, _ job.Target) (int64, error) {
+	return f.fixJobs, f.fixJobsErr
+}
+
 // fakeGitLab lets everyone trigger the bot except deniedAuthor, and fails
 // for errorAuthor. It records the (project, author) pairs it was asked about.
-// Every project's clone URL is testCloneURL, unless cloneErr is set.
+// Every project's clone URL is testCloneURL, unless cloneErr is set. For
+// pipeline events it resolves the merge request in pipelineMR (or fails with
+// pipelineMRErr) and records comments.
 type fakeGitLab struct {
-	asked    []string
-	cloneErr error
+	asked         []string
+	cloneErr      error
+	pipelineMR    *gitlabadmin.PipelineMR
+	pipelineMRErr error
+	comments      []string // bodies of CommentOnMergeRequest calls
 }
 
 const (
@@ -91,6 +105,19 @@ func (f *fakeGitLab) GetCloneURL(_ context.Context, _ int64) (string, error) {
 	return testCloneURL, nil
 }
 
+func (f *fakeGitLab) ResolvePipelineMR(_ context.Context, _ int64, _ *gitlab.PipelineEvent) (*gitlabadmin.PipelineMR, error) {
+	if f.pipelineMRErr != nil {
+		return nil, f.pipelineMRErr
+	}
+
+	return f.pipelineMR, nil
+}
+
+func (f *fakeGitLab) CommentOnMergeRequest(_ context.Context, _, _ int64, body string) error {
+	f.comments = append(f.comments, body)
+	return nil
+}
+
 func notePayload(noteableType, author, note string) string {
 	extra := `"issue":{"id":92,"iid":17}`
 	if noteableType == "MergeRequest" {
@@ -114,6 +141,15 @@ func mergeRequestPayload(author string) string {
 	return `{"object_kind":"merge_request","event_type":"merge_request","user":{"username":"` + author + `"},"project":` + projectJSON + `,` +
 		`"object_attributes":{"iid":42,"state":"opened","action":"update","source_project_id":5,"target_project_id":5,"source_branch":"feat","target_branch":"main"},` +
 		`"changes":{"reviewers":{"previous":[],"current":[{"username":"claude"}]}}}`
+}
+
+// pipelinePayload is a failed pipeline the bot ran on merge request 3, with
+// the pipeline id 77.
+func pipelinePayload(author string) string {
+	return `{"object_kind":"pipeline","project":` + projectJSON + `,` +
+		`"user":{"username":"` + author + `"},` +
+		`"object_attributes":{"id":77,"ref":"feat","sha":"abc123","status":"failed"},` +
+		`"merge_request":{"iid":3,"state":"opened","source_project_id":5,"target_project_id":5,"source_branch":"feat","target_branch":"main"}}`
 }
 
 type request struct {
@@ -329,6 +365,96 @@ func TestServeHTTPSubmitsIssueAndMergeRequestHooks(t *testing.T) {
 
 	if got := store.calls[1]; got.msg.Reason != job.ReasonReviewRequested || got.job.Target != (job.Target{ProjectID: 5, Kind: job.TargetMergeRequest, IID: 42}) {
 		t.Errorf("merge request call = %+v", got)
+	}
+}
+
+// testPipelineMR is the merge request the fake GitLab resolves a failed
+// pipeline to.
+var testPipelineMR = &gitlabadmin.PipelineMR{
+	ProjectID: 5, IID: 3, ProjectPath: "grp/proj",
+	SourceBranch: "feat", TargetBranch: "main", HeadSHA: "abc123",
+}
+
+func TestServeHTTPPipelineFailed(t *testing.T) {
+	store := &fakeStore{}
+
+	w := serve(t, store, &fakeGitLab{pipelineMR: testPipelineMR}, request{event: "Pipeline Hook", body: pipelinePayload("claude")})
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202", w.Code)
+	}
+
+	if len(store.calls) != 1 {
+		t.Fatalf("SubmitMessage calls = %d, want 1", len(store.calls))
+	}
+
+	wantJob := job.Job{
+		Target:      job.Target{ProjectID: 5, Kind: job.TargetMergeRequest, IID: 3},
+		ProjectPath: "grp/proj", CloneURL: testCloneURL, Ref: "refs/merge-requests/3/head",
+		SourceBranch: "feat", TargetBranch: "main",
+	}
+	wantMsg := job.Message{Reason: job.ReasonPipelineFailed, Author: "claude", PipelineID: 77}
+	checkSubmitCall(t, &store.calls[0], &wantJob, &wantMsg)
+}
+
+func TestServeHTTPPipelineNoBotMR(t *testing.T) {
+	store := &fakeStore{}
+	api := &fakeGitLab{pipelineMRErr: errors.New("no open merge request of the bot")}
+
+	w := serve(t, store, api, request{event: "Pipeline Hook", body: pipelinePayload("claude")})
+	if w.Code != http.StatusAccepted {
+		t.Errorf("status = %d, want 202", w.Code)
+	}
+
+	if len(store.calls) != 0 {
+		t.Errorf("SubmitMessage calls = %d, want 0", len(store.calls))
+	}
+}
+
+func TestServeHTTPPipelineHumanAuthor(t *testing.T) {
+	store := &fakeStore{}
+
+	// A pipeline someone else ran is not the bot's to fix, whatever the merge
+	// request is; it must not even be resolved.
+	api := &fakeGitLab{pipelineMRErr: errors.New("must not be called")}
+
+	w := serve(t, store, api, request{event: "Pipeline Hook", body: pipelinePayload("alice")})
+	if w.Code != http.StatusAccepted {
+		t.Errorf("status = %d, want 202", w.Code)
+	}
+
+	if len(store.calls) != 0 {
+		t.Errorf("SubmitMessage calls = %d, want 0", len(store.calls))
+	}
+}
+
+func TestServeHTTPPipelineRetryCap(t *testing.T) {
+	store := &fakeStore{fixJobs: gitlabadmin.MaxFixAttempts}
+	api := &fakeGitLab{pipelineMR: testPipelineMR}
+
+	w := serve(t, store, api, request{event: "Pipeline Hook", body: pipelinePayload("claude")})
+	if w.Code != http.StatusAccepted {
+		t.Errorf("status = %d, want 202", w.Code)
+	}
+
+	if len(store.calls) != 0 {
+		t.Errorf("SubmitMessage calls = %d, want 0 (retry cap reached)", len(store.calls))
+	}
+
+	if len(api.comments) != 1 || !strings.Contains(api.comments[0], "human") {
+		t.Errorf("comments = %v, want one asking a human to take over", api.comments)
+	}
+}
+
+func TestServeHTTPPipelineResolveError(t *testing.T) {
+	store := &fakeStore{fixJobsErr: errors.New("db down")}
+
+	w := serve(t, store, &fakeGitLab{pipelineMR: testPipelineMR}, request{event: "Pipeline Hook", body: pipelinePayload("claude")})
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want 500", w.Code)
+	}
+
+	if len(store.calls) != 0 {
+		t.Errorf("SubmitMessage calls = %d, want 0", len(store.calls))
 	}
 }
 

@@ -63,6 +63,7 @@ type messageData struct {
 	On            string // the diff line the thread is on, see describeDiffLine
 	Body          string // without a trailing newline
 	Fence         string // see makeFence
+	PipelineID    int64  // the failed pipeline of a pipeline_failed message, else 0
 }
 
 // makeMessageData prepares msgs for messages.tmpl.
@@ -79,6 +80,7 @@ func makeMessageData(msgs []job.Message) []messageData {
 			On:           describeDiffLine(m.DiffLine),
 			Body:         strings.TrimSuffix(m.Body, "\n"),
 			Fence:        makeFence(m.Body),
+			PipelineID:   m.PipelineID,
 		}
 	}
 
@@ -106,6 +108,8 @@ func describeReason(r job.Reason) string {
 		return "the issue was assigned to you: implement it and open a merge request"
 	case job.ReasonReviewRequested:
 		return "you were requested as a reviewer: review the merge request (inline comments on the diff, then a summary note)"
+	case job.ReasonPipelineFailed:
+		return "the pipeline of this merge request failed: read the failed jobs' logs and push a fix to the source branch"
 	default:
 		return strconv.Quote(string(r))
 	}

@@ -65,14 +65,29 @@ var testMembers = map[int64]struct {
 
 // fakeGitLab answers the API calls the Client makes, and records the
 // token-creation request body and the revoked token IDs. It keeps project
-// 7's webhooks in hooks.
+// 7's webhooks in hooks. mergeRequests are the merge requests of project 7,
+// by IID; listBranch filters them by source branch.
 type fakeGitLab struct {
-	t           *testing.T
-	createBody  map[string]any
-	revoked     []string
-	createReply string // JSON reply to the create call
-	hooks       []fakeHook
-	nextHookID  int64
+	t             *testing.T
+	createBody    map[string]any
+	revoked       []string
+	createReply   string // JSON reply to the create call
+	hooks         []fakeHook
+	nextHookID    int64
+	mergeRequests map[int64]fakeMR
+	notes         []string // bodies of notes posted on merge requests
+}
+
+// fakeMR is a merge request of project 7.
+type fakeMR struct {
+	iid            int64
+	state          string
+	author         string
+	sha            string
+	sourceBranch   string
+	targetBranch   string
+	sourceProject  int64
+	targetProject  int64
 }
 
 // fakeHook is a webhook of project 7. body is the last request that added
@@ -103,6 +118,12 @@ func (f *fakeGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.serveGroupProjects(w, r)
 	case strings.HasPrefix(path, "/api/v4/projects/7/hooks"):
 		f.serveHooks(w, r)
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/api/v4/projects/7/merge_requests/"):
+		f.serveMR(w, r)
+	case r.Method == http.MethodGet && path == "/api/v4/projects/7/merge_requests":
+		f.serveMRList(w, r)
+	case r.Method == http.MethodPost && strings.HasPrefix(path, "/api/v4/projects/7/merge_requests/"):
+		f.serveMRNote(w, r)
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/api/v4/projects/"):
 		serveProject(w, r)
 	case r.Method == http.MethodPost && path == "/api/v4/users/12/personal_access_tokens":
@@ -236,6 +257,62 @@ func (f *fakeGitLab) decodeBody(r *http.Request) map[string]any {
 	}
 
 	return body
+}
+
+// serveMR answers a lookup of one merge request of project 7 by IID.
+func (f *fakeGitLab) serveMR(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/api/v4/projects/7/merge_requests/")
+
+	var iid int64
+	if _, err := fmt.Sscan(rest, &iid); err != nil {
+		writeJSON(w, http.StatusNotFound, `{"message":"404 Not Found"}`)
+		return
+	}
+
+	mr, ok := f.mergeRequests[iid]
+	if !ok {
+		writeJSON(w, http.StatusNotFound, `{"message":"404 Not Found"}`)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, makeMRJSON(mr))
+}
+
+// serveMRList answers a list of project 7's merge requests, filtered by the
+// state and source_branch the query asks for.
+func (f *fakeGitLab) serveMRList(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	state, branch := q.Get("state"), q.Get("source_branch")
+
+	var list []string
+
+	for _, mr := range f.mergeRequests {
+		if (state == "" || mr.state == state) && (branch == "" || mr.sourceBranch == branch) {
+			list = append(list, makeMRJSON(mr))
+		}
+	}
+
+	writeJSON(w, http.StatusOK, "["+strings.Join(list, ",")+"]")
+}
+
+// serveMRNote records a note posted on a merge request of project 7.
+func (f *fakeGitLab) serveMRNote(w http.ResponseWriter, r *http.Request) {
+	if !strings.HasSuffix(r.URL.Path, "/notes") {
+		writeJSON(w, http.StatusNotFound, `{"message":"404 Not Found"}`)
+		return
+	}
+
+	body := f.decodeBody(r)
+	f.notes = append(f.notes, fmt.Sprint(body["body"]))
+
+	writeJSON(w, http.StatusCreated, `{"id":1}`)
+}
+
+// makeMRJSON renders mr as the API would.
+func makeMRJSON(mr fakeMR) string {
+	return fmt.Sprintf(`{"iid":%d,"state":%q,"author":{"username":%q},"sha":%q,`+
+		`"source_branch":%q,"target_branch":%q,"source_project_id":%d,"target_project_id":%d}`,
+		mr.iid, mr.state, mr.author, mr.sha, mr.sourceBranch, mr.targetBranch, mr.sourceProject, mr.targetProject)
 }
 
 func makeProjectListJSON(ids []int64) string {

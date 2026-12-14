@@ -67,6 +67,12 @@ type Store interface {
 	// ErrLeaseLost), sets finished_at, and marks any undelivered messages
 	// delivered (consumed, never requeued).
 	FinishJob(ctx context.Context, id int64, o job.Outcome) error
+
+	// CountPipelineFixJobs returns how many jobs the bot started to fix
+	// failing pipelines of the target: the jobs that have a pipeline-failed
+	// message. The webhook handler uses it to enforce the retry cap
+	// (gitlabadmin.MaxFixAttempts).
+	CountPipelineFixJobs(ctx context.Context, target job.Target) (int64, error)
 }
 
 // WebhookTokens reads and changes the signing tokens of the webhooks
