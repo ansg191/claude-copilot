@@ -32,6 +32,9 @@ Options go after `--`:
   them one at a time.
 - `-keep` leaves the stack running afterwards, to look around in.
 
+When a test fails, the runner prints the bot's logs before it removes the
+stack, so a failure in CI shows what the bot did.
+
 ## Claude Code
 
 Some tests need the bot to run Claude Code. They are skipped unless

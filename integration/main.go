@@ -110,9 +110,15 @@ func loadImage(ctx context.Context, path string) error {
 
 // runTests starts the stack, runs the tests on it, up to parallel at once,
 // and removes the stack unless keep is set. It returns how many tests failed;
-// a stack that does not start counts as every test failing.
-func runTests(ctx context.Context, selected []tests.Test, parallel int, keep bool) int {
+// a stack that does not start counts as every test failing. After a failure
+// it prints the bot's logs first.
+func runTests(ctx context.Context, selected []tests.Test, parallel int, keep bool) (numFailed int) {
 	defer func() {
+		if numFailed > 0 {
+			if err := stack.PrintBotLogs(context.Background()); err != nil {
+				slog.Error("print the bot's logs", "err", err)
+			}
+		}
 		if keep {
 			slog.Info("the stack is still running; remove it with docker compose down",
 				"command", "docker compose --project-name "+stack.ComposeProject+" down --volumes")

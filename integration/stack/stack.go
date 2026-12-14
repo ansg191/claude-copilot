@@ -131,6 +131,13 @@ func Start(ctx context.Context, workers int) (*Stack, error) {
 	return s, nil
 }
 
+// PrintBotLogs writes the bot's logs to stderr. Stop deletes them with the
+// bot's container, so this is the only way to see them in CI.
+func PrintBotLogs(ctx context.Context) error {
+	slog.Info("the bot's logs")
+	return runCompose(ctx, nil, "logs", "--timestamps", "--no-color", "claude-copilot")
+}
+
 // Stop removes the stack's containers and volumes.
 func Stop(ctx context.Context) error {
 	slog.Info("removing the stack")
