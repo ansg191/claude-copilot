@@ -572,6 +572,11 @@
           "version": "v1.0.0"
         },
         {
+          "importpath": "github.com/go-critic/go-critic",
+          "sha256": "e75fa636792a735bd7626d58621a2477f4e833aa744a37f5e89cdc851cb6f0cf",
+          "version": "v0.15.0"
+        },
+        {
           "importpath": "github.com/go-logr/logr",
           "sha256": "c496f30d700f02b49a1b50bc2486a27c2f74df3dce75d9db6d2d43975b381727",
           "version": "v1.4.4"
@@ -847,8 +852,48 @@
           "version": "v0.28.0"
         },
         {
+          "importpath": "github.com/go-toolsmith/astcast",
+          "sha256": "9ec0c160f13b0fd898264d31fb91ce7031db86ed60bf9fd748135870b9caf3a2",
+          "version": "v1.1.0"
+        },
+        {
+          "importpath": "github.com/go-toolsmith/astcopy",
+          "sha256": "8290f4e2e9e86c1ef638c92fdab8685faaf03e7cff50fec9fd24059bf3764a81",
+          "version": "v1.1.0"
+        },
+        {
+          "importpath": "github.com/go-toolsmith/astequal",
+          "sha256": "983f0f8405ade008765893ac409172cb83b5823ac735ab10a300b74262da7230",
+          "version": "v1.2.0"
+        },
+        {
+          "importpath": "github.com/go-toolsmith/astfmt",
+          "sha256": "5bec24a70b6fdb1b56d7b2e2a1ae12d1822c1d29b0fe137d149968a08b81d940",
+          "version": "v1.1.0"
+        },
+        {
+          "importpath": "github.com/go-toolsmith/astp",
+          "sha256": "a5ff4065e3ac2ff409d227ea4a7b30a6b2343e2f83e094c87e810e512145fcce",
+          "version": "v1.1.0"
+        },
+        {
+          "importpath": "github.com/go-toolsmith/strparse",
+          "sha256": "62b1aaa5b0f9f047926fbd3d130f8e2a76273c5a6ad7f2ad6b3a3d30252cc088",
+          "version": "v1.1.0"
+        },
+        {
+          "importpath": "github.com/go-toolsmith/typep",
+          "sha256": "af49338aa7467b8c56094d01a9d050c8009e86e45c70cf5d634f7389de22278a",
+          "version": "v1.1.0"
+        },
+        {
           "importpath": "github.com/google/gnostic-models",
           "sha256": "d7c113d94383eb3acf6dece22054fa47b8101ffaeca6e351d0c82ddfe3e8b953",
+          "version": "v0.7.0"
+        },
+        {
+          "importpath": "github.com/google/go-cmp",
+          "sha256": "31c874a1d2a18e62b0550f823ce7a575c8dec7f8fd9d4fa1959bb12d7f7c0f14",
           "version": "v0.7.0"
         },
         {
@@ -1012,6 +1057,26 @@
           "version": "v0.0.0-20240221224432-82ca36839d55"
         },
         {
+          "importpath": "github.com/quasilyte/go-ruleguard",
+          "sha256": "492c62db5082af77e3deeb6d147338b6a709efff3fa4208f4b0614eec2c26756",
+          "version": "v0.4.5"
+        },
+        {
+          "importpath": "github.com/quasilyte/gogrep",
+          "sha256": "c00c55e72c8b2f1300d90b46818182927032c1e17d2da2ba55fc0460f0d76c3a",
+          "version": "v0.5.0"
+        },
+        {
+          "importpath": "github.com/quasilyte/regex/syntax",
+          "sha256": "311f77d034202c385f0064f85ff6d7be160395c2c3c90eca5a7610b34069a53a",
+          "version": "v0.0.0-20210819130434-b3f0c404a727"
+        },
+        {
+          "importpath": "github.com/quasilyte/stdinfo",
+          "sha256": "e779f9b95a21a5d9c0f293c4230fea2400861de667c47b60e84e18e7f13364c1",
+          "version": "v0.0.0-20220114132959-f7386bf02567"
+        },
+        {
           "importpath": "github.com/shirou/gopsutil/v4",
           "sha256": "f5adf3bef8088923ff4754d0159e104202c7e997e342bdac49839cde5d4bfa6f",
           "version": "v4.26.6"
@@ -1128,8 +1193,8 @@
         },
         {
           "importpath": "golang.org/x/exp/typeparams",
-          "sha256": "49064f2b6b5944e091bc67f34eeb5719b0052df7333d88871735d3e8ac0715aa",
-          "version": "v0.0.0-20231108232855-2478ac86f678"
+          "sha256": "55b580c18fa54ef821e63bf75791ca545cba87c65953510b648ac9c158c9f06c",
+          "version": "v0.0.0-20251023183803-a4bb9ffd2546"
         },
         {
           "importpath": "golang.org/x/mod",
@@ -2157,9 +2222,9 @@
           "version": "v2.6.0"
         },
         {
-          "importpath": "github.com/google/go-cmp",
-          "sha256": "31c874a1d2a18e62b0550f823ce7a575c8dec7f8fd9d4fa1959bb12d7f7c0f14",
-          "version": "v0.7.0"
+          "importpath": "github.com/go-toolsmith/pkgload",
+          "sha256": "196d16ab57331ca4ade94b750adb05e163d6af52b9a5d6b2d61520ad90592c49",
+          "version": "v1.2.2"
         },
         {
           "importpath": "github.com/google/gofuzz",
