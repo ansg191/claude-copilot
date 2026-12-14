@@ -96,6 +96,16 @@ func NewClaudeCode(command []string, model string, maxTurns int) *ClaudeCode {
 // stderrTailSize caps how much of the process's stderr is kept for errors.
 const stderrTailSize = 8 << 10
 
+// maxEventSize caps one line of Claude Code's output. Tool output in events
+// is already cut short by Claude Code; the largest real events carry a few
+// images. A longer line fails the session (see decodeEvents).
+const maxEventSize = 16 << 20
+
+// maxQueuedResults caps the results waiting for AwaitTurn. Each turn we
+// start yields one, so more than a few means the process is misbehaving.
+// With maxEventSize, this bounds a session's memory.
+const maxQueuedResults = 4
+
 // buildArgs returns the argv for one session. It never contains a prompt.
 func (c *ClaudeCode) buildArgs(req Request) []string {
 	args := append([]string(nil), c.command...)
@@ -176,10 +186,11 @@ type Session struct {
 	startCtx  context.Context // Start's ctx; its cancellation ends the session
 	secrets   []string        // redacted from stderr in errors, longest first
 
-	mu     sync.Mutex
-	queue  []Result // decoded results not yet returned by AwaitTurn
-	ended  bool     // stdout reached EOF
-	notify chan struct{}
+	mu      sync.Mutex
+	queue   []Result // decoded results not yet returned by AwaitTurn
+	ended   bool     // stdout reached EOF
+	failure error    // set when the output broke a limit; the process is killed
+	notify  chan struct{}
 
 	exited   chan struct{} // closed after Wait returns
 	exitCode int
@@ -199,18 +210,46 @@ func (s *Session) waitProcess(pw *io.PipeWriter) {
 }
 
 // decodeEvents reads newline-delimited JSON events from r and queues the
-// "result" ones. Other event types and unparseable lines are skipped. Lines
-// have no size limit.
+// "result" ones. Other event types and unparseable lines are skipped.
+//
+// The process is untrusted, so its output must not exhaust our memory. A
+// line over maxEventSize, or a result beyond maxQueuedResults, fails the
+// session: decodeEvents kills the process, and AwaitTurn returns the
+// failure. Skipping the line instead could skip a result, and AwaitTurn
+// would wait for it until the job times out. After a failure the rest of
+// the output is read and dropped, so the process never blocks on it.
 func (s *Session) decodeEvents(r io.Reader) {
 	br := bufio.NewReaderSize(r, 64<<10)
+	failed := false
+	fail := func(err error) {
+		failed = true
+		s.log.Warn("agent: killing Claude Code", "err", err)
+		s.mu.Lock()
+		s.failure = err
+		s.mu.Unlock()
+		_ = s.proc.Kill()
+		s.signal()
+	}
 	for {
-		line, err := br.ReadBytes('\n')
-		logEvent(s.log, line)
-		if res, ok := parseResult(line); ok {
-			s.mu.Lock()
-			s.queue = append(s.queue, res)
-			s.mu.Unlock()
-			s.signal()
+		line, tooLong, err := readLine(br, maxEventSize)
+		if tooLong && !failed {
+			fail(fmt.Errorf("agent: Claude Code printed a line over %d bytes", maxEventSize))
+		}
+		if !failed {
+			logEvent(s.log, line)
+			if res, ok := parseResult(line); ok {
+				s.mu.Lock()
+				full := len(s.queue) >= maxQueuedResults
+				if !full {
+					s.queue = append(s.queue, res)
+				}
+				s.mu.Unlock()
+				if full {
+					fail(fmt.Errorf("agent: Claude Code printed over %d results nobody asked for", maxQueuedResults))
+				} else {
+					s.signal()
+				}
+			}
 		}
 		if err != nil {
 			// The pipe only ends with EOF from waitProcess.
@@ -219,6 +258,25 @@ func (s *Session) decodeEvents(r io.Reader) {
 			s.mu.Unlock()
 			s.signal()
 			return
+		}
+	}
+}
+
+// readLine reads one line from br, newline included. A line longer than max
+// is still read to its end, so the next call starts on the next line, but
+// is dropped: readLine returns no bytes and tooLong. At most max bytes are
+// held at once.
+func readLine(br *bufio.Reader, max int) (line []byte, tooLong bool, err error) {
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if !tooLong && len(line)+len(chunk) > max {
+			tooLong, line = true, nil
+		}
+		if !tooLong {
+			line = append(line, chunk...)
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return line, tooLong, err
 		}
 	}
 }
@@ -358,10 +416,16 @@ type userContent struct {
 
 // AwaitTurn blocks until the next "result" event and returns it. It returns
 // an error if stdout ends or the process exits first (with the exit status
-// and stderr tail), or if ctx or Start's ctx is done.
+// and stderr tail), if the output broke a limit (see decodeEvents), or if
+// ctx or Start's ctx is done.
 func (s *Session) AwaitTurn(ctx context.Context) (Result, error) {
 	for {
 		s.mu.Lock()
+		if s.failure != nil {
+			err := s.failure
+			s.mu.Unlock()
+			return Result{}, err
+		}
 		if len(s.queue) > 0 {
 			res := s.queue[0]
 			s.queue = s.queue[1:]

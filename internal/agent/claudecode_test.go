@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -340,6 +341,78 @@ func TestLargeLine(t *testing.T) {
 	}
 	if err := s.Close(context.Background()); err != nil {
 		t.Fatalf("Close: %v", err)
+	}
+}
+
+// TestOutputLimitsKillSession checks that output which would make us hold
+// too much memory, a line over maxEventSize or results nobody asked for,
+// kills the process and fails AwaitTurn, even when a good result follows.
+func TestOutputLimitsKillSession(t *testing.T) {
+	tests := []struct {
+		name    string
+		out     []string
+		wantErr string
+	}{
+		{
+			name:    "line too long",
+			out:     []string{`{"type":"assistant","x":"` + strings.Repeat("x", maxEventSize) + `"}`, makeResultLine("done", false)},
+			wantErr: "over 16777216 bytes",
+		},
+		{
+			name:    "too many results",
+			out:     slices.Repeat([]string{makeResultLine("done", false)}, maxQueuedResults+1),
+			wantErr: "results nobody asked for",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fs := &fakeSandbox{respond: func(string) ([]string, bool) { return tt.out, false }}
+			s := startSession(t, context.Background(), fs, Request{})
+			if err := s.Send(context.Background(), "go"); err != nil {
+				t.Fatalf("Send: %v", err)
+			}
+			// Let the decoder see all the output before taking any result.
+			select {
+			case <-fs.proc.killed:
+			case <-time.After(5 * time.Second):
+				t.Fatal("process was not killed")
+			}
+			if _, err := awaitTurn(t, s); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("AwaitTurn err = %v, want it to contain %q", err, tt.wantErr)
+			}
+			if err := s.Close(context.Background()); err == nil {
+				t.Error("Close: want error from the killed process, got nil")
+			}
+		})
+	}
+}
+
+func TestReadLine(t *testing.T) {
+	const max = 10
+	long := strings.Repeat("y", 100) // longer than max and than the reader's buffer
+	in := "short\n" + strings.Repeat("a", max-1) + "\n" + long + "\nnext\nend"
+	br := bufio.NewReaderSize(strings.NewReader(in), 16)
+	type read struct {
+		line    string
+		tooLong bool
+	}
+	var got []read
+	for {
+		line, tooLong, err := readLine(br, max)
+		got = append(got, read{string(line), tooLong})
+		if err != nil {
+			break
+		}
+	}
+	want := []read{
+		{"short\n", false},
+		{strings.Repeat("a", max-1) + "\n", false}, // exactly max with its newline
+		{"", true},
+		{"next\n", false},
+		{"end", false},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("reads = %+v, want %+v", got, want)
 	}
 }
 
