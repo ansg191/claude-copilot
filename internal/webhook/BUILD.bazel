@@ -2,7 +2,10 @@ load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "webhook",
-    srcs = ["handler.go"],
+    srcs = [
+        "handler.go",
+        "system.go",
+    ],
     importpath = "github.com/ansg191/claude-copilot/internal/webhook",
     visibility = ["//:__subpackages__"],
     deps = [
@@ -17,7 +20,10 @@ go_library(
 go_test(
     name = "webhook_test",
     size = "small",
-    srcs = ["handler_test.go"],
+    srcs = [
+        "handler_test.go",
+        "system_test.go",
+    ],
     embed = [":webhook"],
     deps = [
         "//internal/job",

@@ -647,6 +647,24 @@ signature, and one that does not must have the secret token. To move a
 webhook to signing without dropping deliveries, add the signing token to the
 webhook and to claude-copilot, then remove the secret token from both.
 
+### Automatic project webhooks
+
+Set `WEBHOOK_URL` to the project webhook URL reachable by GitLab, and
+`SYSTEM_HOOK_SECRET` to a separate, strong secret (different from
+`WEBHOOK_SECRET`). Configure a GitLab system hook pointing to the same server
+at `/system-hook`, using `SYSTEM_HOOK_SECRET` as its secret token. Configure
+at least one of `WEBHOOK_SECRET` or `WEBHOOK_SIGNING_TOKEN` for project
+deliveries. The administrator token must be able to manage project hooks.
+
+Membership additions, removals and role changes reconcile the affected
+projects, including projects in subgroups; project creation also triggers
+reconciliation. Projects where the bot has active Developer access or higher
+get a webhook with issue, merge request and comment events. The hook at
+`WEBHOOK_URL` is managed by claude-copilot and is removed when that access is
+lost; use a dedicated URL. Existing memberships are not scanned at startup,
+so configure existing projects once or trigger a membership change. GitLab
+must be allowed to reach the configured URLs.
+
 ### Logs
 
 claude-copilot logs to stderr with Go's `log/slog`. `LOG_FORMAT` picks

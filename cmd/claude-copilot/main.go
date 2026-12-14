@@ -99,9 +99,21 @@ func main() {
 			exitWithError("read WEBHOOK_SIGNING_TOKEN", err)
 		}
 	}
+	mux := http.NewServeMux()
+	mux.Handle("/", webhook.NewHandler(cfg.WebhookSecret, signing, cfg.BotUsername, store, admin))
+	if cfg.WebhookURL != "" || cfg.SystemHookSecret != "" {
+		if cfg.WebhookURL == "" || cfg.SystemHookSecret == "" || (cfg.WebhookSecret == "" && cfg.WebhookSigning == "") {
+			exitWithError("configure automatic webhooks", errors.New("WEBHOOK_URL, SYSTEM_HOOK_SECRET and project webhook authentication are required"))
+		}
+		if cfg.SystemHookSecret == cfg.WebhookSecret {
+			exitWithError("configure automatic webhooks", errors.New("SYSTEM_HOOK_SECRET must differ from WEBHOOK_SECRET"))
+		}
+		mux.Handle("/system-hook", webhook.NewSystemHandler(cfg.SystemHookSecret, cfg.BotUsername,
+			gitlabadmin.NewHookManager(admin, cfg.WebhookURL, cfg.WebhookSecret, cfg.WebhookSigning)))
+	}
 	srv := &http.Server{
 		Addr:    cfg.ListenAddr,
-		Handler: webhook.NewHandler(cfg.WebhookSecret, signing, cfg.BotUsername, store, admin),
+		Handler: mux,
 	}
 	// Stop accepting webhooks once SIGINT/SIGTERM cancels ctx; the dispatcher
 	// workers observe the same ctx.

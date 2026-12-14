@@ -18,6 +18,8 @@ type Config struct {
 	GitLabMCPURL     string        // GITLAB_MCP_URL, default GitLabURL + "/api/v4/mcp" (empty if GitLabURL is unset)
 	WebhookSecret    string        // WEBHOOK_SECRET: the webhook's secret token, sent as X-Gitlab-Token
 	WebhookSigning   string        // WEBHOOK_SIGNING_TOKEN: the webhook's signing token ("whsec_..."), which signs each delivery
+	WebhookURL       string        // WEBHOOK_URL: project webhook URL as reachable by GitLab
+	SystemHookSecret string        // SYSTEM_HOOK_SECRET: separate secret for GitLab system hooks
 	BotUsername      string        // BOT_USERNAME, without "@"
 	AnthropicAPIKey  string        // ANTHROPIC_API_KEY
 	ClaudeOAuthToken string        // CLAUDE_CODE_OAUTH_TOKEN: from `claude setup-token`, used in place of ANTHROPIC_API_KEY
@@ -47,6 +49,8 @@ func Load() (Config, error) {
 		GitLabAdminToken: os.Getenv("GITLAB_ADMIN_TOKEN"),
 		WebhookSecret:    os.Getenv("WEBHOOK_SECRET"),
 		WebhookSigning:   os.Getenv("WEBHOOK_SIGNING_TOKEN"),
+		WebhookURL:       os.Getenv("WEBHOOK_URL"),
+		SystemHookSecret: os.Getenv("SYSTEM_HOOK_SECRET"),
 		BotUsername:      os.Getenv("BOT_USERNAME"),
 		AnthropicAPIKey:  os.Getenv("ANTHROPIC_API_KEY"),
 		ClaudeOAuthToken: os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"),
