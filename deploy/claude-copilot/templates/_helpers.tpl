@@ -35,16 +35,39 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- printf "%s-postgres" (include "claude-copilot.fullname" .) -}}
 {{- end -}}
 
-{{/* The Secret that holds the sandboxd token. */}}
+{{/* The Secret that holds the sandboxd token: the chart's, or the one the user made. */}}
 {{- define "claude-copilot.sandboxdSecretName" -}}
-{{- printf "%s-sandboxd" (include "claude-copilot.fullname" .) -}}
+{{- .Values.sandbox.existingSandboxdSecret | default (printf "%s-sandboxd" (include "claude-copilot.fullname" .)) -}}
+{{- end -}}
+
+{{/*
+The sandboxd token's SHA-256 digest, in hex, for the SandboxTemplate. With
+sandbox.existingSandboxdSecret the chart never sees the token, so the user
+gives the digest in sandbox.sandboxdTokenSha256.
+*/}}
+{{- define "claude-copilot.sandboxdTokenSha256" -}}
+{{- if .Values.sandbox.existingSandboxdSecret -}}
+{{- if .Values.sandbox.sandboxdToken -}}
+{{- fail "set sandbox.sandboxdToken or sandbox.existingSandboxdSecret, not both" -}}
+{{- end -}}
+{{- $digest := required "sandbox.existingSandboxdSecret needs sandbox.sandboxdTokenSha256, the token's SHA-256 digest in hex" .Values.sandbox.sandboxdTokenSha256 -}}
+{{- if not (regexMatch "^[0-9a-f]{64}$" $digest) -}}
+{{- fail "sandbox.sandboxdTokenSha256 must be 64 lowercase hex characters, as sha256sum prints" -}}
+{{- end -}}
+{{- $digest -}}
+{{- else -}}
+{{- if .Values.sandbox.sandboxdTokenSha256 -}}
+{{- fail "sandbox.sandboxdTokenSha256 goes with sandbox.existingSandboxdSecret: set that too, or leave the digest out" -}}
+{{- end -}}
+{{- include "claude-copilot.sandboxdToken" . | sha256sum -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
 The sandboxd token: sandbox.sandboxdToken if set, else the one in the
 cluster from the last install or upgrade, else a new random one. Several
 templates need it, so the first one to ask stores it in .Values, and the
-rest get the same token.
+rest get the same token. Not used with sandbox.existingSandboxdSecret.
 */}}
 {{- define "claude-copilot.sandboxdToken" -}}
 {{- if not (hasKey .Values.sandbox "generatedToken") -}}

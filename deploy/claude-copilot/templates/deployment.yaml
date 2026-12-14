@@ -17,7 +17,7 @@ spec:
         # Restart the pods when their settings change.
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
-        checksum/sandboxd: {{ include "claude-copilot.sandboxdToken" . | sha256sum }}
+        checksum/sandboxd: {{ include "claude-copilot.sandboxdTokenSha256" . }}
     spec:
       serviceAccountName: {{ include "claude-copilot.fullname" . }}
       enableServiceLinks: false

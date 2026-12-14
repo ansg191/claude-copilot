@@ -112,7 +112,37 @@ hold only its SHA-256 digest (see
 [Kubernetes sandbox](../../README.md#kubernetes-sandbox)). The chart makes
 the token on install and keeps it on upgrade by reading it back from the
 cluster. `helm template` and Argo CD can't read it back, so they would make
-a new one on every render: set `sandbox.sandboxdToken` yourself there.
+a new one on every render. Each new token changes the Secret, replaces every
+warm-pool sandbox and restarts claude-copilot, and Argo CD always shows the
+app as out of sync.
+
+To render the chart without a cluster, make the token yourself and keep it
+out of your values. Put it in a Secret under the key `token`, such as one
+from Sealed Secrets, External Secrets or the Vault Secrets Operator, or for
+a start:
+
+```sh
+TOKEN=$(head -c 32 /dev/urandom | base64)
+kubectl -n claude-copilot create secret generic claude-copilot-sandboxd \
+  --from-literal=token="$TOKEN"
+printf %s "$TOKEN" | sha256sum | cut -d' ' -f1
+```
+
+Then name the Secret and give the digest the last command printed. Sandbox
+pods need only the digest, which is not a secret, so it can go in git:
+
+```yaml
+sandbox:
+  existingSandboxdSecret: claude-copilot-sandboxd
+  sandboxdTokenSha256: 3f1c...   # 64 hex characters
+```
+
+The chart then makes no sandboxd Secret and renders the same output every
+time. To change the token, update the Secret and the digest together: the
+new digest replaces the warm-pool sandboxes and restarts claude-copilot.
+
+You can also set `sandbox.sandboxdToken` to the token itself, but that puts
+it in your values in plain text.
 
 ## Values
 

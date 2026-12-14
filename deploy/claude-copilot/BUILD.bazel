@@ -60,3 +60,17 @@ helm_lint_test(
         "secrets.CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat-example",
     },
 )
+
+# For helm template and Argo CD: a sandboxd token in a Secret you make
+# yourself, with only its digest in the values.
+helm_lint_test(
+    name = "lint_sandboxd_secret_test",
+    size = "small",
+    chart = ":claude-copilot",
+    substitutions = REQUIRED_VALUES | {
+        "ingress.host": "claude-copilot.example.com",
+        "existingSecret": "claude-copilot-secrets",
+        "sandbox.existingSandboxdSecret": "claude-copilot-sandboxd",
+        "sandbox.sandboxdTokenSha256": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+    },
+)

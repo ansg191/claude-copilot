@@ -95,7 +95,7 @@ spec:
             - --root-dir=/workspace
             # Only the token's digest: the agent runs in this container and
             # could read the token, then run commands in other sandboxes.
-            - --auth-token-sha256={{ include "claude-copilot.sandboxdToken" . | sha256sum }}
+            - --auth-token-sha256={{ include "claude-copilot.sandboxdTokenSha256" . }}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
