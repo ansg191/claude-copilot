@@ -69,5 +69,6 @@ func tokenPublicProjectCodeOnly(ctx context.Context, s *stack.Stack) error {
 	if !stack.IsDenied(err) {
 		return fmt.Errorf("want reading the public project's confidential issue denied, got %v", err)
 	}
+
 	return nil
 }

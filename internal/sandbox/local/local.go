@@ -43,6 +43,7 @@ func LoadConfig() (Config, error) {
 	if root == "" {
 		root = os.TempDir()
 	}
+
 	return Config{Root: root}, nil
 }
 
@@ -66,6 +67,7 @@ func (p *Provider) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandb
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+
 	dir, err := os.MkdirTemp(p.cfg.Root, "sandbox-")
 	if err != nil {
 		return nil, fmt.Errorf("create sandbox dir: %w", err)
@@ -77,7 +79,9 @@ func (p *Provider) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandb
 		_ = os.RemoveAll(dir)
 		return nil, fmt.Errorf("create sandbox dir: %w", err)
 	}
+
 	logging.Get(ctx).Info("local sandbox: created dir", "dir", abs)
+
 	return &localSandbox{dir: abs, secrets: spec.Secrets, procs: map[*process]struct{}{}}, nil
 }
 
@@ -135,6 +139,7 @@ func (s *localSandbox) Start(ctx context.Context, req sandbox.StartRequest) (san
 
 	// The child has its own copies of the pipe ends now.
 	p.closeChildEnds()
+
 	return p, nil
 }
 
@@ -181,6 +186,7 @@ func (s *localSandbox) startTracked(p *process) error {
 	}
 
 	s.procs[p] = struct{}{}
+
 	return nil
 }
 
@@ -188,6 +194,7 @@ func (s *localSandbox) startTracked(p *process) error {
 func (s *localSandbox) forget(p *process) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	delete(s.procs, p)
 }
 
@@ -199,9 +206,11 @@ func (s *localSandbox) Destroy(context.Context) error {
 	s.destroyed = true
 	live := slices.Collect(maps.Keys(s.procs))
 	s.mu.Unlock()
+
 	for _, p := range live {
 		_ = p.Kill()
 	}
+
 	return os.RemoveAll(s.dir)
 }
 
@@ -211,9 +220,11 @@ func resolveDir(root, rel string) (string, error) {
 	if rel == "" {
 		return root, nil
 	}
+
 	if !filepath.IsLocal(rel) {
 		return "", fmt.Errorf("start: dir %q escapes the sandbox", rel)
 	}
+
 	return filepath.Join(root, rel), nil
 }
 
@@ -227,16 +238,20 @@ func makeEnv(home string, extra map[string]string) ([]string, error) {
 			return nil, fmt.Errorf("start: invalid env entry %q", k)
 		}
 	}
+
 	env := map[string]string{}
 	if path, ok := os.LookupEnv("PATH"); ok {
 		env["PATH"] = path
 	}
+
 	maps.Copy(env, extra)
 	env["HOME"] = home
+
 	out := make([]string, 0, len(env))
 	for _, k := range slices.Sorted(maps.Keys(env)) {
 		out = append(out, k+"="+env[k])
 	}
+
 	return out, nil
 }
 
@@ -280,6 +295,7 @@ func (p *process) pipeOutput(dst io.Writer) (io.Writer, error) {
 	p.readers = append(p.readers, r)
 	p.childEnds = append(p.childEnds, w)
 	p.copiers.Go(func() { p.copyOutput(dst, r) })
+
 	return w, nil
 }
 
@@ -306,12 +322,15 @@ func (p *process) closeChildEnds() {
 // abort cleans up after a process that failed to start.
 func (p *process) abort() {
 	p.closeChildEnds()
+
 	for _, f := range p.readers {
 		_ = f.Close()
 	}
+
 	if p.stdin != nil {
 		_ = p.stdin.Close()
 	}
+
 	p.copiers.Wait()
 }
 
@@ -320,6 +339,7 @@ func (p *process) abort() {
 func (p *process) Write(b []byte) (int, error) {
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
+
 	return p.stdin.Write(b)
 }
 
@@ -329,6 +349,7 @@ func (p *process) CloseStdin() error {
 	if errors.Is(err, os.ErrClosed) {
 		return nil
 	}
+
 	return err
 }
 
@@ -356,6 +377,7 @@ func (p *process) Wait() (int, error) {
 		p.reaped = true
 		p.reapMu.Unlock()
 		p.release(p)
+
 		joinErr := p.joinCopiers()
 		defer func() {
 			if p.waitErr == nil {
@@ -366,6 +388,7 @@ func (p *process) Wait() (int, error) {
 				}
 			}
 		}()
+
 		var exitErr *exec.ExitError
 		switch {
 		case p.cmd.ProcessState != nil && p.cmd.ProcessState.Exited():
@@ -380,6 +403,7 @@ func (p *process) Wait() (int, error) {
 			p.waitErr = err
 		}
 	})
+
 	return p.exitCode, p.waitErr
 }
 
@@ -387,23 +411,30 @@ func (p *process) Wait() (int, error) {
 // descendant outside the process group keeps them open past waitDelay.
 func (p *process) joinCopiers() error {
 	done := make(chan struct{})
+
 	go func() {
 		p.copiers.Wait()
 		close(done)
 	}()
+
 	var err error
+
 	select {
 	case <-done:
 	case <-time.After(waitDelay):
 		err = exec.ErrWaitDelay // output may be truncated
+
 		for _, f := range p.readers {
 			_ = f.Close()
 		}
+
 		<-done
 	}
+
 	for _, f := range p.readers {
 		_ = f.Close()
 	}
+
 	return err
 }
 
@@ -414,13 +445,16 @@ func (p *process) joinCopiers() error {
 func (p *process) Kill() error {
 	p.reapMu.Lock()
 	defer p.reapMu.Unlock()
+
 	if p.reaped {
 		return nil
 	}
+
 	err := killGroup(p.cmd.Process)
 	if errors.Is(err, os.ErrProcessDone) {
 		return nil
 	}
+
 	return err
 }
 
@@ -433,5 +467,6 @@ func killGroup(proc *os.Process) error {
 	if errors.Is(err, syscall.ESRCH) || (runtime.GOOS == "darwin" && errors.Is(err, syscall.EPERM)) {
 		return os.ErrProcessDone
 	}
+
 	return err
 }

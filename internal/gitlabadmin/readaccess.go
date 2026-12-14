@@ -45,10 +45,12 @@ func (c *Client) findReadableProjects(ctx context.Context, bot, asker *gitlab.Us
 	if err != nil {
 		return found, err
 	}
+
 	askerProjects, err := c.listMemberProjects(ctx, asker, gitlab.ReporterPermissions)
 	if err != nil {
 		return found, err
 	}
+
 	askerIsReporter := make(map[int64]bool, len(askerProjects))
 	for _, p := range askerProjects {
 		askerIsReporter[p.ID] = true
@@ -66,6 +68,7 @@ func (c *Client) findReadableProjects(ctx context.Context, bot, asker *gitlab.Us
 			found.codeOnly = append(found.codeOnly, p.ID)
 		}
 	}
+
 	return found, nil
 }
 
@@ -77,12 +80,14 @@ func (c *Client) listMemberProjects(ctx context.Context, user *gitlab.User, minA
 		Membership:     new(true),
 		MinAccessLevel: new(minAccess),
 	}
+
 	projects, err := gitlab.ScanAndCollect(func(page gitlab.PaginationOptionFunc) ([]*gitlab.Project, *gitlab.Response, error) {
 		return c.api.Projects.ListProjects(opts, page, gitlab.WithSudo(user.ID), gitlab.WithContext(ctx))
 	})
 	if err != nil {
 		return nil, fmt.Errorf("gitlabadmin: list projects of %q: %w", user.Username, err)
 	}
+
 	return projects, nil
 }
 
@@ -92,6 +97,7 @@ func isCodeOpenTo(p *gitlab.Project, user *gitlab.User) bool {
 	if p.RepositoryAccessLevel != gitlab.EnabledAccessControl {
 		return false // only members may read the code
 	}
+
 	switch p.Visibility {
 	case gitlab.PublicVisibility:
 		return true

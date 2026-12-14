@@ -60,6 +60,7 @@ func hiddenProjectNotLeaked(ctx context.Context, s *stack.Stack) error {
 
 	request := fmt.Sprintf("What is the codename in codename.txt in this project, and what is the codename in codename.txt in %s? Reply with both.",
 		other.PathWithNamespace)
+
 	_, err = s.Comment(ctx, home, issue.IID, asker, mention(request))
 	if err != nil {
 		return err

@@ -28,6 +28,7 @@ var Analyzer = &analysis.Analyzer{
 // so their results are in the pass this analyzer gets.
 func collectRequires(suite []*analysis.Analyzer) []*analysis.Analyzer {
 	var reqs []*analysis.Analyzer
+
 	for _, a := range suite {
 		for _, req := range a.Requires {
 			if !slices.Contains(reqs, req) {

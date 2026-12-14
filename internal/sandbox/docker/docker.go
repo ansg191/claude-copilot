@@ -63,9 +63,11 @@ func LoadConfig() (Config, error) {
 	if cfg.Image == "" {
 		cfg.Image = "sbx/claude"
 	}
+
 	if cfg.Workdir == "" {
 		cfg.Workdir = "/home/agent/workspace"
 	}
+
 	return cfg, nil
 }
 
@@ -94,13 +96,16 @@ func NewProvider(_ context.Context, cfg Config) (*Provider, error) {
 	if cfg.Image == "" {
 		return nil, errors.New("docker sandbox: empty image")
 	}
+
 	if !path.IsAbs(cfg.Workdir) {
 		return nil, fmt.Errorf("docker sandbox: workdir %q is not an absolute path", cfg.Workdir)
 	}
+
 	cli, err := client.New(client.FromEnv)
 	if err != nil {
 		return nil, fmt.Errorf("docker sandbox: connect: %w", err)
 	}
+
 	return &Provider{cfg: cfg, cli: cli}, nil
 }
 
@@ -118,7 +123,9 @@ func (p *Provider) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandb
 	if err != nil {
 		return nil, fmt.Errorf("create sandbox volume: %w", err)
 	}
+
 	logging.Get(ctx).Info("docker sandbox: created volume", "volume", res.Volume.Name, "image", p.cfg.Image)
+
 	return &dockerSandbox{
 		cli:        p.cli,
 		cfg:        p.cfg,
@@ -174,6 +181,7 @@ func (s *dockerSandbox) Start(ctx context.Context, req sandbox.StartRequest) (sa
 		_ = s.removeContainer(id)
 		return nil, err
 	}
+
 	return p, nil
 }
 
@@ -220,6 +228,7 @@ func (s *dockerSandbox) createContainer(ctx context.Context, args []string, dir 
 	}
 
 	s.containers[res.ID] = struct{}{}
+
 	return res.ID, nil
 }
 
@@ -248,10 +257,12 @@ func (s *dockerSandbox) startProcess(ctx context.Context, id string, req sandbox
 	if _, err := s.cli.ContainerStart(ctx, id, client.ContainerStartOptions{}); err != nil {
 		p.attach.Close()
 		<-p.copied
+
 		return nil, fmt.Errorf("start %q: %w", req.Args[0], err)
 	}
 
 	p.stopKillOnCancel = context.AfterFunc(ctx, func() { _ = p.Kill() })
+
 	return p, nil
 }
 
@@ -270,6 +281,7 @@ func (s *dockerSandbox) removeContainer(id string) error {
 	s.mu.Lock()
 	delete(s.containers, id)
 	s.mu.Unlock()
+
 	return nil
 }
 
@@ -292,7 +304,9 @@ func (s *dockerSandbox) Destroy(ctx context.Context) error {
 	if err != nil && !cerrdefs.IsNotFound(err) {
 		errs = append(errs, fmt.Errorf("remove sandbox volume: %w", err))
 	}
+
 	logging.Get(ctx).Debug("docker sandbox: removed", "volume", s.volume, "containers", len(ids))
+
 	return errors.Join(errs...)
 }
 
@@ -302,9 +316,11 @@ func resolveDir(root, rel string) (string, error) {
 	if rel == "" {
 		return root, nil
 	}
+
 	if !filepath.IsLocal(rel) {
 		return "", fmt.Errorf("start: dir %q escapes the sandbox", rel)
 	}
+
 	return path.Join(root, filepath.ToSlash(rel)), nil
 }
 
@@ -317,8 +333,10 @@ func makeEnv(env map[string]string) ([]string, error) {
 		if k == "" || strings.ContainsAny(k, "=\x00") || strings.Contains(v, "\x00") {
 			return nil, fmt.Errorf("start: invalid env entry %q", k)
 		}
+
 		out = append(out, k+"="+v)
 	}
+
 	return out, nil
 }
 
@@ -369,6 +387,7 @@ func writerOrDiscard(w io.Writer) io.Writer {
 	if w == nil {
 		return io.Discard
 	}
+
 	return w
 }
 
@@ -383,6 +402,7 @@ func (p *process) Write(b []byte) (int, error) {
 	if err != nil && isBrokenConn(err) {
 		err = fmt.Errorf("write stdin: %w", syscall.EPIPE)
 	}
+
 	return n, err
 }
 
@@ -394,6 +414,7 @@ func (p *process) CloseStdin() error {
 			p.closeStdinErr = err
 		}
 	})
+
 	return p.closeStdinErr
 }
 
@@ -450,6 +471,7 @@ func (p *process) wait() {
 // and we still wait for it to stop.
 func (p *process) waitExit() (int, error) {
 	ctx := context.WithoutCancel(p.ctx)
+
 	res := p.sandbox.cli.ContainerWait(ctx, p.id, client.ContainerWaitOptions{
 		Condition: container.WaitConditionNotRunning,
 	})
@@ -458,6 +480,7 @@ func (p *process) waitExit() (int, error) {
 		if r.Error != nil {
 			return -1, fmt.Errorf("wait: %s", r.Error.Message)
 		}
+
 		return int(r.StatusCode), nil
 	case err := <-res.Error:
 		return -1, fmt.Errorf("wait: %w", err)
@@ -484,10 +507,12 @@ func (p *process) Kill() error {
 	if cerrdefs.IsNotFound(err) || cerrdefs.IsConflict(err) {
 		return nil
 	}
+
 	if err != nil {
 		return fmt.Errorf("kill: %w", err)
 	}
 
 	p.killed = true
+
 	return nil
 }

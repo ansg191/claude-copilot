@@ -7,6 +7,7 @@ import (
 
 func TestCanTrigger(t *testing.T) {
 	_, url := startFakeGitLab(t)
+
 	c := makeClient(t, url, testAdminToken, "claude")
 	for username, want := range map[string]bool{
 		"alice":  true,  // Developer
@@ -19,6 +20,7 @@ func TestCanTrigger(t *testing.T) {
 		if err != nil {
 			t.Errorf("CanTrigger(%s): %v", username, err)
 		}
+
 		if got != want {
 			t.Errorf("CanTrigger(%s) = %t, want %t", username, got, want)
 		}
@@ -28,6 +30,7 @@ func TestCanTrigger(t *testing.T) {
 func TestCanTriggerError(t *testing.T) {
 	_, url := startFakeGitLab(t)
 	c := makeClient(t, url, "wrong", "claude")
+
 	ok, err := c.CanTrigger(t.Context(), 7, "alice")
 	if ok || err == nil || !strings.Contains(err.Error(), "401") {
 		t.Errorf("CanTrigger with a bad admin token = %t, %v; want false and a 401 error", ok, err)

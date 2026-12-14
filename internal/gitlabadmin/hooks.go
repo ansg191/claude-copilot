@@ -23,6 +23,7 @@ func (c *Client) ListBotProjects(ctx context.Context) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	if bot == nil {
 		return nil, fmt.Errorf("gitlabadmin: bot user %q does not exist", c.botUsername)
 	}
@@ -31,6 +32,7 @@ func (c *Client) ListBotProjects(ctx context.Context) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	return listIDs(projects), nil
 }
 
@@ -41,15 +43,18 @@ func (c *Client) ListGroupProjects(ctx context.Context, groupID int64) ([]int64,
 		PerPage:          100,
 		IncludeSubGroups: new(true),
 	}
+
 	projects, err := gitlab.ScanAndCollect(func(page gitlab.PaginationOptionFunc) ([]*gitlab.Project, *gitlab.Response, error) {
 		return c.api.Groups.ListGroupProjects(groupID, opts, page, gitlab.WithContext(ctx))
 	})
 	if isNotFound(err) {
 		return nil, nil
 	}
+
 	if err != nil {
 		return nil, fmt.Errorf("gitlabadmin: list projects of group %d: %w", groupID, err)
 	}
+
 	return listIDs(projects), nil
 }
 
@@ -78,6 +83,7 @@ func (c *Client) SaveProjectHook(ctx context.Context, projectID int64, url, sign
 		if err != nil {
 			return fmt.Errorf("gitlabadmin: add webhook to project %d: %w", projectID, err)
 		}
+
 		return nil
 	}
 
@@ -108,6 +114,7 @@ func (c *Client) RemoveProjectHooks(ctx context.Context, projectID int64, url st
 	if err != nil {
 		return err
 	}
+
 	return c.deleteProjectHooks(ctx, projectID, hookIDs)
 }
 
@@ -119,22 +126,26 @@ const hookName = "claude-copilot"
 // A project that does not exist has none.
 func (c *Client) findProjectHooks(ctx context.Context, projectID int64, url string) ([]int64, error) {
 	opts := &gitlab.ListProjectHooksOptions{PerPage: 100}
+
 	hooks, err := gitlab.ScanAndCollect(func(page gitlab.PaginationOptionFunc) ([]*gitlab.ProjectHook, *gitlab.Response, error) {
 		return c.api.Projects.ListProjectHooks(projectID, opts, page, gitlab.WithContext(ctx))
 	})
 	if isNotFound(err) {
 		return nil, nil
 	}
+
 	if err != nil {
 		return nil, fmt.Errorf("gitlabadmin: list webhooks of project %d: %w", projectID, err)
 	}
 
 	var ids []int64
+
 	for _, h := range hooks {
 		if h.URL == url {
 			ids = append(ids, h.ID)
 		}
 	}
+
 	return ids, nil
 }
 
@@ -147,6 +158,7 @@ func (c *Client) deleteProjectHooks(ctx context.Context, projectID int64, hookID
 			return fmt.Errorf("gitlabadmin: delete webhook %d of project %d: %w", id, projectID, err)
 		}
 	}
+
 	return nil
 }
 
@@ -162,5 +174,6 @@ func listIDs(projects []*gitlab.Project) []int64 {
 	for _, p := range projects {
 		ids = append(ids, p.ID)
 	}
+
 	return ids
 }

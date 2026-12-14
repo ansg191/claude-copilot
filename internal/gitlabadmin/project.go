@@ -14,8 +14,10 @@ func (c *Client) GetCloneURL(ctx context.Context, projectID int64) (string, erro
 	if err != nil {
 		return "", fmt.Errorf("gitlabadmin: get project %d: %w", projectID, err)
 	}
+
 	if project.HTTPURLToRepo == "" {
 		return "", fmt.Errorf("gitlabadmin: project %d has no HTTP clone URL", projectID)
 	}
+
 	return project.HTTPURLToRepo, nil
 }

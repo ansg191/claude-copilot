@@ -142,6 +142,7 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 	}
 
 	start := time.Now()
+
 	token, err := r.tokens.CreateJobToken(ctx, "claude-copilot-job-"+strconv.FormatInt(j.ID, 10), j.Target.ProjectID, j.Author, !j.FromFork)
 	if err != nil {
 		return job.Outcome{}, fmt.Errorf("runner: create token: %w", err)
@@ -156,34 +157,44 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 	defer func() {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
 		defer cancel()
+
 		if err := r.tokens.RevokeToken(rctx, token.ID); err != nil {
 			log.Error("runner: revoke token", "token_id", token.ID, "err", err)
 			return
 		}
+
 		log.Debug("runner: revoked job token", "token_id", token.ID)
 	}()
 
 	start = time.Now()
+
 	sb, err := r.sandboxes.Create(ctx, sandbox.Spec{Secrets: r.makeSecrets(token.Value, claudeToken)})
 	if err != nil {
 		return job.Outcome{}, fmt.Errorf("runner: create sandbox: %w", err)
 	}
+
 	log.Info("runner: created sandbox", "took", time.Since(start))
+
 	defer func() {
 		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), destroyTimeout)
 		defer cancel()
+
 		start := time.Now()
+
 		if err := sb.Destroy(dctx); err != nil {
 			log.Error("runner: destroy sandbox", "err", err)
 			return
 		}
+
 		log.Debug("runner: destroyed sandbox", "took", time.Since(start))
 	}()
 
 	start = time.Now()
+
 	if err := cloneRepo(ctx, sb, j, token.Value); err != nil {
 		return job.Outcome{}, err
 	}
+
 	log.Info("runner: cloned repo", "clone_url", j.CloneURL, "ref", j.Ref, "took", time.Since(start))
 
 	msgs, err := r.inbox.NextMessages(ctx, j.ID)
@@ -191,9 +202,11 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 		log.Info("runner: no messages to answer; job done")
 		return job.Outcome{Status: job.StatusDone}, nil
 	}
+
 	if err != nil {
 		return job.Outcome{}, fmt.Errorf("runner: next messages: %w", err)
 	}
+
 	if len(msgs) == 0 {
 		return job.Outcome{}, errors.New("runner: next messages: none and not closed")
 	}
@@ -202,7 +215,9 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 	// every early return. After a clean Close it is a no-op.
 	sessCtx, kill := context.WithCancel(ctx)
 	defer kill()
+
 	log.Info("runner: starting Claude Code session", "dir", repoDir)
+
 	sess, err := r.claude.Start(sessCtx, sb, agent.Request{
 		Dir:                repoDir,
 		AppendSystemPrompt: buildSystemPrompt(r.opts.BotUsername),
@@ -218,14 +233,18 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 	for turn := 1; ; turn++ {
 		logMessages(log, turn, msgs)
 		log.Debug("runner: sending prompt", "turn", turn, "prompt", logging.Shorten(text, maxLoggedText))
+
 		turnStart := time.Now()
+
 		if err := sess.Send(ctx, text); err != nil {
 			return job.Outcome{}, fmt.Errorf("runner: send: %w", preferCause(ctx, err))
 		}
+
 		res, err := sess.AwaitTurn(ctx)
 		if err != nil {
 			return job.Outcome{}, fmt.Errorf("runner: await turn: %w", preferCause(ctx, err))
 		}
+
 		logTurn(log, turn, res, time.Since(turnStart))
 
 		msgs, err = r.inbox.NextMessages(ctx, j.ID)
@@ -237,15 +256,20 @@ func (r *Runner) RunJob(ctx context.Context, j job.Job) (job.Outcome, error) {
 			if err := sess.Close(cctx); err != nil {
 				log.Error("runner: close session", "err", err)
 			}
+
 			cancel()
+
 			return makeOutcome(res, r.opts.AnthropicAPIKey, r.opts.ClaudeOAuthToken, token.Value, claudeToken), nil
 		}
+
 		if err != nil {
 			return job.Outcome{}, fmt.Errorf("runner: next messages: %w", err)
 		}
+
 		if len(msgs) == 0 {
 			return job.Outcome{}, errors.New("runner: next messages: none and not closed")
 		}
+
 		text = buildFollowUp(msgs)
 	}
 }
@@ -258,11 +282,13 @@ const maxLoggedText = 4000
 // which RunJob logs at debug.
 func logMessages(log *slog.Logger, turn int, msgs []job.Message) {
 	ids := make([]int64, len(msgs))
+
 	reasons := make([]string, len(msgs))
 	for i, m := range msgs {
 		ids[i] = m.ID
 		reasons[i] = string(m.Reason)
 	}
+
 	log.Info("runner: delivering messages", "turn", turn, "count", len(msgs), "message_ids", ids, "reasons", reasons)
 
 	for _, m := range msgs {
@@ -281,6 +307,7 @@ func logTurn(log *slog.Logger, turn int, res agent.Result, took time.Duration) {
 		log.Warn("runner: turn failed", "result", logging.Shorten(res.Text, maxLoggedText))
 		return
 	}
+
 	log.Info("runner: turn finished")
 	log.Debug("runner: turn result", "result", logging.Shorten(res.Text, maxLoggedText))
 }
@@ -291,6 +318,7 @@ func (r *Runner) createClaudeToken(ctx context.Context, jobID int64) (string, er
 	if r.opts.ClaudeProxy == nil {
 		return "", nil
 	}
+
 	return r.opts.ClaudeProxy.CreateToken(ctx, jobID)
 }
 
@@ -304,6 +332,7 @@ func (r *Runner) makeAgentEnv(j job.Job, claudeToken string) map[string]string {
 		// things a job does not need, and fails there with the job token.
 		env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
 	}
+
 	return env
 }
 
@@ -319,12 +348,15 @@ func (r *Runner) makeSecrets(gitlabToken, claudeToken string) map[string]string 
 		secrets[r.opts.ClaudeProxy.CredentialEnv()] = claudeToken
 		return secrets
 	}
+
 	if r.opts.AnthropicAPIKey != "" {
 		secrets["ANTHROPIC_API_KEY"] = r.opts.AnthropicAPIKey
 	}
+
 	if r.opts.ClaudeOAuthToken != "" {
 		secrets["CLAUDE_CODE_OAUTH_TOKEN"] = r.opts.ClaudeOAuthToken
 	}
+
 	return secrets
 }
 
@@ -337,6 +369,7 @@ func preferCause(ctx context.Context, err error) error {
 	if cause := context.Cause(ctx); cause != nil {
 		return fmt.Errorf("%w: %w", cause, err)
 	}
+
 	return err
 }
 
@@ -353,13 +386,16 @@ func makeOutcome(res agent.Result, secrets ...string) job.Outcome {
 	if res.IsError {
 		status = job.StatusFailed
 	}
+
 	secrets = slices.DeleteFunc(slices.Clone(secrets), func(s string) bool { return len(s) < minSecretLen })
 	// Longest first, so a secret containing another is replaced whole.
 	slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
+
 	summary := res.Text
 	for _, s := range secrets {
 		summary = strings.ReplaceAll(summary, s, "[REDACTED]")
 	}
+
 	return job.Outcome{
 		Status:    status,
 		Summary:   summary,
@@ -385,14 +421,17 @@ func cloneRepo(ctx context.Context, sb sandbox.Sandbox, j job.Job, token string)
 	if j.CloneURL == "" || j.Ref == "" {
 		return errors.New("runner: clone: job has no clone URL or ref")
 	}
+
 	for _, v := range []string{j.CloneURL, j.Ref, j.SourceBranch, j.TargetBranch} {
 		if strings.HasPrefix(v, "-") {
 			return fmt.Errorf("runner: clone: refusing git argument %q", v)
 		}
 	}
+
 	if _, err := parseCloneProtocol(j.CloneURL); err != nil {
 		return fmt.Errorf("runner: clone: %w", err)
 	}
+
 	env := makeGitEnv(nil, j.CloneURL, "")
 	log := logging.Get(ctx)
 	git := func(dir string, args ...string) error {
@@ -403,22 +442,27 @@ func cloneRepo(ctx context.Context, sb sandbox.Sandbox, j job.Job, token string)
 			Env:  env,
 		})
 		log.Debug("runner: git", "args", args, "dir", dir, "exit_code", res.ExitCode, "err", err, "took", time.Since(start))
+
 		if err == nil && res.ExitCode == 0 {
 			return nil
 		}
+
 		stderr := strings.TrimSpace(string(res.Stderr))
 		if token != "" {
 			stderr = strings.ReplaceAll(stderr, token, "[REDACTED]")
 		}
+
 		if err != nil {
 			return fmt.Errorf("runner: git %s: %w (stderr: %q)", args[0], err, stderr)
 		}
+
 		return fmt.Errorf("runner: git %s: exit code %d (stderr: %q)", args[0], res.ExitCode, stderr)
 	}
 
 	// Validate every ref before use, as full refs so "@{-1}"-style branch
 	// shorthands are rejected too.
 	branch := strings.TrimPrefix(j.Ref, "refs/heads/")
+
 	refs := []string{"refs/heads/" + branch}
 	if j.Target.Kind == job.TargetMergeRequest {
 		refs = []string{j.Ref}
@@ -428,6 +472,7 @@ func cloneRepo(ctx context.Context, sb sandbox.Sandbox, j job.Job, token string)
 			}
 		}
 	}
+
 	for _, ref := range refs {
 		if err := git("", "check-ref-format", ref); err != nil {
 			return fmt.Errorf("runner: clone: invalid ref %q: %w", ref, err)
@@ -437,26 +482,33 @@ func cloneRepo(ctx context.Context, sb sandbox.Sandbox, j job.Job, token string)
 	if err := git("", "init", "-q", repoDir); err != nil {
 		return err
 	}
+
 	if err := git(repoDir, "remote", "add", "origin", j.CloneURL); err != nil {
 		return err
 	}
+
 	if j.Target.Kind == job.TargetMergeRequest {
 		refspecs := []string{"+" + j.Ref + ":" + mrHeadRef}
 		if j.TargetBranch != "" {
 			refspecs = append(refspecs, "+refs/heads/"+j.TargetBranch+":refs/remotes/origin/"+j.TargetBranch)
 		}
+
 		if err := git(repoDir, append([]string{"fetch", "-q", "origin"}, refspecs...)...); err != nil {
 			return err
 		}
+
 		if j.SourceBranch == "" || j.FromFork {
 			return git(repoDir, "checkout", "-q", "--detach", mrHeadRef, "--")
 		}
+
 		return git(repoDir, "checkout", "-q", "--no-track", "-B", j.SourceBranch, mrHeadRef, "--")
 	}
+
 	remote := "refs/remotes/origin/" + branch
 	if err := git(repoDir, "fetch", "-q", "origin", "+refs/heads/"+branch+":"+remote); err != nil {
 		return err
 	}
+
 	return git(repoDir, "checkout", "-q", "--track", "-B", branch, remote, "--")
 }
 
@@ -475,12 +527,14 @@ func parseCloneProtocol(cloneURL string) (string, error) {
 	if err != nil {
 		return "ssh", nil
 	}
+
 	switch u.Scheme {
 	case "https", "http", "ssh", "file":
 		return u.Scheme, nil
 	case "":
 		return "file", nil
 	}
+
 	return "", fmt.Errorf("unsupported clone URL scheme %q", u.Scheme)
 }
 
@@ -521,37 +575,45 @@ func parseCloneProtocol(cloneURL string) (string, error) {
 func makeGitEnv(env map[string]string, cloneURL, botUsername string) map[string]string {
 	cfg := [][2]string{{"credential.helper", ""}}
 	host := "localhost"
+
 	protocol, err := parseCloneProtocol(cloneURL)
 	if err != nil {
 		protocol = "https" // allow nothing extra; cloneRepo rejects such URLs
 	}
+
 	if u, err := url.Parse(cloneURL); err == nil {
 		if (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" {
 			cfg = append(cfg, [2]string{"credential." + u.Scheme + "://" + u.Host + ".helper", credentialHelper})
 		}
+
 		if u.Hostname() != "" {
 			host = u.Hostname()
 		}
 	}
+
 	if botUsername != "" {
 		cfg = append(cfg,
 			[2]string{"user.name", botUsername},
 			[2]string{"user.email", botUsername + "@noreply." + host},
 		)
 	}
+
 	out := make(map[string]string, len(env)+2+2*len(cfg))
 	maps.Copy(out, env)
 	out["GIT_TERMINAL_PROMPT"] = "0"
 	out["GIT_CONFIG_NOSYSTEM"] = "1"
+
 	out["GIT_ALLOW_PROTOCOL"] = "https"
 	if protocol != "https" {
 		out["GIT_ALLOW_PROTOCOL"] = "https:" + protocol
 	}
+
 	out["GIT_CONFIG_COUNT"] = strconv.Itoa(len(cfg))
 	for i, kv := range cfg {
 		out["GIT_CONFIG_KEY_"+strconv.Itoa(i)] = kv[0]
 		out["GIT_CONFIG_VALUE_"+strconv.Itoa(i)] = kv[1]
 	}
+
 	return out
 }
 
@@ -571,6 +633,7 @@ func buildMCPConfig(mcpURL string) string {
 		URL     string            `json:"url"`
 		Headers map[string]string `json:"headers"`
 	}
+
 	cfg := struct {
 		MCPServers map[string]server `json:"mcpServers"`
 	}{map[string]server{
@@ -580,9 +643,11 @@ func buildMCPConfig(mcpURL string) string {
 			Headers: map[string]string{"Authorization": "Bearer ${GITLAB_TOKEN}"},
 		},
 	}}
+
 	b, err := json.Marshal(cfg)
 	if err != nil {
 		panic("runner: marshal MCP config: " + err.Error()) // cannot happen: only strings
 	}
+
 	return string(b)
 }

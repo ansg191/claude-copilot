@@ -52,15 +52,19 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 	if botUsername == "" {
 		return job.Job{}, job.Message{}, false
 	}
+
 	switch e := event.(type) {
 	case *gitlab.IssueCommentEvent:
 		if e.User == nil || isBot(e.User.Username, botUsername) || e.ObjectAttributes.System || !isNewNote(e.ObjectAttributes.Action) {
 			return job.Job{}, job.Message{}, false
 		}
+
 		if !matchMention(e.ObjectAttributes.Note, botUsername) {
 			return job.Job{}, job.Message{}, false
 		}
+
 		body := strings.TrimSpace(e.ObjectAttributes.Note)
+
 		return buildIssueJob(e.ProjectID, e.Issue.IID, e.Project.PathWithNamespace, e.Project.DefaultBranch),
 			buildMentionMessage(e.User.Username, body, e.ObjectAttributes.ID, e.ObjectAttributes.DiscussionID),
 			true
@@ -69,15 +73,18 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 		if e.User == nil || isBot(e.User.Username, botUsername) || e.ObjectAttributes.System || !isNewNote(e.ObjectAttributes.Action) {
 			return job.Job{}, job.Message{}, false
 		}
+
 		if !matchMention(e.ObjectAttributes.Note, botUsername) {
 			return job.Job{}, job.Message{}, false
 		}
+
 		body := strings.TrimSpace(e.ObjectAttributes.Note)
 		mr := e.MergeRequest
 		msg := buildMentionMessage(e.User.Username, body, e.ObjectAttributes.ID, e.ObjectAttributes.DiscussionID)
 		msg.DiffLine = makeDiffLine(e.ObjectAttributes.Position)
 		j := buildMergeRequestJob(e.ProjectID, mr.IID, e.Project.PathWithNamespace, mr.SourceBranch, mr.TargetBranch)
 		j.FromFork = isFork(mr.SourceProjectID, mr.TargetProjectID)
+
 		return j,
 			msg,
 			true
@@ -86,6 +93,7 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 		if e.User == nil || isBot(e.User.Username, botUsername) {
 			return job.Job{}, job.Message{}, false
 		}
+
 		if e.ObjectAttributes.Action == "open" {
 			if e.Assignees == nil || !containsUserValue(*e.Assignees, botUsername) {
 				return job.Job{}, job.Message{}, false
@@ -93,6 +101,7 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 		} else if ch := e.Changes.Assignees; !containsUser(ch.Current, botUsername) || containsUser(ch.Previous, botUsername) {
 			return job.Job{}, job.Message{}, false
 		}
+
 		return buildIssueJob(e.Project.ID, e.ObjectAttributes.IID, e.Project.PathWithNamespace, e.Project.DefaultBranch),
 			job.Message{Reason: job.ReasonAssigned, Author: e.User.Username},
 			true
@@ -101,10 +110,12 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 		if e.User == nil || isBot(e.User.Username, botUsername) {
 			return job.Job{}, job.Message{}, false
 		}
+
 		oa := e.ObjectAttributes
 		if oa.State != "opened" {
 			return job.Job{}, job.Message{}, false
 		}
+
 		if oa.Action == "open" {
 			if !containsReviewer(e.Reviewers, botUsername) {
 				return job.Job{}, job.Message{}, false
@@ -112,12 +123,15 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 		} else if ch := e.Changes.Reviewers; !containsReviewer(ch.Current, botUsername) || containsReviewer(ch.Previous, botUsername) {
 			return job.Job{}, job.Message{}, false
 		}
+
 		j := buildMergeRequestJob(e.Project.ID, oa.IID, e.Project.PathWithNamespace, oa.SourceBranch, oa.TargetBranch)
 		j.FromFork = isFork(oa.SourceProjectID, oa.TargetProjectID)
+
 		return j,
 			job.Message{Reason: job.ReasonReviewRequested, Author: e.User.Username},
 			true
 	}
+
 	return job.Job{}, job.Message{}, false
 }
 
@@ -147,6 +161,7 @@ func containsUser(users []*gitlab.EventUser, botUsername string) bool {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -158,6 +173,7 @@ func containsReviewer(reviewers []*gitlab.EventReviewer, botUsername string) boo
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -169,6 +185,7 @@ func containsUserValue(users []gitlab.EventUser, botUsername string) bool {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -212,15 +229,19 @@ func makeDiffLine(p *gitlab.NotePosition) *job.DiffLine {
 	if p.OldPath != "" {
 		d.OldPath = new(p.OldPath)
 	}
+
 	if p.OldLine != 0 {
 		d.OldLine = new(p.OldLine)
 	}
+
 	if p.NewPath != "" {
 		d.NewPath = new(p.NewPath)
 	}
+
 	if p.NewLine != 0 {
 		d.NewLine = new(p.NewLine)
 	}
+
 	return d
 }
 
@@ -257,6 +278,7 @@ func matchMention(note, botUsername string) bool {
 		if i < 0 {
 			return false // no more places to check
 		}
+
 		start := from + i
 		end := start + len(mention)
 		from = start + 1 // next time, search after this place
@@ -292,10 +314,14 @@ func matchMention(note, botUsername string) bool {
 // spans crossing a newline, and escaped backticks.
 func maskCode(note string) string {
 	lines := strings.Split(note, "\n")
+
 	var fenceChar byte // fence character while inside a block, else 0
+
 	var fenceLen int
+
 	for i, line := range lines {
 		trimmed := strings.TrimLeft(line, " \t")
+
 		char, n := fenceRun(trimmed)
 		switch {
 		case fenceChar != 0:
@@ -304,6 +330,7 @@ func maskCode(note string) string {
 			if char == fenceChar && n >= fenceLen && strings.TrimSpace(trimmed[n:]) == "" {
 				fenceChar = 0
 			}
+
 			lines[i] = blank(line)
 		case n >= 3:
 			fenceChar, fenceLen = char, n
@@ -314,6 +341,7 @@ func maskCode(note string) string {
 			lines[i] = maskInlineCode(line)
 		}
 	}
+
 	return strings.Join(lines, "\n")
 }
 
@@ -322,10 +350,12 @@ func fenceRun(s string) (byte, int) {
 	if s == "" || (s[0] != '`' && s[0] != '~') {
 		return 0, 0
 	}
+
 	n := 0
 	for n < len(s) && s[n] == s[0] {
 		n++
 	}
+
 	return s[0], n
 }
 
@@ -338,35 +368,45 @@ func maskInlineCode(line string) string {
 			i++
 			continue
 		}
+
 		n := 0
 		for i+n < len(b) && b[i+n] == '`' {
 			n++
 		}
+
 		closeAt := -1
+
 		for k := i + n; k < len(b); {
 			if b[k] != '`' {
 				k++
 				continue
 			}
+
 			m := 0
 			for k+m < len(b) && b[k+m] == '`' {
 				m++
 			}
+
 			if m == n {
 				closeAt = k
 				break
 			}
+
 			k += m
 		}
+
 		if closeAt < 0 {
 			i += n
 			continue
 		}
+
 		for k := i; k < closeAt+n; k++ {
 			b[k] = ' '
 		}
+
 		i = closeAt + n
 	}
+
 	return string(b)
 }
 
@@ -382,5 +422,6 @@ func asciiLower(s string) string {
 			b[i] = c + 'a' - 'A'
 		}
 	}
+
 	return string(b)
 }

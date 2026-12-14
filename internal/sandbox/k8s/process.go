@@ -33,9 +33,11 @@ func (s *k8sSandbox) Start(ctx context.Context, req sandbox.StartRequest) (sandb
 	if len(req.Args) == 0 {
 		return nil, errors.New("start: empty Args")
 	}
+
 	if s.destroyed.Load() {
 		return nil, errors.New("start: sandbox destroyed")
 	}
+
 	if req.Dir != "" && !filepath.IsLocal(req.Dir) {
 		return nil, fmt.Errorf("start: dir %q escapes the sandbox", req.Dir)
 	}
@@ -60,6 +62,7 @@ func (s *k8sSandbox) Start(ctx context.Context, req sandbox.StartRequest) (sandb
 		exitCode: -1,
 	}
 	go p.receive(orDiscard(req.Stdout), orDiscard(req.Stderr))
+
 	return p, nil
 }
 
@@ -71,6 +74,7 @@ func makeShellCommand(args []string) string {
 	for i, arg := range args {
 		quoted[i] = quoteShell(arg)
 	}
+
 	return "exec " + strings.Join(quoted, " ")
 }
 
@@ -86,6 +90,7 @@ func orDiscard(w io.Writer) io.Writer {
 	if w == nil {
 		return io.Discard
 	}
+
 	return w
 }
 
@@ -122,10 +127,12 @@ func (p *process) receive(stdout, stderr io.Writer) {
 		if errors.Is(err, io.EOF) {
 			return
 		}
+
 		if err != nil {
 			if !p.exited {
 				p.streamErr = err
 			}
+
 			return
 		}
 
@@ -158,12 +165,15 @@ func (p *process) Write(b []byte) (int, error) {
 	if p.stdinClosed.Load() {
 		return 0, fmt.Errorf("write stdin: %w", syscall.EPIPE)
 	}
+
 	if err := p.handle.WriteStdin(p.ctx, b); err != nil {
 		if isGone(err) || isBrokenPipe(err) {
 			err = syscall.EPIPE
 		}
+
 		return 0, fmt.Errorf("write stdin: %w", err)
 	}
+
 	return len(b), nil
 }
 
@@ -173,10 +183,12 @@ func (p *process) CloseStdin() error {
 	if p.stdinClosed.Swap(true) {
 		return nil
 	}
+
 	err := p.handle.CloseStdin(p.ctx)
 	if err != nil && !isGone(err) && !isStdinAlreadyClosed(err) {
 		return fmt.Errorf("close stdin: %w", err)
 	}
+
 	return nil
 }
 
@@ -242,6 +254,7 @@ func (p *process) Kill() error {
 		return nil
 	default:
 	}
+
 	if p.ctx.Err() != nil {
 		return nil // sandboxd kills it when the stream closes
 	}
@@ -253,10 +266,12 @@ func (p *process) Kill() error {
 	if isGone(err) {
 		return nil // it exited on its own just now
 	}
+
 	if err != nil {
 		return fmt.Errorf("kill: %w", err)
 	}
 
 	p.killed = true
+
 	return nil
 }

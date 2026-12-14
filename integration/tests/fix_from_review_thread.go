@@ -40,7 +40,9 @@ func fixFromReviewThread(ctx context.Context, s *stack.Stack) error {
 		content, _, err := s.Admin.RepositoryFiles.GetRawFile(project.ID, "greeting.txt", &gitlab.GetRawFileOptions{
 			Ref: new(mr.SourceBranch),
 		}, gitlab.WithContext(ctx))
+
 		return err == nil && strings.Contains(string(content), "hello world")
 	}
+
 	return s.WaitForBot(ctx, project, "push the fix to the merge request's branch", isFixed)
 }

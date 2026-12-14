@@ -65,8 +65,10 @@ func groupDeveloperCanTrigger(ctx context.Context, s *stack.Stack) error {
 	if err != nil {
 		return err
 	}
+
 	if len(jobs) != 1 || jobs[0].Author != developer.Username {
 		return fmt.Errorf("want one job for %s, got %+v", developer.Username, jobs)
 	}
+
 	return nil
 }

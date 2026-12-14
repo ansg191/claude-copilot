@@ -64,6 +64,7 @@ func (h *SystemHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !h.isRightToken(r.Header.Get("X-Gitlab-Token")) {
 		log.Warn("system hook: rejected: wrong or missing X-Gitlab-Token", "remote_addr", r.RemoteAddr)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
+
 		return
 	}
 
@@ -77,14 +78,17 @@ func (h *SystemHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Many event names are unknown to client-go; none of them matter.
 		log.Debug("system hook: ignored: parse event", "err", err)
 		w.WriteHeader(http.StatusAccepted)
+
 		return
 	}
 
 	if err := h.reconcile(ctx, event); err != nil {
 		log.Error("system hook: reconcile webhooks", "err", err)
 		http.Error(w, "reconcile webhooks", http.StatusInternalServerError)
+
 		return
 	}
+
 	w.WriteHeader(http.StatusAccepted)
 }
 
@@ -92,13 +96,16 @@ func (h *SystemHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // can change where the bot is a Developer.
 func (h *SystemHandler) reconcile(ctx context.Context, event any) error {
 	log := logging.Get(ctx)
+
 	switch e := event.(type) {
 	case *gitlab.UserTeamSystemEvent:
 		// The bot joined or left a project, or its role there changed.
 		if e.Username != h.botUsername {
 			return nil
 		}
+
 		log.Info("system hook: bot's project membership changed", "event_name", e.EventName, "project", e.ProjectID)
+
 		return h.reconcileProject(ctx, e.ProjectID)
 
 	case *gitlab.UserGroupSystemEvent:
@@ -106,9 +113,12 @@ func (h *SystemHandler) reconcile(ctx context.Context, event any) error {
 		if e.Username != h.botUsername {
 			return nil
 		}
+
 		log.Info("system hook: bot's group membership changed", "event_name", e.EventName, "group", e.GroupID)
+
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), groupReconcileTimeout)
 		defer cancel()
+
 		return h.reconciler.ReconcileGroup(ctx, e.GroupID)
 
 	case *gitlab.ProjectSystemEvent:
@@ -120,6 +130,7 @@ func (h *SystemHandler) reconcile(ctx context.Context, event any) error {
 			return h.reconcileProject(ctx, e.ProjectID)
 		}
 	}
+
 	return nil
 }
 
@@ -128,6 +139,7 @@ func (h *SystemHandler) reconcile(ctx context.Context, event any) error {
 func (h *SystemHandler) reconcileProject(ctx context.Context, projectID int64) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), projectReconcileTimeout)
 	defer cancel()
+
 	return h.reconciler.ReconcileProject(ctx, projectID)
 }
 

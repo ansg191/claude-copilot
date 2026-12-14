@@ -119,6 +119,7 @@ func runTests(m *testing.M) int {
 		slog.Error("find free ports", "err", err)
 		os.Exit(1)
 	}
+
 	issuerPort, gatewayPort, healthPort := ports[0], ports[1], ports[2]
 	gatewayAddr = fmt.Sprintf("127.0.0.1:%d", gatewayPort)
 	caFile = filepath.Join(dir, "tls", "ca.crt")
@@ -134,6 +135,7 @@ func runTests(m *testing.M) int {
 	if oidcServer != nil {
 		defer terminate(oidcServer)
 	}
+
 	if err != nil {
 		slog.Error("start OIDC issuer", "err", err)
 		return 1
@@ -144,6 +146,7 @@ func runTests(m *testing.M) int {
 		defer terminate(gateway)
 	}
 	defer removeSandboxContainers(ctx)
+
 	if err != nil {
 		slog.Error("start gateway", "err", err)
 		return 1
@@ -160,24 +163,29 @@ func runTests(m *testing.M) int {
 		return 1
 	}
 	defer echo.Close()
+
 	if err := importProfiles(ctx); err != nil {
 		slog.Error("import profiles", "err", err)
 		return 1
 	}
+
 	return m.Run()
 }
 
 // findFreePorts returns n ports that are free on the host's loopback.
 func findFreePorts(n int) ([]int, error) {
 	var ports []int
+
 	for range n {
 		l, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			return nil, err
 		}
 		defer l.Close() // hold each until all are picked, so they differ
+
 		ports = append(ports, l.Addr().(*net.TCPAddr).Port)
 	}
+
 	return ports, nil
 }
 
@@ -219,16 +227,20 @@ func generateCerts(ctx context.Context, dir string) error {
 	if ctr != nil {
 		defer terminate(ctr)
 	}
+
 	if err != nil {
 		return err
 	}
+
 	state, err := ctr.State(ctx)
 	if err != nil {
 		return err
 	}
+
 	if state.ExitCode != 0 {
 		return fmt.Errorf("generate-certs exited with code %d", state.ExitCode)
 	}
+
 	return nil
 }
 
@@ -254,6 +266,7 @@ func startIssuer(ctx context.Context, port int) (*testcontainers.DockerContainer
 	if err != nil {
 		return nil, err
 	}
+
 	ctr, err := testcontainers.Run(ctx, oidcImage,
 		hostNetwork,
 		testcontainers.WithEnv(map[string]string{
@@ -264,6 +277,7 @@ func startIssuer(ctx context.Context, port int) (*testcontainers.DockerContainer
 	if err != nil {
 		return ctr, err
 	}
+
 	return ctr, waitForHTTP(ctx, issuer+"/.well-known/openid-configuration")
 }
 
@@ -319,6 +333,7 @@ func startGateway(ctx context.Context, dir string, port, healthPort int) (*testc
 		"{{supervisorImage}}", supervisorImage,
 		"{{sandboxLabel}}", sandboxLabel,
 	).Replace(gatewayConfig)
+
 	configPath := filepath.Join(dir, "gateway.toml")
 	if err := os.WriteFile(configPath, []byte(config), 0o644); err != nil {
 		return nil, err
@@ -349,6 +364,7 @@ func startGateway(ctx context.Context, dir string, port, healthPort int) (*testc
 	if err != nil {
 		return ctr, err
 	}
+
 	return ctr, waitForHTTP(ctx, fmt.Sprintf("http://127.0.0.1:%d/readyz", healthPort))
 }
 
@@ -356,18 +372,22 @@ func startGateway(ctx context.Context, dir string, port, healthPort int) (*testc
 func waitForHTTP(ctx context.Context, url string) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
+
 	for {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
 			return err
 		}
+
 		resp, err := http.DefaultClient.Do(req)
 		if err == nil {
 			resp.Body.Close()
+
 			if resp.StatusCode == http.StatusOK {
 				return nil
 			}
 		}
+
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("%s did not answer 200: %w", url, ctx.Err())
@@ -382,12 +402,14 @@ func createTemplate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+
 	_, err = p.client.SandboxTemplates().Create(ctx, "default", &v1.SandboxWorkloadTemplate{
 		Name: testTemplate,
 		Spec: v1.SandboxWorkloadTemplateSpec{
 			Workload: &v1.SandboxWorkloadConfig{Image: testImage},
 		},
 	})
+
 	return err
 }
 
@@ -399,12 +421,14 @@ func startEcho() (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	echoPort = ln.Addr().(*net.TCPAddr).Port
 	go func() {
 		_ = http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, r.Header.Get(r.URL.Query().Get("header")))
 		}))
 	}()
+
 	return ln, nil
 }
 
@@ -416,6 +440,7 @@ func importProfiles(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+
 	test := v1.ProviderProfile{
 		ID:          testProfile,
 		DisplayName: "Test secrets",
@@ -437,6 +462,7 @@ func importProfiles(ctx context.Context) error {
 		// is busybox.
 		Binaries: []v1.NetworkBinary{{Path: "/usr/bin/wget"}, {Path: "/bin/busybox"}},
 	}
+
 	other := v1.ProviderProfile{
 		ID:          otherProfile,
 		DisplayName: "Other test secrets",
@@ -458,10 +484,12 @@ func importProfiles(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+
 		if !res.Imported {
 			return fmt.Errorf("profile %s not imported: %+v", imp.profile.ID, res.Diagnostics)
 		}
 	}
+
 	return nil
 }
 
@@ -483,6 +511,7 @@ func removeSandboxContainers(ctx context.Context) {
 	defer cli.Close()
 
 	filter := make(client.Filters).Add("label", "openshell.ai/sandbox-namespace="+sandboxLabel)
+
 	containers, err := cli.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: filter})
 	if err != nil {
 		slog.Error("list sandbox containers", "err", err)
@@ -493,11 +522,13 @@ func removeSandboxContainers(ctx context.Context) {
 			}
 		}
 	}
+
 	volumes, err := cli.VolumeList(ctx, client.VolumeListOptions{Filters: filter})
 	if err != nil {
 		slog.Error("list sandbox volumes", "err", err)
 		return
 	}
+
 	for _, v := range volumes.Items {
 		if _, err := cli.VolumeRemove(ctx, v.Name, client.VolumeRemoveOptions{Force: true}); err != nil {
 			slog.Error("remove sandbox volume", "volume", v.Name, "err", err)
@@ -516,9 +547,11 @@ func removeDir(ctx context.Context, dir string) {
 	if ctr != nil {
 		terminate(ctr)
 	}
+
 	if err != nil {
 		slog.Error("empty dir", "dir", dir, "err", err)
 	}
+
 	if err := os.RemoveAll(dir); err != nil {
 		slog.Error("remove dir", "dir", dir, "err", err)
 	}
@@ -540,10 +573,12 @@ func makeConfig() Config {
 
 func makeProvider(t *testing.T, cfg Config) *Provider {
 	t.Helper()
+
 	p, err := NewProvider(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	return p
 }
 
@@ -554,11 +589,14 @@ func makeSandbox(t *testing.T, p *Provider) *openshellSandbox {
 
 func makeSandboxWithSecrets(t *testing.T, p *Provider, secrets map[string]string) *openshellSandbox {
 	t.Helper()
+
 	sb, err := p.Create(t.Context(), sandbox.Spec{Secrets: secrets})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
+
 	t.Cleanup(func() { _ = sb.Destroy(context.WithoutCancel(t.Context())) })
+
 	return sb.(*openshellSandbox)
 }
 
@@ -567,6 +605,7 @@ func TestRun(t *testing.T) {
 	if _, err := sandbox.Run(t.Context(), sb, sandbox.ExecRequest{Args: []string{"mkdir", "-p", "a/b"}}); err != nil {
 		t.Fatal(err)
 	}
+
 	tests := []struct {
 		name       string
 		req        sandbox.ExecRequest
@@ -593,6 +632,7 @@ func TestRun(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Run: %v", err)
 			}
+
 			if string(res.Stdout) != tt.wantStdout || string(res.Stderr) != tt.wantStderr || res.ExitCode != tt.wantCode {
 				t.Errorf("got (%q, %q, %d), want (%q, %q, %d)",
 					res.Stdout, res.Stderr, res.ExitCode, tt.wantStdout, tt.wantStderr, tt.wantCode)
@@ -609,6 +649,7 @@ func TestFilesPersistAcrossStarts(t *testing.T) {
 	if err != nil || res.ExitCode != 0 {
 		t.Fatalf("write: %v, %+v", err, res)
 	}
+
 	res, err = sandbox.Run(ctx, sb, sandbox.ExecRequest{Args: []string{"cat", "f"}})
 	if err != nil || string(res.Stdout) != "kept\n" {
 		t.Fatalf("read: %v, %q", err, res.Stdout)
@@ -622,10 +663,12 @@ func TestSandboxesAreSeparate(t *testing.T) {
 	if _, err := sandbox.Run(t.Context(), a, sandbox.ExecRequest{Args: []string{"touch", "f"}}); err != nil {
 		t.Fatal(err)
 	}
+
 	res, err := sandbox.Run(t.Context(), b, sandbox.ExecRequest{Args: []string{"test", "-e", "f"}})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if res.ExitCode == 0 {
 		t.Error("file written in one sandbox is visible in another")
 	}
@@ -633,6 +676,7 @@ func TestSandboxesAreSeparate(t *testing.T) {
 
 func TestStartError(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t, makeConfig()))
+
 	tests := []struct {
 		name string
 		req  sandbox.StartRequest
@@ -657,6 +701,7 @@ func TestStartError(t *testing.T) {
 // Start waits for that answer.
 func TestStartOnMissingSandboxFails(t *testing.T) {
 	sb := &openshellSandbox{provider: makeProvider(t, makeConfig()), name: "copilot-missing"}
+
 	_, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"true"}})
 	if err == nil {
 		t.Error("Start succeeded in a sandbox that does not exist")
@@ -665,10 +710,12 @@ func TestStartOnMissingSandboxFails(t *testing.T) {
 
 func TestMissingDirFails(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t, makeConfig()))
+
 	res, err := sandbox.Run(t.Context(), sb, sandbox.ExecRequest{Args: []string{"true"}, Dir: "no-such-dir"})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if res.ExitCode == 0 {
 		t.Error("a command in a missing dir exited 0")
 	}
@@ -676,10 +723,12 @@ func TestMissingDirFails(t *testing.T) {
 
 func TestMissingCommandExits127(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t, makeConfig()))
+
 	res, err := sandbox.Run(t.Context(), sb, sandbox.ExecRequest{Args: []string{"definitely-not-a-real-binary-xyz"}})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if res.ExitCode != 127 {
 		t.Errorf("ExitCode = %d, want 127; stderr %q", res.ExitCode, res.Stderr)
 	}
@@ -687,16 +736,20 @@ func TestMissingCommandExits127(t *testing.T) {
 
 func TestWriteAfterExitIsEPIPE(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t, makeConfig()))
+
 	proc, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"true"}})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if _, err := proc.Wait(); err != nil {
 		t.Fatal(err)
 	}
+
 	if _, err := proc.Write([]byte("x")); !errors.Is(err, syscall.EPIPE) {
 		t.Errorf("Write = %v, want EPIPE", err)
 	}
+
 	if err := proc.CloseStdin(); err != nil {
 		t.Errorf("CloseStdin = %v, want nil", err)
 	}
@@ -704,17 +757,21 @@ func TestWriteAfterExitIsEPIPE(t *testing.T) {
 
 func TestContextCancel(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t, makeConfig()))
+
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 
 	start := time.Now()
+
 	res, err := sandbox.Run(ctx, sb, sandbox.ExecRequest{Args: []string{"sleep", "60"}})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("err = %v, want DeadlineExceeded", err)
 	}
+
 	if res.ExitCode != -1 {
 		t.Errorf("ExitCode = %d, want -1", res.ExitCode)
 	}
+
 	if time.Since(start) > 30*time.Second {
 		t.Error("Run did not return promptly after cancel")
 	}
@@ -722,17 +779,21 @@ func TestContextCancel(t *testing.T) {
 
 func TestKill(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t, makeConfig()))
+
 	proc, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"sleep", "60"}})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if err := proc.Kill(); err != nil {
 		t.Fatalf("Kill: %v", err)
 	}
+
 	code, err := proc.Wait()
 	if code != -1 || err != nil {
 		t.Errorf("Wait = (%d, %v), want (-1, nil)", code, err)
 	}
+
 	if err := proc.Kill(); err != nil {
 		t.Errorf("Kill after exit: %v", err)
 	}
@@ -740,15 +801,18 @@ func TestKill(t *testing.T) {
 
 func TestKillAfterExitKeepsExitCode(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t, makeConfig()))
+
 	proc, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"sh", "-c", "exit 3"}})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	<-proc.(*process).done // exited, but Wait not called yet
 
 	if err := proc.Kill(); err != nil {
 		t.Fatalf("Kill: %v", err)
 	}
+
 	code, err := proc.Wait()
 	if code != 3 || err != nil {
 		t.Errorf("Wait = (%d, %v), want (3, nil)", code, err)
@@ -762,6 +826,7 @@ func TestKillStopsChildren(t *testing.T) {
 	// The shell starts sleep in the background, prints its PID, and waits.
 	// Both ignore the signals a hangup would send.
 	stdout, stdoutWriter := io.Pipe()
+
 	proc, err := sb.Start(ctx, sandbox.StartRequest{
 		Args:   []string{"sh", "-c", `trap "" HUP INT TERM; sleep 300 & echo $!; wait`},
 		Stdout: stdoutWriter,
@@ -769,10 +834,12 @@ func TestKillStopsChildren(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	line, err := readLine(stdout)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	childPID, err := strconv.Atoi(line)
 	if err != nil {
 		t.Fatalf("bad child PID %q", line)
@@ -781,23 +848,29 @@ func TestKillStopsChildren(t *testing.T) {
 	if err := proc.Kill(); err != nil {
 		t.Fatalf("Kill: %v", err)
 	}
+
 	go io.Copy(io.Discard, stdout) // let Wait finish writing
+
 	_, _ = proc.Wait()
 	_ = stdoutWriter.Close()
 
 	// The gateway kills the processes shortly after the stream closes.
 	deadline := time.Now().Add(10 * time.Second)
+
 	for {
 		res, err := sandbox.Run(ctx, sb, sandbox.ExecRequest{Args: []string{"kill", "-0", strconv.Itoa(childPID)}})
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		if res.ExitCode != 0 {
 			return
 		}
+
 		if time.Now().After(deadline) {
 			t.Fatal("the child process still runs 10 seconds after Kill")
 		}
+
 		time.Sleep(200 * time.Millisecond)
 	}
 }
@@ -806,40 +879,50 @@ func TestKillStopsChildren(t *testing.T) {
 // line is consumed.
 func readLine(r io.Reader) (string, error) {
 	var line []byte
+
 	b := make([]byte, 1)
 	for {
 		n, err := r.Read(b)
 		if err != nil {
 			return "", err
 		}
+
 		if n == 0 {
 			continue
 		}
+
 		if b[0] == '\n' {
 			return string(line), nil
 		}
+
 		line = append(line, b[0])
 	}
 }
 
 func TestStreamingStdin(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t, makeConfig()))
+
 	var out bytes.Buffer
+
 	proc, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"cat"}, Stdout: &out})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	for _, s := range []string{"a", "b", "c"} {
 		if _, err := proc.Write([]byte(s)); err != nil {
 			t.Fatalf("Write: %v", err)
 		}
 	}
+
 	if err := proc.CloseStdin(); err != nil {
 		t.Fatalf("CloseStdin: %v", err)
 	}
+
 	if err := proc.CloseStdin(); err != nil {
 		t.Fatalf("second CloseStdin: %v", err)
 	}
+
 	code, err := proc.Wait()
 	if code != 0 || err != nil || out.String() != "abc" {
 		t.Errorf("got (%d, %v, %q), want (0, nil, \"abc\")", code, err, out.String())
@@ -854,6 +937,7 @@ func TestEnvIsNotLogged(t *testing.T) {
 	ctx := t.Context()
 
 	secret := "secret-" + rand.Text()
+
 	res, err := sandbox.Run(ctx, sb, sandbox.ExecRequest{
 		Args: []string{"sh", "-c", `test "$TOKEN" = ` + secret},
 		Env:  map[string]string{"TOKEN": secret},
@@ -866,6 +950,7 @@ func TestEnvIsNotLogged(t *testing.T) {
 	// that the gateway would log the env, and that the check below finds
 	// it.
 	control := "control-" + rand.Text()
+
 	_, err = p.client.Exec().Run(ctx, p.workspace, sb.name, []string{"true"},
 		v1.ExecOptions{Env: map[string]string{"TOKEN": control}, NoLoginShell: true})
 	if err != nil {
@@ -877,13 +962,16 @@ func TestEnvIsNotLogged(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer logs.Close()
+
 	text, err := io.ReadAll(logs)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if !bytes.Contains(text, []byte(control)) {
 		t.Fatal("the control env value is not in the gateway's logs, so this test checks nothing")
 	}
+
 	if bytes.Contains(text, []byte(secret)) {
 		t.Error("the env value is in the gateway's logs")
 	}
@@ -902,14 +990,17 @@ func TestDestroy(t *testing.T) {
 	if err := sb.Destroy(ctx); err != nil {
 		t.Fatalf("Destroy: %v", err)
 	}
+
 	if err := sb.Destroy(ctx); err != nil {
 		t.Fatalf("second Destroy: %v", err)
 	}
+
 	_, _ = proc.Wait()
 
 	if !waitForGone(t, p, sb.name) {
 		t.Error("sandbox still exists 2 minutes after Destroy")
 	}
+
 	if _, err := sb.Start(ctx, sandbox.StartRequest{Args: []string{"true"}}); err == nil {
 		t.Error("Start after Destroy succeeded")
 	}
@@ -919,13 +1010,16 @@ func TestDestroy(t *testing.T) {
 // deleted.
 func waitForGone(t *testing.T, p *Provider, name string) bool {
 	t.Helper()
+
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
+
 	for {
 		_, err := p.client.Sandboxes().Get(ctx, p.workspace, name)
 		if v1.IsNotFound(err) {
 			return true
 		}
+
 		select {
 		case <-ctx.Done():
 			return false
@@ -947,11 +1041,13 @@ func TestSecrets(t *testing.T) {
 	if err != nil || res.ExitCode != 0 {
 		t.Fatalf("printenv: %v, %+v", err, res)
 	}
+
 	if got := strings.TrimSpace(string(res.Stdout)); got == "" || strings.Contains(got, secret) {
 		t.Errorf("TEST_TOKEN = %q in the sandbox, want a placeholder", got)
 	}
 
 	echo := fmt.Sprintf("host.docker.internal:%d", echoPort)
+
 	tests := []struct {
 		name   string
 		script string
@@ -979,6 +1075,7 @@ func TestSecrets(t *testing.T) {
 			if err != nil || res.ExitCode != 0 {
 				t.Fatalf("wget: %v, exit code %d, stderr %q", err, res.ExitCode, res.Stderr)
 			}
+
 			if string(res.Stdout) != tt.want {
 				t.Errorf("echo server got %q, want %q", res.Stdout, tt.want)
 			}
@@ -997,10 +1094,12 @@ func TestSecretsSplitByProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	var types []string
 	for _, provider := range attached {
 		types = append(types, provider.Type)
 	}
+
 	slices.Sort(types)
 	// If TEST_TOKEN went to otherProfile, there would be only one.
 	if want := []string{otherProfile, testProfile}; !slices.Equal(types, want) {
@@ -1011,6 +1110,7 @@ func TestSecretsSplitByProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if len(labelled) != 2 {
 		t.Errorf("found %d providers by label, want 2", len(labelled))
 	}
@@ -1018,6 +1118,7 @@ func TestSecretsSplitByProfile(t *testing.T) {
 	if err := sb.Destroy(ctx); err != nil {
 		t.Fatalf("Destroy: %v", err)
 	}
+
 	for _, name := range sb.providers {
 		if _, err := p.client.Providers().Get(ctx, p.workspace, name); !v1.IsNotFound(err) {
 			t.Errorf("provider %s after Destroy: err = %v, want NotFound", name, err)
@@ -1027,6 +1128,7 @@ func TestSecretsSplitByProfile(t *testing.T) {
 
 func TestUndeclaredSecretFails(t *testing.T) {
 	p := makeProvider(t, makeConfig())
+
 	_, err := p.Create(t.Context(), sandbox.Spec{Secrets: map[string]string{"UNDECLARED": "x"}})
 	if err == nil || !strings.Contains(err.Error(), "UNDECLARED") {
 		t.Errorf("Create = %v, want an error naming UNDECLARED", err)
@@ -1038,6 +1140,7 @@ func TestUndeclaredSecretFails(t *testing.T) {
 func TestFailedCreateDeletesProviders(t *testing.T) {
 	cfg := makeConfig()
 	cfg.Template = "no-such-template"
+
 	p := makeProvider(t, cfg)
 	if _, err := p.Create(t.Context(), sandbox.Spec{Secrets: map[string]string{"TEST_TOKEN": "x"}}); err == nil {
 		t.Fatal("Create succeeded with a missing template")
@@ -1049,6 +1152,7 @@ func TestFailedCreateDeletesProviders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	for _, provider := range left {
 		t.Errorf("provider %s left after a failed Create", provider.Name)
 	}
@@ -1069,6 +1173,7 @@ func TestStaticToken(t *testing.T) {
 // fetchToken gets an access token from the mock issuer.
 func fetchToken(t *testing.T) string {
 	t.Helper()
+
 	resp, err := http.PostForm(issuer+"/token", url.Values{
 		"grant_type":    {"client_credentials"},
 		"client_id":     {testClientID},
@@ -1078,15 +1183,18 @@ func fetchToken(t *testing.T) string {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
+
 	var body struct {
 		AccessToken string `json:"access_token"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
+
 	if body.AccessToken == "" {
 		t.Fatalf("no access token; status %s", resp.Status)
 	}
+
 	return body.AccessToken
 }
 
@@ -1120,6 +1228,7 @@ func TestLoadConfig(t *testing.T) {
 			t.Setenv("SANDBOX_OPENSHELL_GATEWAY", tt.gateway)
 			t.Setenv("SANDBOX_OPENSHELL_TEMPLATE", tt.template)
 			t.Setenv("SANDBOX_OPENSHELL_PROFILES", tt.profiles)
+
 			if _, err := LoadConfig(); (err != nil) != tt.wantErr {
 				t.Errorf("LoadConfig error = %v, want error %v", err, tt.wantErr)
 			}

@@ -43,10 +43,12 @@ func implementIssue(ctx context.Context, s *stack.Stack) error {
 		if err != nil {
 			return false
 		}
+
 		for _, mr := range mrs {
 			if !strings.Contains(mr.Title+mr.Description, issueRef) {
 				continue
 			}
+
 			content, _, err := s.Admin.RepositoryFiles.GetRawFile(project.ID, "hello.txt", &gitlab.GetRawFileOptions{
 				Ref: new(mr.SourceBranch),
 			}, gitlab.WithContext(ctx))
@@ -54,7 +56,9 @@ func implementIssue(ctx context.Context, s *stack.Stack) error {
 				return true
 			}
 		}
+
 		return false
 	}
+
 	return s.WaitForBot(ctx, project, "open a merge request that adds hello.txt and refers to "+issueRef, hasMR)
 }

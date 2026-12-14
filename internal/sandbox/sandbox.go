@@ -37,8 +37,10 @@ func AddSecrets(env, secrets map[string]string) map[string]string {
 	if len(secrets) == 0 {
 		return env
 	}
+
 	out := maps.Clone(secrets)
 	maps.Copy(out, env)
+
 	return out
 }
 
@@ -110,6 +112,7 @@ type ExecResult struct {
 // of Stdin (a broken pipe) is not an error.
 func Run(ctx context.Context, sb Sandbox, req ExecRequest) (ExecResult, error) {
 	var stdout, stderr bytes.Buffer
+
 	proc, err := sb.Start(ctx, StartRequest{
 		Args:   req.Args,
 		Dir:    req.Dir,
@@ -122,21 +125,25 @@ func Run(ctx context.Context, sb Sandbox, req ExecRequest) (ExecResult, error) {
 	}
 
 	var writeErr error
+
 	if len(req.Stdin) > 0 {
 		if _, err := proc.Write(req.Stdin); err != nil && !errors.Is(err, syscall.EPIPE) {
 			writeErr = fmt.Errorf("write stdin: %w", err)
 			_ = proc.Kill()
 		}
 	}
+
 	if err := proc.CloseStdin(); err != nil && writeErr == nil && !errors.Is(err, syscall.EPIPE) {
 		writeErr = fmt.Errorf("close stdin: %w", err)
 		_ = proc.Kill()
 	}
 
 	code, err := proc.Wait()
+
 	res := ExecResult{Stdout: stdout.Bytes(), Stderr: stderr.Bytes(), ExitCode: code}
 	if writeErr != nil {
 		return res, writeErr
 	}
+
 	return res, err
 }

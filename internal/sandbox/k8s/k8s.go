@@ -65,6 +65,7 @@ func LoadConfig() (Config, error) {
 	if cfg.WarmPool == "" {
 		return Config{}, errors.New("SANDBOX_K8S_WARM_POOL is not set")
 	}
+
 	return cfg, nil
 }
 
@@ -93,6 +94,7 @@ func NewProvider(ctx context.Context, cfg Config) (*Provider, error) {
 		clientcmd.NewDefaultClientConfigLoadingRules(),
 		&clientcmd.ConfigOverrides{},
 	)
+
 	restConfig, err := kubeconfig.ClientConfig()
 	if err != nil {
 		return nil, fmt.Errorf("k8s sandbox: load kubeconfig: %w", err)
@@ -107,6 +109,7 @@ func NewProvider(ctx context.Context, cfg Config) (*Provider, error) {
 	}
 
 	log := logr.FromSlogHandler(logging.Get(ctx).Handler())
+
 	k8s, err := agentsandbox.NewK8sHelper(restConfig, log)
 	if err != nil {
 		return nil, fmt.Errorf("k8s sandbox: %w", err)
@@ -130,6 +133,7 @@ func NewProvider(ctx context.Context, cfg Config) (*Provider, error) {
 	if _, err := agentsandbox.New(ctx, opts); err != nil {
 		return nil, fmt.Errorf("k8s sandbox: %w", err)
 	}
+
 	return &Provider{opts: opts}, nil
 }
 
@@ -140,11 +144,14 @@ func (p *Provider) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandb
 	if err != nil {
 		return nil, fmt.Errorf("create sandbox: %w", err)
 	}
+
 	if err := sb.Open(ctx); err != nil {
 		return nil, fmt.Errorf("create sandbox: %w", err)
 	}
+
 	logging.Get(ctx).Info("k8s sandbox: claimed a sandbox from the warm pool",
 		"claim", sb.ClaimName(), "sandbox", sb.SandboxName(), "pod", sb.PodName())
+
 	return &k8sSandbox{sb: sb, secrets: spec.Secrets}, nil
 }
 
@@ -164,9 +171,12 @@ func (s *k8sSandbox) Destroy(ctx context.Context) error {
 	if s.destroyed.Swap(true) {
 		return nil
 	}
+
 	if err := s.sb.Close(ctx); err != nil {
 		return fmt.Errorf("destroy sandbox: %w", err)
 	}
+
 	logging.Get(ctx).Debug("k8s sandbox: deleted claim", "claim", s.sb.ClaimName())
+
 	return nil
 }

@@ -26,6 +26,7 @@ func (f *fakeGitLab) HasBotAccess(_ context.Context, projectID int64) (bool, err
 	if projectID == f.failProject {
 		return false, errors.New("gitlab down")
 	}
+
 	return f.botProjects[projectID], nil
 }
 
@@ -41,7 +42,9 @@ func (f *fakeGitLab) SaveProjectHook(_ context.Context, projectID int64, url, si
 	if url != testHookURL {
 		return errors.New("wrong URL " + url)
 	}
+
 	f.hooks[projectID] = signingToken
+
 	return nil
 }
 
@@ -49,7 +52,9 @@ func (f *fakeGitLab) RemoveProjectHooks(_ context.Context, projectID int64, url 
 	if url != testHookURL {
 		return errors.New("wrong URL " + url)
 	}
+
 	delete(f.hooks, projectID)
+
 	return nil
 }
 
@@ -69,6 +74,7 @@ func (f *fakeStore) FindWebhookToken(_ context.Context, projectID int64) (string
 	if !ok {
 		return "", storage.ErrNotFound
 	}
+
 	return token, nil
 }
 
@@ -89,6 +95,7 @@ func (f *fakeStore) ListWebhookProjects(context.Context) ([]int64, error) {
 func makeFakes() (*fakeGitLab, *fakeStore) {
 	api := &fakeGitLab{botProjects: map[int64]bool{}, groupProjects: map[int64][]int64{}, hooks: map[int64]string{}}
 	store := &fakeStore{tokens: map[int64]string{}}
+
 	return api, store
 }
 
@@ -100,13 +107,16 @@ func TestReconcileProjectAddsHook(t *testing.T) {
 	if err := r.ReconcileProject(t.Context(), 5); err != nil {
 		t.Fatalf("ReconcileProject: %v", err)
 	}
+
 	token := store.tokens[5]
 	if !strings.HasPrefix(token, "whsec_") {
 		t.Errorf("stored token = %q, want a whsec_ token", token)
 	}
+
 	if api.hooks[5] != token {
 		t.Errorf("webhook token = %q, want the stored one %q", api.hooks[5], token)
 	}
+
 	if !slices.Equal(store.locked, []int64{5}) {
 		t.Errorf("locked %v, want [5]", store.locked)
 	}
@@ -124,6 +134,7 @@ func TestReconcileProjectKeepsToken(t *testing.T) {
 	if err := r.ReconcileProject(t.Context(), 5); err != nil {
 		t.Fatalf("ReconcileProject: %v", err)
 	}
+
 	if store.tokens[5] != "whsec_old" || api.hooks[5] != "whsec_old" {
 		t.Errorf("stored token %q, webhook token %q; want whsec_old for both", store.tokens[5], api.hooks[5])
 	}
@@ -138,9 +149,11 @@ func TestReconcileProjectRemovesHook(t *testing.T) {
 	if err := r.ReconcileProject(t.Context(), 5); err != nil {
 		t.Fatalf("ReconcileProject: %v", err)
 	}
+
 	if _, ok := store.tokens[5]; ok {
 		t.Error("token still stored")
 	}
+
 	if _, ok := api.hooks[5]; ok {
 		t.Error("webhook still there")
 	}
@@ -149,6 +162,7 @@ func TestReconcileProjectRemovesHook(t *testing.T) {
 func TestReconcileProjectError(t *testing.T) {
 	api, store := makeFakes()
 	api.failProject = 5
+
 	r := NewReconciler(api, store, testHookURL)
 	if err := r.ReconcileProject(t.Context(), 5); err == nil {
 		t.Error("ReconcileProject: no error, want one")
@@ -167,6 +181,7 @@ func TestReconcileGroup(t *testing.T) {
 	if err := r.ReconcileGroup(t.Context(), 9); err != nil {
 		t.Fatalf("ReconcileGroup: %v", err)
 	}
+
 	if got := slices.Sorted(maps.Keys(api.hooks)); !slices.Equal(got, []int64{5, 7}) {
 		t.Errorf("projects with webhooks = %v, want [5 7]", got)
 	}
@@ -187,12 +202,15 @@ func TestReconcileAll(t *testing.T) {
 	if err := r.ReconcileAll(t.Context()); err != nil {
 		t.Fatalf("ReconcileAll: %v", err)
 	}
+
 	if got := slices.Sorted(maps.Keys(api.hooks)); !slices.Equal(got, []int64{5, 6}) {
 		t.Errorf("projects with webhooks = %v, want [5 6]", got)
 	}
+
 	if got := slices.Sorted(maps.Keys(store.tokens)); !slices.Equal(got, []int64{5, 6}) {
 		t.Errorf("projects with tokens = %v, want [5 6]", got)
 	}
+
 	if !slices.Equal(store.locked, []int64{5, 6, 7}) {
 		t.Errorf("locked %v, want each project once: [5 6 7]", store.locked)
 	}
@@ -210,6 +228,7 @@ func TestReconcileAllGoesOn(t *testing.T) {
 	if err := r.ReconcileAll(t.Context()); err == nil {
 		t.Error("ReconcileAll: no error, want project 5's")
 	}
+
 	if _, ok := api.hooks[6]; !ok {
 		t.Error("project 6 has no webhook")
 	}

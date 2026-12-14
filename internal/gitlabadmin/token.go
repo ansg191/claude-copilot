@@ -43,28 +43,35 @@ func (c *Client) CreateJobToken(ctx context.Context, name string, projectID int6
 	if err != nil {
 		return Token{}, err
 	}
+
 	if bot == nil {
 		return Token{}, fmt.Errorf("gitlabadmin: no bot user named %q", c.botUsername)
 	}
+
 	askerUser, err := c.findUser(ctx, asker)
 	if err != nil {
 		return Token{}, err
 	}
+
 	if askerUser == nil {
 		return Token{}, fmt.Errorf("gitlabadmin: no user named %q", asker)
 	}
+
 	project, _, err := c.api.Projects.GetProject(projectID, nil, gitlab.WithContext(ctx))
 	if err != nil {
 		return Token{}, fmt.Errorf("gitlabadmin: get project %d: %w", projectID, err)
 	}
+
 	readable, err := c.findReadableProjects(ctx, bot, askerUser, project)
 	if err != nil {
 		return Token{}, err
 	}
+
 	permissions := slices.Clone(projectPermissions)
 	if canPush {
 		permissions = append(permissions, "push_code")
 	}
+
 	logging.Get(ctx).Info("gitlabadmin: creating job token", "name", name, "project", projectID, "asker", asker, "can_push", canPush,
 		"bot_user_id", bot.ID, "asker_user_id", askerUser.ID,
 		"read_projects", readable.full, "code_read_projects", readable.codeOnly)
@@ -94,6 +101,7 @@ func (c *Client) CreateJobToken(ctx context.Context, name string, projectID int6
 			Permissions: readPermissions,
 		})
 	}
+
 	if len(readable.codeOnly) > 0 {
 		opts.GranularScopes = append(opts.GranularScopes, &gitlab.GranularScopeOptions{
 			Access:      new(gitlab.GranularScopeAccessSelectedMemberships),
@@ -101,13 +109,16 @@ func (c *Client) CreateJobToken(ctx context.Context, name string, projectID int6
 			Permissions: codeReadPermissions,
 		})
 	}
+
 	created, _, err := c.api.Users.CreatePersonalAccessToken(bot.ID, opts, gitlab.WithContext(ctx))
 	if err != nil {
 		return Token{}, fmt.Errorf("gitlabadmin: create token: %w", err)
 	}
+
 	if created.ID == 0 || created.Token == "" {
 		return Token{}, errors.New("gitlabadmin: create token: response has no token")
 	}
+
 	return Token{ID: created.ID, Value: created.Token}, nil
 }
 
@@ -116,6 +127,7 @@ func (c *Client) RevokeToken(ctx context.Context, id int64) error {
 	if _, err := c.api.PersonalAccessTokens.RevokePersonalAccessTokenByID(id, gitlab.WithContext(ctx)); err != nil {
 		return fmt.Errorf("gitlabadmin: revoke token %d: %w", id, err)
 	}
+
 	return nil
 }
 

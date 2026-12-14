@@ -22,11 +22,13 @@ const redacted = "[REDACTED]"
 // does can put them in the log.
 func HideSecrets(ctx context.Context, secrets ...string) context.Context {
 	var kept []string
+
 	for _, s := range secrets {
 		if len(s) >= minSecretLen {
 			kept = append(kept, s)
 		}
 	}
+
 	if len(kept) == 0 {
 		return ctx
 	}
@@ -34,6 +36,7 @@ func HideSecrets(ctx context.Context, secrets ...string) context.Context {
 	slices.SortFunc(kept, func(a, b string) int { return len(b) - len(a) })
 
 	handler := &hidingHandler{next: Get(ctx).Handler(), secrets: kept}
+
 	return Put(ctx, slog.New(handler))
 }
 
@@ -54,6 +57,7 @@ func (h *hidingHandler) Handle(ctx context.Context, r slog.Record) error {
 		clean.AddAttrs(h.hideAttr(a))
 		return true
 	})
+
 	return h.next.Handle(ctx, clean)
 }
 
@@ -62,6 +66,7 @@ func (h *hidingHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	for i, a := range attrs {
 		clean[i] = h.hideAttr(a)
 	}
+
 	return &hidingHandler{next: h.next.WithAttrs(clean), secrets: h.secrets}
 }
 
@@ -78,10 +83,12 @@ func (h *hidingHandler) hideAttr(a slog.Attr) slog.Attr {
 
 	case slog.KindGroup:
 		group := value.Group()
+
 		clean := make([]slog.Attr, len(group))
 		for i, member := range group {
 			clean[i] = h.hideAttr(member)
 		}
+
 		return slog.Attr{Key: a.Key, Value: slog.GroupValue(clean...)}
 
 	case slog.KindAny:
@@ -90,6 +97,7 @@ func (h *hidingHandler) hideAttr(a slog.Attr) slog.Attr {
 		if hidden := h.hideString(text); hidden != text {
 			return slog.String(a.Key, hidden)
 		}
+
 		return slog.Attr{Key: a.Key, Value: value}
 
 	default:
@@ -103,5 +111,6 @@ func (h *hidingHandler) hideString(s string) string {
 	for _, secret := range h.secrets {
 		s = strings.ReplaceAll(s, secret, redacted)
 	}
+
 	return s
 }

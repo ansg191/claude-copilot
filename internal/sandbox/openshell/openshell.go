@@ -95,12 +95,15 @@ func LoadConfig() (Config, error) {
 	if cfg.Gateway == "" {
 		return Config{}, errors.New("SANDBOX_OPENSHELL_GATEWAY is not set")
 	}
+
 	if cfg.Template == "" {
 		return Config{}, errors.New("SANDBOX_OPENSHELL_TEMPLATE is not set")
 	}
+
 	if cfg.Profiles == "" {
 		return Config{}, errors.New("SANDBOX_OPENSHELL_PROFILES is not set")
 	}
+
 	return cfg, nil
 }
 
@@ -132,9 +135,11 @@ func NewProvider(_ context.Context, cfg Config) (*Provider, error) {
 	if cfg.Gateway == "" {
 		return nil, errors.New("openshell sandbox: empty gateway")
 	}
+
 	if cfg.Template == "" {
 		return nil, errors.New("openshell sandbox: empty template")
 	}
+
 	workspace := cfg.Workspace
 	if workspace == "" {
 		workspace = "default"
@@ -144,19 +149,23 @@ func NewProvider(_ context.Context, cfg Config) (*Provider, error) {
 	if err != nil {
 		return nil, fmt.Errorf("openshell sandbox: %w", err)
 	}
+
 	var tlsConfig *v1.TLSConfig
 	if cfg.CAFile != "" {
 		tlsConfig = &v1.TLSConfig{CAFile: cfg.CAFile}
 	}
+
 	client, err := v1.NewClient(v1.Config{Address: cfg.Gateway, Auth: auth, TLS: tlsConfig})
 	if err != nil {
 		return nil, fmt.Errorf("openshell sandbox: %w", err)
 	}
+
 	conn, err := dialExec(cfg.Gateway, cfg.CAFile, auth)
 	if err != nil {
 		_ = client.Close()
 		return nil, fmt.Errorf("openshell sandbox: %w", err)
 	}
+
 	return &Provider{
 		client:    client,
 		exec:      pb.NewOpenShellClient(conn),
@@ -183,9 +192,11 @@ func makeAuth(cfg Config) (v1.AuthProvider, error) {
 		if cfg.OIDCAudience != "" {
 			opts = append(opts, oidc.WithAudience(cfg.OIDCAudience))
 		}
+
 		if cfg.OIDCScopes != "" {
 			opts = append(opts, oidc.WithScopes(strings.Fields(cfg.OIDCScopes)...))
 		}
+
 		return oidc.NewClientCredentialsAuth(opts...)
 	default:
 		return v1.NoAuth(), nil
@@ -200,27 +211,33 @@ func makeAuth(cfg Config) (v1.AuthProvider, error) {
 // an http:// address, TLS otherwise.
 func dialExec(address, caFile string, auth v1.AuthProvider) (*grpc.ClientConn, error) {
 	var creds credentials.TransportCredentials
+
 	if plain, ok := strings.CutPrefix(address, "http://"); ok {
 		if auth.RequireTransportSecurity() {
 			return nil, errors.New("credentials need TLS, but the gateway address is http://")
 		}
+
 		address = plain
 		creds = insecure.NewCredentials()
 	} else {
 		address = strings.TrimPrefix(address, "https://")
 		tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
+
 		if caFile != "" {
 			pem, err := os.ReadFile(caFile)
 			if err != nil {
 				return nil, fmt.Errorf("read CA file: %w", err)
 			}
+
 			tlsConfig.RootCAs = x509.NewCertPool()
 			if !tlsConfig.RootCAs.AppendCertsFromPEM(pem) {
 				return nil, fmt.Errorf("no certificates in CA file %s", caFile)
 			}
 		}
+
 		creds = credentials.NewTLS(tlsConfig)
 	}
+
 	return grpc.NewClient(address,
 		grpc.WithTransportCredentials(creds),
 		grpc.WithPerRPCCredentials(auth),
@@ -237,16 +254,20 @@ func (p *Provider) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandb
 	// even if a create call fails after the gateway made them. The gateway
 	// allows sandbox names of up to 19 characters.
 	name := "copilot-" + strings.ToLower(rand.Text()[:11])
+
 	providers, err := p.createProviders(ctx, name, spec.Secrets)
 	if err == nil {
 		err = p.createSandbox(ctx, name, providers)
 	}
+
 	if err != nil {
 		p.cleanUp(name, providers)
 		return nil, fmt.Errorf("create sandbox: %w", err)
 	}
+
 	logging.Get(ctx).Info("openshell sandbox: created", "sandbox", name, "providers", providers,
 		"workspace", p.workspace, "template", p.template)
+
 	return &openshellSandbox{provider: p, name: name, providers: providers}, nil
 }
 
@@ -258,14 +279,18 @@ func (p *Provider) createProviders(ctx context.Context, name string, secrets map
 	if err != nil {
 		return nil, err
 	}
+
 	var names []string
+
 	for _, profile := range p.profiles {
 		group := groups[profile]
 		if len(group) == 0 {
 			continue
 		}
+
 		providerName := fmt.Sprintf("%s-%d", name, len(names)+1)
 		names = append(names, providerName)
+
 		_, err := p.client.Providers().Create(ctx, p.workspace, &v1.Provider{
 			Name:   providerName,
 			Type:   profile,
@@ -282,6 +307,7 @@ func (p *Provider) createProviders(ctx context.Context, name string, secrets map
 			return names, fmt.Errorf("create provider for profile %s: %w", profile, err)
 		}
 	}
+
 	return names, nil
 }
 
@@ -295,11 +321,13 @@ func (p *Provider) groupSecrets(ctx context.Context, secrets map[string]string) 
 	}
 
 	owners := map[string]string{} // env var -> the profile that gets it
+
 	for _, id := range p.profiles {
 		profile, err := p.client.Providers().Profiles().Get(ctx, p.workspace, id)
 		if err != nil {
 			return nil, fmt.Errorf("get profile %s: %w", id, err)
 		}
+
 		for _, credential := range profile.Credentials {
 			for _, envVar := range credential.EnvVars {
 				if _, taken := owners[envVar]; !taken {
@@ -314,11 +342,14 @@ func (p *Provider) groupSecrets(ctx context.Context, secrets map[string]string) 
 		if !ok {
 			return nil, fmt.Errorf("no profile in %q declares the env var %s", p.profiles, envVar)
 		}
+
 		if groups[owner] == nil {
 			groups[owner] = map[string]string{}
 		}
+
 		groups[owner][envVar] = value
 	}
+
 	return groups, nil
 }
 
@@ -331,9 +362,12 @@ func (p *Provider) createSandbox(ctx context.Context, name string, providers []s
 	if err != nil {
 		return err
 	}
+
 	readyCtx, cancel := context.WithTimeout(ctx, readyTimeout)
 	defer cancel()
+
 	_, err = p.client.Sandboxes().WaitReady(readyCtx, p.workspace, name)
+
 	return err
 }
 
@@ -342,6 +376,7 @@ func (p *Provider) createSandbox(ctx context.Context, name string, providers []s
 func (p *Provider) cleanUp(name string, providers []string) {
 	ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
 	defer cancel()
+
 	_, _ = p.client.Sandboxes().Delete(ctx, p.workspace, name, v1.DeleteOptions{AllowMissing: true})
 	for _, provider := range providers {
 		_ = p.deleteProvider(ctx, provider)
@@ -358,6 +393,7 @@ func (p *Provider) deleteProvider(ctx context.Context, name string) error {
 		if !v1.IsConflict(err) {
 			return err
 		}
+
 		select {
 		case <-ctx.Done():
 			return err
@@ -384,20 +420,27 @@ func (s *openshellSandbox) Destroy(ctx context.Context) error {
 	if s.destroyed.Swap(true) {
 		return nil
 	}
+
 	p := s.provider
+
 	_, err := p.client.Sandboxes().Delete(ctx, p.workspace, s.name, v1.DeleteOptions{AllowMissing: true})
 	if err != nil {
 		return fmt.Errorf("destroy sandbox: %w", err)
 	}
+
 	var errs []error
+
 	for _, provider := range s.providers {
 		if err := p.deleteProvider(ctx, provider); err != nil {
 			errs = append(errs, fmt.Errorf("delete provider %s: %w", provider, err))
 		}
 	}
+
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("destroy sandbox: %w", err)
 	}
+
 	logging.Get(ctx).Debug("openshell sandbox: deleted", "sandbox", s.name, "providers", s.providers)
+
 	return nil
 }

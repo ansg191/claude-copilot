@@ -24,7 +24,9 @@ func (f *fakeReconciler) ReconcileProject(ctx context.Context, projectID int64) 
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+
 	f.calls = append(f.calls, fmt.Sprintf("project %d", projectID))
+
 	return f.err
 }
 
@@ -32,7 +34,9 @@ func (f *fakeReconciler) ReconcileGroup(ctx context.Context, groupID int64) erro
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+
 	f.calls = append(f.calls, fmt.Sprintf("group %d", groupID))
+
 	return f.err
 }
 
@@ -55,13 +59,17 @@ func projectEvent(eventName string) string {
 
 func serveSystem(t *testing.T, secret, token, body string, reconciler *fakeReconciler) *httptest.ResponseRecorder {
 	t.Helper()
+
 	r := httptest.NewRequest(http.MethodPost, "/system-hook", strings.NewReader(body))
 	r.Header.Set("X-Gitlab-Event", "System Hook")
+
 	if token != "" {
 		r.Header.Set("X-Gitlab-Token", token)
 	}
+
 	w := httptest.NewRecorder()
 	NewSystemHandler(secret, testBot, reconciler).ServeHTTP(w, r)
+
 	return w
 }
 
@@ -94,10 +102,12 @@ func TestSystemHandler(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			reconciler := &fakeReconciler{}
+
 			w := serveSystem(t, tt.secret, tt.token, tt.body, reconciler)
 			if w.Code != tt.wantStatus {
 				t.Errorf("status = %d, want %d", w.Code, tt.wantStatus)
 			}
+
 			if !slices.Equal(reconciler.calls, tt.wantCalls) {
 				t.Errorf("reconciled %q, want %q", reconciler.calls, tt.wantCalls)
 			}
@@ -108,6 +118,7 @@ func TestSystemHandler(t *testing.T) {
 // TestSystemHandlerReconcileError checks that a failed reconcile gets 500.
 func TestSystemHandlerReconcileError(t *testing.T) {
 	reconciler := &fakeReconciler{err: errors.New("gitlab down")}
+
 	w := serveSystem(t, testSystemSecret, testSystemSecret, teamEvent("user_add_to_team", testBot), reconciler)
 	if w.Code != http.StatusInternalServerError {
 		t.Errorf("status = %d, want 500", w.Code)
@@ -127,10 +138,13 @@ func TestSystemHandlerOutlivesRequest(t *testing.T) {
 	} {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
+
 		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/system-hook", strings.NewReader(tc.body))
 		r.Header.Set("X-Gitlab-Token", testSystemSecret)
+
 		reconciler := &fakeReconciler{}
 		NewSystemHandler(testSystemSecret, testBot, reconciler).ServeHTTP(httptest.NewRecorder(), r)
+
 		if want := []string{tc.want}; !slices.Equal(reconciler.calls, want) {
 			t.Errorf("%s: reconciled %q, want %q", tc.body, reconciler.calls, want)
 		}

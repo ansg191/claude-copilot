@@ -52,5 +52,6 @@ func tokenCannotReadAskersHiddenProject(ctx context.Context, s *stack.Stack) err
 	if !stack.IsDenied(err) {
 		return fmt.Errorf("want reading a project the asker cannot read denied, got %v", err)
 	}
+
 	return nil
 }

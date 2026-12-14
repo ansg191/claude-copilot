@@ -22,6 +22,7 @@ func New(w io.Writer, level, format string) (*slog.Logger, error) {
 	if err := minLevel.UnmarshalText([]byte(level)); err != nil {
 		return nil, fmt.Errorf("logging: bad level %q: %w", level, err)
 	}
+
 	opts := &slog.HandlerOptions{Level: minLevel}
 
 	switch strings.ToLower(format) {
@@ -30,6 +31,7 @@ func New(w io.Writer, level, format string) (*slog.Logger, error) {
 	case "json":
 		return slog.New(slog.NewJSONHandler(w, opts)), nil
 	}
+
 	return nil, fmt.Errorf("logging: unknown format %q, want text or json", format)
 }
 
@@ -46,6 +48,7 @@ func Get(ctx context.Context) *slog.Logger {
 	if logger, ok := ctx.Value(ctxKey{}).(*slog.Logger); ok {
 		return logger
 	}
+
 	return slog.Default()
 }
 
@@ -61,6 +64,8 @@ func Shorten(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
+
 	cut := strings.ToValidUTF8(s[:max], "")
+
 	return fmt.Sprintf("%s…(%d more bytes)", cut, len(s)-len(cut))
 }

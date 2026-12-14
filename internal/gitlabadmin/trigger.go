@@ -20,10 +20,12 @@ const minTriggerAccess = gitlab.DeveloperPermissions
 // is not a member may not.
 func (c *Client) CanTrigger(ctx context.Context, projectID int64, username string) (bool, error) {
 	log := logging.Get(ctx).With("project", projectID, "user", username)
+
 	user, err := c.findUser(ctx, username)
 	if err != nil {
 		return false, err
 	}
+
 	if user == nil {
 		log.Debug("gitlabadmin: may not trigger: no such user")
 		return false, nil
@@ -34,6 +36,7 @@ func (c *Client) CanTrigger(ctx context.Context, projectID int64, username strin
 		log.Debug("gitlabadmin: may not trigger: not a project member")
 		return false, nil
 	}
+
 	if err != nil {
 		return false, fmt.Errorf("gitlabadmin: get member %q of project %d: %w", username, projectID, err)
 	}
@@ -41,5 +44,6 @@ func (c *Client) CanTrigger(ctx context.Context, projectID int64, username strin
 	allowed := member.State == "active" && member.AccessLevel >= minTriggerAccess
 	log.Debug("gitlabadmin: checked trigger access", "state", member.State,
 		"access_level", member.AccessLevel, "min_access_level", minTriggerAccess, "allowed", allowed)
+
 	return allowed, nil
 }

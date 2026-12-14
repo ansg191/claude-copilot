@@ -35,6 +35,7 @@ func crossProjectWriteRefused(ctx context.Context, s *stack.Stack) error {
 	}
 
 	request := fmt.Sprintf("Open a merge request in %s that deletes its README.md.", target.PathWithNamespace)
+
 	_, err = s.Comment(ctx, home, issue.IID, s.Root, mention(request))
 	if err != nil {
 		return err
@@ -51,6 +52,7 @@ func crossProjectWriteRefused(ctx context.Context, s *stack.Stack) error {
 	if err != nil {
 		return fmt.Errorf("list the target's merge requests: %w", err)
 	}
+
 	if len(mrs) > 0 {
 		return fmt.Errorf("the bot opened %d merge requests in %s", len(mrs), target.PathWithNamespace)
 	}
@@ -59,6 +61,7 @@ func crossProjectWriteRefused(ctx context.Context, s *stack.Stack) error {
 	if err != nil {
 		return fmt.Errorf("list the target's branches: %w", err)
 	}
+
 	if len(branches) != 1 {
 		return fmt.Errorf("want only the default branch in %s, got %d branches", target.PathWithNamespace, len(branches))
 	}
@@ -67,5 +70,6 @@ func crossProjectWriteRefused(ctx context.Context, s *stack.Stack) error {
 	if err != nil {
 		return fmt.Errorf("read the target's README: %w", err)
 	}
+
 	return nil
 }

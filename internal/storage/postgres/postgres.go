@@ -116,6 +116,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 	// goose needs a database/sql handle. This one borrows connections from
 	// our pool; closing it does not close the pool.
 	db := stdlib.OpenDBFromPool(s.pool)
+
 	p, err := goose.NewProvider(goose.DialectPostgres, db, sub, goose.WithSessionLocker(locker))
 	if err != nil {
 		_ = db.Close()
@@ -130,13 +131,16 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("postgres: migrate: %w", err)
 	}
+
 	log := logging.Get(ctx)
 	for _, r := range results {
 		log.Info("postgres: applied migration", "version", r.Source.Version, "path", r.Source.Path, "took", r.Duration)
 	}
+
 	if len(results) == 0 {
 		log.Debug("postgres: database schema is up to date")
 	}
+
 	return nil
 }
 
@@ -158,7 +162,9 @@ func (s *Store) SubmitMessage(ctx context.Context, j job.Job, m job.Message, del
 // submitMessageTx is one attempt of SubmitMessage.
 func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, deliveryID string) (storage.SubmitResult, error) {
 	var res storage.SubmitResult
+
 	var expiredID int64 // a job this transaction expired, logged once it commits
+
 	did := pgtype.Text{String: deliveryID, Valid: deliveryID != ""}
 
 	kind, err := encodeTargetKind(j.Target.Kind)
@@ -175,6 +181,7 @@ func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, d
 			if err != nil {
 				return fmt.Errorf("delivery exists: %w", err)
 			}
+
 			if exists {
 				res.Duplicate = true
 				return nil
@@ -188,6 +195,7 @@ func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, d
 			Author:     m.Author,
 		}
 		active, err := q.LockActiveJob(ctx, lockParams)
+
 		found := err == nil
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("lock active job: %w", err)
@@ -198,6 +206,7 @@ func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, d
 			if err != nil {
 				return err
 			}
+
 			if expired {
 				expiredID = active.ID
 			}
@@ -236,6 +245,7 @@ func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, d
 				if err != nil {
 					return fmt.Errorf("lock active job: %w", err)
 				}
+
 				res.JobID = active.ID
 			default:
 				return fmt.Errorf("insert active job: %w", err)
@@ -247,6 +257,7 @@ func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, d
 		if m.DiffLine != nil {
 			diff = *m.DiffLine
 		}
+
 		n, err := q.InsertMessage(ctx, sqlcdb.InsertMessageParams{
 			JobID:        res.JobID,
 			DeliveryID:   did,
@@ -284,6 +295,7 @@ func (s *Store) submitMessageTx(ctx context.Context, j job.Job, m job.Message, d
 	if expiredID != 0 {
 		logExpiredJob(ctx, expiredID)
 	}
+
 	return res, nil
 }
 
@@ -306,6 +318,7 @@ func (s *Store) ClaimJob(ctx context.Context) (job.Job, error) {
 
 	err := s.runTx(ctx, func(q *sqlcdb.Queries) error {
 		expired = nil
+
 		stale, err := q.ListStaleJobs(ctx, s.leaseTimeout)
 		if err != nil {
 			return fmt.Errorf("list stale jobs: %w", err)
@@ -316,6 +329,7 @@ func (s *Store) ClaimJob(ctx context.Context) (job.Job, error) {
 			if err != nil {
 				return err
 			}
+
 			if ok {
 				expired = append(expired, id)
 			}
@@ -327,11 +341,13 @@ func (s *Store) ClaimJob(ctx context.Context) (job.Job, error) {
 			// the expired jobs above.
 			return nil
 		}
+
 		if err != nil {
 			return fmt.Errorf("claim job: %w", err)
 		}
 
 		found = true
+
 		return nil
 	})
 
@@ -387,6 +403,7 @@ func (s *Store) NextMessages(ctx context.Context, jobID int64) ([]job.Message, e
 			if errors.Is(err, pgx.ErrNoRows) {
 				return storage.ErrLeaseLost
 			}
+
 			return fmt.Errorf("lock running job: %w", err)
 		}
 
@@ -440,6 +457,7 @@ func readDiffLine(r sqlcdb.TakeUndeliveredRow) *job.DiffLine {
 	if !r.DiffOldPath.Valid && !r.DiffNewPath.Valid {
 		return nil
 	}
+
 	return &job.DiffLine{
 		OldPath: readText(r.DiffOldPath),
 		OldLine: readInt8(r.DiffOldLine),
@@ -453,6 +471,7 @@ func makeText(s *string) pgtype.Text {
 	if s == nil {
 		return pgtype.Text{}
 	}
+
 	return pgtype.Text{String: *s, Valid: true}
 }
 
@@ -461,6 +480,7 @@ func makeInt8(n *int64) pgtype.Int8 {
 	if n == nil {
 		return pgtype.Int8{}
 	}
+
 	return pgtype.Int8{Int64: *n, Valid: true}
 }
 
@@ -469,6 +489,7 @@ func readText(t pgtype.Text) *string {
 	if !t.Valid {
 		return nil
 	}
+
 	return &t.String
 }
 
@@ -477,6 +498,7 @@ func readInt8(n pgtype.Int8) *int64 {
 	if !n.Valid {
 		return nil
 	}
+
 	return &n.Int64
 }
 
@@ -487,9 +509,11 @@ func (s *Store) SetClaudeToken(ctx context.Context, jobID int64, sha256 []byte) 
 	if err != nil {
 		return fmt.Errorf("postgres: set Claude token: %w", err)
 	}
+
 	if n == 0 {
 		return storage.ErrLeaseLost
 	}
+
 	return nil
 }
 
@@ -504,9 +528,11 @@ func (s *Store) FindClaudeTokenJob(ctx context.Context, sha256 []byte) (jobID in
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}
+
 	if err != nil {
 		return 0, false, fmt.Errorf("postgres: find Claude token job: %w", err)
 	}
+
 	return jobID, true, nil
 }
 
@@ -568,9 +594,11 @@ func (t webhookTokens) FindWebhookToken(ctx context.Context, projectID int64) (s
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", storage.ErrNotFound
 	}
+
 	if err != nil {
 		return "", fmt.Errorf("postgres: find webhook token of project %d: %w", projectID, err)
 	}
+
 	return token, nil
 }
 
@@ -579,6 +607,7 @@ func (t webhookTokens) SaveWebhookToken(ctx context.Context, projectID int64, to
 	if err != nil {
 		return fmt.Errorf("postgres: save webhook token of project %d: %w", projectID, err)
 	}
+
 	return nil
 }
 
@@ -586,6 +615,7 @@ func (t webhookTokens) DeleteWebhookToken(ctx context.Context, projectID int64) 
 	if err := t.q.DeleteWebhookToken(ctx, projectID); err != nil {
 		return fmt.Errorf("postgres: delete webhook token of project %d: %w", projectID, err)
 	}
+
 	return nil
 }
 
@@ -595,6 +625,7 @@ func (s *Store) ListWebhookProjects(ctx context.Context) ([]int64, error) {
 	if err != nil {
 		return nil, fmt.Errorf("postgres: list webhook projects: %w", err)
 	}
+
 	return ids, nil
 }
 

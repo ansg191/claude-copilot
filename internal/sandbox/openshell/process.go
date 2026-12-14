@@ -59,16 +59,20 @@ func (s *openshellSandbox) Start(ctx context.Context, req sandbox.StartRequest) 
 	if len(req.Args) == 0 {
 		return nil, errors.New("start: empty Args")
 	}
+
 	if s.destroyed.Load() {
 		return nil, errors.New("start: sandbox destroyed")
 	}
+
 	if req.Dir != "" && !filepath.IsLocal(req.Dir) {
 		return nil, fmt.Errorf("start: dir %q escapes the sandbox", req.Dir)
 	}
+
 	for k, v := range req.Env {
 		if !envKey.MatchString(k) {
 			return nil, fmt.Errorf("start: bad env key %q", k)
 		}
+
 		if strings.ContainsRune(v, 0) {
 			return nil, fmt.Errorf("start: env %s holds a NUL byte", k)
 		}
@@ -92,6 +96,7 @@ func (s *openshellSandbox) Start(ctx context.Context, req sandbox.StartRequest) 
 	// When the stream ends early, the gateway kills the process and
 	// everything it started.
 	streamCtx, cancel := context.WithCancel(ctx)
+
 	stream, err := openExec(streamCtx, s.provider.exec, start, makeEnvScript(req.Env, end))
 	if err != nil {
 		cancel()
@@ -106,6 +111,7 @@ func (s *openshellSandbox) Start(ctx context.Context, req sandbox.StartRequest) 
 		exitCode: -1,
 	}
 	go p.receive(orDiscard(req.Stdout), orDiscard(req.Stderr))
+
 	return p, nil
 }
 
@@ -118,6 +124,7 @@ func openExec(ctx context.Context, client pb.OpenShellClient, start *pb.ExecSand
 	if err != nil {
 		return nil, err
 	}
+
 	err = stream.Send(&pb.ExecSandboxInput{Payload: &pb.ExecSandboxInput_Start{Start: start}})
 	if err == nil {
 		err = stream.Send(&pb.ExecSandboxInput{Payload: &pb.ExecSandboxInput_Stdin{Stdin: envScript}})
@@ -127,14 +134,17 @@ func openExec(ctx context.Context, client pb.OpenShellClient, start *pb.ExecSand
 	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, err
 	}
+
 	md, err := stream.Header()
 	if err != nil {
 		return nil, err
 	}
+
 	if md == nil {
 		// The stream ended without headers; RecvMsg returns its status.
 		return nil, stream.RecvMsg(nil)
 	}
+
 	return stream, nil
 }
 
@@ -145,8 +155,10 @@ func makeEnvScript(env map[string]string, end string) []byte {
 	for k, v := range env {
 		fmt.Fprintf(&b, "export %s=%s\n", k, quoteShell(v))
 	}
+
 	b.WriteString(end)
 	b.WriteByte('\n')
+
 	return []byte(b.String())
 }
 
@@ -162,6 +174,7 @@ func orDiscard(w io.Writer) io.Writer {
 	if w == nil {
 		return io.Discard
 	}
+
 	return w
 }
 
@@ -203,8 +216,10 @@ func (p *process) receive(stdout, stderr io.Writer) {
 			if !p.exited {
 				p.streamErr = err
 			}
+
 			return
 		}
+
 		switch payload := event.Payload.(type) {
 		case *pb.ExecSandboxEvent_Stdout:
 			p.writeOutput(stdout, payload.Stdout.GetData())
@@ -233,22 +248,28 @@ func (p *process) writeOutput(w io.Writer, b []byte) {
 func (p *process) Write(b []byte) (int, error) {
 	p.sendMu.Lock()
 	defer p.sendMu.Unlock()
+
 	if p.stdinClosed || p.isDone() {
 		return 0, fmt.Errorf("write stdin: %w", syscall.EPIPE)
 	}
+
 	written := 0
 	for written < len(b) {
 		chunk := b[written:min(len(b), written+maxStdinChunk)]
+
 		err := p.stream.Send(&pb.ExecSandboxInput{Payload: &pb.ExecSandboxInput_Stdin{Stdin: chunk}})
 		if errors.Is(err, io.EOF) || p.isDone() {
 			// The stream has ended: the process exited, or was killed.
 			err = syscall.EPIPE
 		}
+
 		if err != nil {
 			return written, fmt.Errorf("write stdin: %w", err)
 		}
+
 		written += len(chunk)
 	}
+
 	return written, nil
 }
 
@@ -267,13 +288,16 @@ func (p *process) isDone() bool {
 func (p *process) CloseStdin() error {
 	p.sendMu.Lock()
 	defer p.sendMu.Unlock()
+
 	if p.stdinClosed {
 		return nil
 	}
+
 	p.stdinClosed = true
 	if err := p.stream.CloseSend(); err != nil {
 		return fmt.Errorf("close stdin: %w", err)
 	}
+
 	return nil
 }
 
@@ -324,7 +348,9 @@ func (p *process) Kill() error {
 	if p.isDone() {
 		return nil
 	}
+
 	p.killed = true
 	p.cancel()
+
 	return nil
 }

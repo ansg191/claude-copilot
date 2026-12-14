@@ -17,6 +17,7 @@ func makeTestLogger() (*slog.Logger, *bytes.Buffer) {
 // checkContains fails t for each of wants that got lacks.
 func checkContains(t *testing.T, got string, wants ...string) {
 	t.Helper()
+
 	for _, want := range wants {
 		if !strings.Contains(got, want) {
 			t.Errorf("log lacks %s:\n%s", want, got)
@@ -34,6 +35,7 @@ func TestLogEventInit(t *testing.T) {
 		`tools=2 mcp_servers="[gitlab=failed other=connected]"`,
 		`level=WARN msg="agent: MCP server did not connect" server=gitlab status=failed`,
 	)
+
 	if strings.Contains(buf.String(), "server=other") {
 		t.Errorf("warned about a connected server:\n%s", buf.String())
 	}
@@ -66,6 +68,7 @@ func TestLogEventToolResults(t *testing.T) {
 func TestLogEventUserTextIsSkipped(t *testing.T) {
 	log, buf := makeTestLogger()
 	logEvent(log, []byte(`{"type":"user","message":{"content":"plain text"}}`))
+
 	if buf.Len() != 0 {
 		t.Errorf("logged a user message with string content:\n%s", buf.String())
 	}
@@ -92,6 +95,7 @@ func TestLogEventOther(t *testing.T) {
 		`msg="agent: event" type=rate_limit_event subtype=x`,
 		`msg="agent: output line is not an event" line="not json"`,
 	)
+
 	if n := strings.Count(buf.String(), "\n"); n != 2 {
 		t.Errorf("logged %d lines, want 2 (blank lines skipped):\n%s", n, buf.String())
 	}
@@ -103,8 +107,10 @@ func TestLineLogger(t *testing.T) {
 	_, _ = l.Write([]byte("first\nsec"))
 	_, _ = l.Write([]byte("ond\n\nthi"))
 	l.flush()
+
 	got := buf.String()
 	checkContains(t, got, "line=first", "line=second", "line=thi")
+
 	if n := strings.Count(got, "msg=stderr"); n != 3 {
 		t.Errorf("logged %d lines, want 3:\n%s", n, got)
 	}

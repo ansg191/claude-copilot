@@ -68,10 +68,12 @@ func TestBuildPromptMR(t *testing.T) {
 		{ID: 2, Reason: job.ReasonReviewRequested, Author: "bob"},
 		{ID: 3, Reason: job.ReasonMention, Author: "carol", Body: "@claude-bot third", NoteID: 300, DiscussionID: "disc-c"},
 	}
+
 	p := buildPrompt(makeMRJob(), msgs)
 	if !strings.HasPrefix(p, "You have been asked to work on a GitLab merge request.") {
 		t.Fatalf("prompt does not start with framing text: %q", p[:min(80, len(p))])
 	}
+
 	for _, want := range []string{
 		`"group/project" (project ID 7)`,
 		"Merge request: !13",
@@ -100,6 +102,7 @@ func TestBuildPromptMR(t *testing.T) {
 func TestBuildPromptForkMR(t *testing.T) {
 	j := makeMRJob()
 	j.FromFork = true
+
 	p := buildPrompt(j, []job.Message{{Reason: job.ReasonReviewRequested, Author: "bob"}})
 	for _, want := range []string{
 		`Source branch: "feature/x" in a fork`,
@@ -111,6 +114,7 @@ func TestBuildPromptForkMR(t *testing.T) {
 			t.Errorf("prompt missing %q", want)
 		}
 	}
+
 	if strings.Contains(p, "git push origin") {
 		t.Error("fork prompt tells the agent to push")
 	}
@@ -129,6 +133,7 @@ func TestBuildPromptIssue(t *testing.T) {
 			t.Errorf("prompt missing %q", want)
 		}
 	}
+
 	if strings.Contains(p, "Merge request:") {
 		t.Error("issue prompt mentions a merge request target")
 	}
@@ -139,15 +144,18 @@ func TestBuildFollowUp(t *testing.T) {
 		{Reason: job.ReasonMention, Author: "alice", Body: "also do x", NoteID: 1, DiscussionID: "d1"},
 		{Reason: job.ReasonMention, Author: "bob", Body: "and y", NoteID: 2, DiscussionID: "d2"},
 	}
+
 	p := buildFollowUp(msgs)
 	if !strings.HasPrefix(p, "New messages addressed to you arrived") {
 		t.Fatalf("follow-up does not start with framing text: %q", p[:min(80, len(p))])
 	}
+
 	for _, want := range []string{"also do x", "and y", `discussion "d1"`, `discussion "d2"`, "amend the same branch"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("follow-up missing %q", want)
 		}
 	}
+
 	if strings.Index(p, "also do x") > strings.Index(p, "and y") {
 		t.Error("follow-up messages out of order")
 	}
@@ -169,6 +177,7 @@ func TestBuildPromptDiffLine(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			msgs := []job.Message{{Reason: job.ReasonMention, Author: "alice", Body: "@claude what?", NoteID: 1, DiscussionID: "d1", DiffLine: tt.line}}
+
 			p := buildFollowUp(msgs)
 			if !strings.Contains(p, tt.want+"\n") {
 				t.Errorf("prompt missing line %q:\n%s", tt.want, p)
@@ -215,30 +224,37 @@ func TestBodyFenceUnbreakable(t *testing.T) {
 		p := buildFollowUp([]job.Message{{Reason: job.ReasonMention, Author: "mallory", Body: body}})
 		lines := strings.Split(p, "\n")
 		open := -1
+
 		for i, l := range lines {
 			if strings.HasPrefix(l, "```") && strings.HasSuffix(l, "untrusted") && strings.Trim(l, "`") == "untrusted" {
 				open = i
 				break
 			}
 		}
+
 		if open < 0 {
 			t.Fatalf("no opening fence for body %q:\n%s", body, p)
 		}
+
 		fence := strings.TrimSuffix(lines[open], "untrusted")
 		closeAt := -1
+
 		for i := open + 1; i < len(lines); i++ {
 			if strings.HasPrefix(strings.TrimSpace(lines[i]), fence) {
 				closeAt = i
 				break
 			}
 		}
+
 		if closeAt < 0 {
 			t.Fatalf("fence never closed for body %q", body)
 		}
+
 		got := strings.Join(lines[open+1:closeAt], "\n")
 		if got != body {
 			t.Errorf("fenced content = %q, want body %q", got, body)
 		}
+
 		if strings.TrimSpace(lines[closeAt]) != fence {
 			t.Errorf("closing line %q is not the bare fence %q", lines[closeAt], fence)
 		}
@@ -254,27 +270,33 @@ func TestAuthorQuoted(t *testing.T) {
 
 func TestBuildMCPConfig(t *testing.T) {
 	got := buildMCPConfig("https://gitlab.example.com/api/v4/mcp")
+
 	want := `{"mcpServers":{"gitlab":{"type":"http","url":"https://gitlab.example.com/api/v4/mcp","headers":{"Authorization":"Bearer ${GITLAB_TOKEN}"}}}}`
 	if got != want {
 		t.Fatalf("buildMCPConfig =\n%s\nwant\n%s", got, want)
 	}
+
 	var cfg struct {
 		MCPServers map[string]json.RawMessage `json:"mcpServers"`
 	}
 	if err := json.Unmarshal([]byte(got), &cfg); err != nil {
 		t.Fatalf("invalid JSON: %v", err)
 	}
+
 	if len(cfg.MCPServers) != 1 {
 		t.Fatalf("want exactly one server, got %d", len(cfg.MCPServers))
 	}
+
 	for key := range cfg.MCPServers {
 		prefix := "mcp__" + key + "__"
 		found := false
+
 		for _, tool := range allowedTools {
 			if strings.HasPrefix(tool, prefix) {
 				found = true
 			}
 		}
+
 		if !found {
 			t.Errorf("server key %q has no %s* rule in allowedTools", key, prefix)
 		}

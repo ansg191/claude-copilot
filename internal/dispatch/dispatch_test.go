@@ -61,15 +61,19 @@ func (s *fakeStore) ClaimJob(ctx context.Context) (job.Job, error) {
 	s.mu.Lock()
 	s.claimTimes = append(s.claimTimes, time.Now())
 	fn := s.claimFn
+
 	var j job.Job
+
 	err := storage.ErrQueueEmpty
 	if fn == nil && len(s.queue) > 0 {
 		j, s.queue, err = s.queue[0], s.queue[1:], nil
 	}
 	s.mu.Unlock()
+
 	if fn != nil {
 		return fn(ctx)
 	}
+
 	return j, err
 }
 
@@ -79,9 +83,11 @@ func (s *fakeStore) Heartbeat(ctx context.Context, id int64) error {
 	n := s.heartbeats
 	fn := s.heartbeatFn
 	s.mu.Unlock()
+
 	if fn != nil {
 		return fn(ctx, id, n)
 	}
+
 	return nil
 }
 
@@ -92,21 +98,25 @@ func (s *fakeStore) NextMessages(context.Context, int64) ([]job.Message, error) 
 func (s *fakeStore) FinishJob(ctx context.Context, id int64, o job.Outcome) error {
 	dl, has := ctx.Deadline()
 	s.finishedCh <- finishCall{id: id, outcome: o, ctxErr: ctx.Err(), hasDeadline: has, deadline: dl}
+
 	if s.finishFn != nil {
 		return s.finishFn(ctx, id, o)
 	}
+
 	return nil
 }
 
 func (s *fakeStore) heartbeatCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	return s.heartbeats
 }
 
 func (s *fakeStore) claimCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	return len(s.claimTimes)
 }
 
@@ -136,7 +146,9 @@ func TestRunsJobAndRecordsOutcome(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newFakeStore(job.Job{ID: 7, ProjectPath: "g/p"})
 		want := job.Outcome{Status: job.StatusDone, Summary: "ok", SessionID: "sess", CostUSD: 1.5}
+
 		var gotJob job.Job
+
 		d := newTestDispatcher(s, runnerFunc(func(_ context.Context, j job.Job) (job.Outcome, error) {
 			gotJob = j
 			return want, nil
@@ -144,15 +156,18 @@ func TestRunsJobAndRecordsOutcome(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
+
 		d.Start(ctx)
 
 		fc := <-s.finishedCh
 		if fc.id != 7 || fc.outcome != want {
 			t.Errorf("FinishJob(%d, %+v), want (7, %+v)", fc.id, fc.outcome, want)
 		}
+
 		if gotJob.ID != 7 || gotJob.ProjectPath != "g/p" {
 			t.Errorf("RunJob got job %+v", gotJob)
 		}
+
 		cancel()
 	})
 }
@@ -167,13 +182,16 @@ func TestRunJobErrorFailsJob(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
+
 		d.Start(ctx)
 
 		fc := <-s.finishedCh
+
 		want := job.Outcome{Status: job.StatusFailed, Summary: "boom"}
 		if fc.id != 3 || fc.outcome != want {
 			t.Errorf("FinishJob(%d, %+v), want (3, %+v)", fc.id, fc.outcome, want)
 		}
+
 		cancel()
 	})
 }
@@ -185,24 +203,30 @@ func TestRunnerPanicFailsJobAndWorkerContinues(t *testing.T) {
 			if j.ID == 1 {
 				panic("kaboom")
 			}
+
 			return job.Outcome{Status: job.StatusDone}, nil
 		}), 1)
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
+
 		d.Start(ctx)
 
 		fc := <-s.finishedCh
+
 		want := job.Outcome{Status: job.StatusFailed, Summary: "runner panic: kaboom"}
 		if fc.id != 1 || fc.outcome != want || fc.ctxErr != nil {
 			t.Errorf("FinishJob(%d, %+v, ctxErr %v), want (1, %+v, nil)", fc.id, fc.outcome, fc.ctxErr, want)
 		}
+
 		fc = <-s.finishedCh
 		if fc.id != 2 || fc.outcome.Status != job.StatusDone {
 			t.Errorf("FinishJob(%d, %+v), want job 2 done", fc.id, fc.outcome)
 		}
+
 		cancel()
 		synctest.Wait()
+
 		if got := s.heartbeatCount(); got != 0 {
 			t.Errorf("heartbeats = %d, want 0 (jobs finished instantly)", got)
 		}
@@ -217,12 +241,15 @@ func TestStorePanicIsRecoveredAndWorkerSleeps(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
+
 		d.Start(ctx)
 
 		time.Sleep(10*testPoll + testPoll/2)
+
 		if got := s.claimCount(); got != 11 {
 			t.Errorf("claims in 10.5 polls = %d, want 11", got)
 		}
+
 		cancel()
 	})
 }
@@ -248,13 +275,16 @@ func TestPollsWithoutBusyLoop(t *testing.T) {
 
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
+
 				d.Start(ctx)
 
 				// Claims at t=0,10,...,100ms.
 				time.Sleep(10*testPoll + testPoll/2)
+
 				if got := s.claimCount(); got != 11 {
 					t.Errorf("claims in 10.5 polls = %d, want 11", got)
 				}
+
 				cancel()
 			})
 		})
@@ -271,6 +301,7 @@ func TestFinishErrorSleepsBeforeNextClaim(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
+
 		d.Start(ctx)
 
 		// Job 1: FinishJob fails and is never retried; then job 2.
@@ -279,20 +310,25 @@ func TestFinishErrorSleepsBeforeNextClaim(t *testing.T) {
 				t.Fatalf("FinishJob id = %d, want %d", fc.id, id)
 			}
 		}
+
 		s.mu.Lock()
 		times := append([]time.Time(nil), s.claimTimes...)
 		s.mu.Unlock()
+
 		if len(times) < 2 {
 			t.Fatalf("claims = %d, want >= 2", len(times))
 		}
+
 		if gap := times[1].Sub(times[0]); gap != testPoll {
 			t.Errorf("gap after finish error = %v, want %v", gap, testPoll)
 		}
+
 		select {
 		case fc := <-s.finishedCh:
 			t.Errorf("unexpected extra FinishJob %+v", fc)
 		default:
 		}
+
 		cancel()
 	})
 }
@@ -308,13 +344,16 @@ func TestHeartbeatInterval(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
+
 		d.Start(ctx)
 
 		// Heartbeats at 10, 20, 30, 40ms.
 		time.Sleep(45 * time.Millisecond)
+
 		if got := s.heartbeatCount(); got != 4 {
 			t.Errorf("heartbeats at 45ms = %d, want 4", got)
 		}
+
 		close(release)
 		<-s.finishedCh
 		cancel()
@@ -334,29 +373,38 @@ func TestLeaseLostCancelsJob(t *testing.T) {
 			if n == 2 {
 				return storage.ErrLeaseLost
 			}
+
 			return nil
 		}
 		start := time.Now()
+
 		var cancelledAt time.Duration
+
 		d := newTestDispatcher(s, runnerFunc(func(ctx context.Context, j job.Job) (job.Outcome, error) {
 			out, err := blockUntilDone(ctx, j)
 			cancelledAt = time.Since(start)
+
 			return out, err
 		}), 1)
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
+
 		d.Start(ctx)
 
 		fc := <-s.finishedCh
+
 		if cancelledAt != 20*time.Millisecond {
 			t.Errorf("job cancelled at %v, want 20ms (second heartbeat)", cancelledAt)
 		}
+
 		if fc.outcome.Status != job.StatusFailed {
 			t.Errorf("outcome = %+v, want failed", fc.outcome)
 		}
+
 		cancel()
 		synctest.Wait()
+
 		if got := s.heartbeatCount(); got != 2 {
 			t.Errorf("heartbeats = %d, want 2 (stopped after lease lost)", got)
 		}
@@ -368,26 +416,33 @@ func TestHeartbeatErrorsForLeaseTimeoutCancelJob(t *testing.T) {
 		s := newFakeStore(job.Job{ID: 1})
 		s.heartbeatFn = func(context.Context, int64, int) error { return errors.New("db down") }
 		start := time.Now()
+
 		var cancelledAt time.Duration
+
 		d := newTestDispatcher(s, runnerFunc(func(ctx context.Context, j job.Job) (job.Outcome, error) {
 			out, err := blockUntilDone(ctx, j)
 			cancelledAt = time.Since(start)
+
 			return out, err
 		}), 1)
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
+
 		d.Start(ctx)
 
 		fc := <-s.finishedCh
 		if fc.outcome.Status != job.StatusFailed {
 			t.Errorf("outcome = %+v, want failed", fc.outcome)
 		}
+
 		if cancelledAt != testLimit {
 			t.Errorf("job cancelled at %v, want %v", cancelledAt, testLimit)
 		}
+
 		cancel()
 		synctest.Wait()
+
 		if got := s.heartbeatCount(); got != 2 {
 			t.Errorf("heartbeats = %d, want 2 (none after cancel)", got)
 		}
@@ -402,33 +457,43 @@ func TestIntermittentHeartbeatErrorsDoNotCancelJob(t *testing.T) {
 			if n%2 != 0 {
 				return errors.New("flaky")
 			}
+
 			return nil
 		}
 		release := make(chan struct{})
 		ctxCh := make(chan context.Context, 1)
 		d := newTestDispatcher(s, runnerFunc(func(ctx context.Context, _ job.Job) (job.Outcome, error) {
 			ctxCh <- ctx
+
 			<-release
+
 			return job.Outcome{Status: job.StatusDone}, nil
 		}), 1)
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
+
 		d.Start(ctx)
 
 		jobCtx := <-ctxCh
+
 		time.Sleep(205 * time.Millisecond)
+
 		if err := jobCtx.Err(); err != nil {
 			t.Errorf("job ctx cancelled: %v", err)
 		}
+
 		if got := s.heartbeatCount(); got != 20 {
 			t.Errorf("heartbeats = %d, want 20", got)
 		}
+
 		close(release)
+
 		fc := <-s.finishedCh
 		if fc.outcome.Status != job.StatusDone {
 			t.Errorf("outcome = %+v, want done", fc.outcome)
 		}
+
 		cancel()
 	})
 }
@@ -447,16 +512,20 @@ func TestHeartbeatContinuesUntilFinishJobReturns(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
+
 		d.Start(ctx)
 
 		<-s.finishedCh // FinishJob entered and is blocked
 		time.Sleep(25 * time.Millisecond)
+
 		if got := s.heartbeatCount(); got != 2 {
 			t.Errorf("heartbeats during FinishJob = %d, want 2", got)
 		}
+
 		close(gate)
 		cancel()
 		synctest.Wait()
+
 		if got := s.heartbeatCount(); got != 2 {
 			t.Errorf("heartbeats after FinishJob = %d, want 2", got)
 		}
@@ -467,18 +536,28 @@ func TestShutdownStillFinishesJobWithLiveContext(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newFakeStore(job.Job{ID: 1})
 		gate := make(chan struct{})
+
 		var finishCtxErrAfter error
+
 		s.finishFn = func(ctx context.Context, _ int64, _ job.Outcome) error {
 			<-gate
+
 			finishCtxErrAfter = ctx.Err()
+
 			return nil
 		}
-		var hbMu sync.Mutex
-		var hbCtxErrs []error
+
+		var (
+			hbMu      sync.Mutex
+			hbCtxErrs []error
+		)
+
 		s.heartbeatFn = func(ctx context.Context, _ int64, _ int) error {
 			hbMu.Lock()
+
 			hbCtxErrs = append(hbCtxErrs, ctx.Err())
 			hbMu.Unlock()
+
 			return nil
 		}
 		started := make(chan struct{})
@@ -489,17 +568,21 @@ func TestShutdownStillFinishesJobWithLiveContext(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
+
 		d.Start(ctx)
 
 		<-started
 		cancel() // shutdown while the job runs
+
 		fc := <-s.finishedCh
 		if fc.ctxErr != nil {
 			t.Errorf("FinishJob ctx already done: %v", fc.ctxErr)
 		}
+
 		if !fc.hasDeadline {
 			t.Error("FinishJob ctx has no deadline")
 		}
+
 		if fc.outcome.Status != job.StatusFailed || fc.outcome.Summary != context.Canceled.Error() {
 			t.Errorf("outcome = %+v, want failed/context canceled", fc.outcome)
 		}
@@ -508,14 +591,18 @@ func TestShutdownStillFinishesJobWithLiveContext(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 		close(gate)
 		synctest.Wait()
+
 		if finishCtxErrAfter != nil {
 			t.Errorf("FinishJob ctx done while finishing: %v", finishCtxErrAfter)
 		}
+
 		hbMu.Lock()
 		defer hbMu.Unlock()
+
 		if len(hbCtxErrs) < 2 {
 			t.Fatalf("heartbeats during shutdown = %d, want >= 2", len(hbCtxErrs))
 		}
+
 		for _, err := range hbCtxErrs {
 			if err != nil {
 				t.Errorf("heartbeat ctx done: %v", err)
@@ -528,11 +615,16 @@ func TestMaxJobDurationCancelsJobButFinishRuns(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newFakeStore(job.Job{ID: 1})
 		start := time.Now()
-		var ctxErr error
-		var doneAt time.Duration
+
+		var (
+			ctxErr error
+			doneAt time.Duration
+		)
+
 		d := newTestDispatcher(s, runnerFunc(func(ctx context.Context, j job.Job) (job.Outcome, error) {
 			out, err := blockUntilDone(ctx, j)
 			ctxErr, doneAt = ctx.Err(), time.Since(start)
+
 			return out, err
 		}), 1)
 		d.maxJobDuration = 50 * time.Millisecond
@@ -540,21 +632,27 @@ func TestMaxJobDurationCancelsJobButFinishRuns(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
+
 		d.Start(ctx)
 
 		fc := <-s.finishedCh
+
 		if !errors.Is(ctxErr, context.DeadlineExceeded) || doneAt != 50*time.Millisecond {
 			t.Errorf("job ctx err %v at %v, want deadline exceeded at 50ms", ctxErr, doneAt)
 		}
+
 		if fc.outcome.Status != job.StatusFailed || fc.outcome.Summary != context.DeadlineExceeded.Error() {
 			t.Errorf("outcome = %+v, want failed/deadline exceeded", fc.outcome)
 		}
+
 		if fc.ctxErr != nil {
 			t.Errorf("FinishJob ctx already done: %v", fc.ctxErr)
 		}
+
 		if want := time.Now().Add(finishTimeout); fc.deadline != want {
 			t.Errorf("FinishJob deadline = %v, want %v", fc.deadline, want)
 		}
+
 		cancel()
 	})
 }
@@ -562,21 +660,26 @@ func TestMaxJobDurationCancelsJobButFinishRuns(t *testing.T) {
 func TestStartRunsWorkersConcurrently(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const n = 4
+
 		jobs := make([]job.Job, n)
 		for i := range jobs {
 			jobs[i] = job.Job{ID: int64(i + 1)}
 		}
+
 		s := newFakeStore(jobs...)
 		started := make(chan int64, n)
 		release := make(chan struct{})
 		d := newTestDispatcher(s, runnerFunc(func(_ context.Context, j job.Job) (job.Outcome, error) {
 			started <- j.ID
+
 			<-release
+
 			return job.Outcome{Status: job.StatusDone}, nil
 		}), n)
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
+
 		d.Start(ctx)
 
 		// All n jobs must be running at once before any is released.
@@ -584,13 +687,17 @@ func TestStartRunsWorkersConcurrently(t *testing.T) {
 		for range n {
 			seen[<-started] = true
 		}
+
 		if len(seen) != n {
 			t.Errorf("started jobs = %v, want %d distinct", seen, n)
 		}
+
 		close(release)
+
 		for range n {
 			<-s.finishedCh
 		}
+
 		cancel()
 	})
 }
@@ -607,8 +714,11 @@ func TestWorkersExitAfterContextCancel(t *testing.T) {
 		// Wait returns once every worker is durably blocked or gone; the claim
 		// count below shows none is still polling.
 		synctest.Wait()
+
 		before := s.claimCount()
+
 		time.Sleep(time.Second)
+
 		if got := s.claimCount(); got != before {
 			t.Errorf("claims after cancel went %d -> %d", before, got)
 		}
@@ -623,21 +733,27 @@ func TestHungHeartbeatCancelsJobAtLeaseTimeout(t *testing.T) {
 			return ctx.Err()
 		}
 		start := time.Now()
+
 		var cancelledAt time.Duration
+
 		d := newTestDispatcher(s, runnerFunc(func(ctx context.Context, j job.Job) (job.Outcome, error) {
 			out, err := blockUntilDone(ctx, j)
 			cancelledAt = time.Since(start)
+
 			return out, err
 		}), 1)
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
+
 		d.Start(ctx)
 
 		<-s.finishedCh
+
 		if cancelledAt != testLimit {
 			t.Errorf("job cancelled at %v, want %v", cancelledAt, testLimit)
 		}
+
 		cancel()
 	})
 }
@@ -650,12 +766,14 @@ func TestHeartbeatPanicCancelsJob(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
+
 		d.Start(ctx)
 
 		fc := <-s.finishedCh
 		if fc.outcome.Status != job.StatusFailed {
 			t.Errorf("outcome = %+v, want failed", fc.outcome)
 		}
+
 		cancel()
 	})
 }
@@ -665,6 +783,7 @@ func TestNewDispatcherClampsNonPositiveSettings(t *testing.T) {
 	if d.workers != defaultWorkers || d.pollInterval != defaultPollInterval || d.leaseTimeout != minLeaseTimeout {
 		t.Errorf("got workers=%d poll=%v lease=%v", d.workers, d.pollInterval, d.leaseTimeout)
 	}
+
 	if d.maxJobDuration != time.Hour {
 		t.Errorf("maxJobDuration = %v, want unchanged", d.maxJobDuration)
 	}
@@ -685,18 +804,23 @@ func TestWaitBlocksUntilWorkersExit(t *testing.T) {
 		cancel()
 
 		waited := make(chan struct{})
+
 		go func() {
 			d.Wait()
 			close(waited)
 		}()
+
 		synctest.Wait()
+
 		select {
 		case <-waited:
 			t.Fatal("Wait returned while a job was still running")
 		default:
 		}
+
 		close(release)
 		<-waited
+
 		if len(s.finishedCh) != 1 {
 			t.Errorf("finished jobs = %d, want 1 (recorded before Wait returned)", len(s.finishedCh))
 		}

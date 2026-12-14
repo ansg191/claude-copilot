@@ -100,6 +100,7 @@ func (h *ProjectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	projectID := readProjectID(body)
 	ctx = logging.AddAttrs(ctx, "project", projectID)
+
 	log = logging.Get(ctx)
 	if !h.checkSignature(ctx, w, r, body, projectID) {
 		return
@@ -108,6 +109,7 @@ func (h *ProjectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !handledEvents[kind] {
 		log.Debug("webhook: ignored: event kind is not handled")
 		w.WriteHeader(http.StatusAccepted)
+
 		return
 	}
 
@@ -118,6 +120,7 @@ func (h *ProjectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// (e.g. a noteable_type value this client-go version doesn't know).
 		log.Warn("webhook: ignored: parse event", "err", err, "body_bytes", len(body))
 		w.WriteHeader(http.StatusAccepted)
+
 		return
 	}
 
@@ -125,6 +128,7 @@ func (h *ProjectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		log.Debug("webhook: ignored: event does not address the bot")
 		w.WriteHeader(http.StatusAccepted)
+
 		return
 	}
 
@@ -136,6 +140,7 @@ func (h *ProjectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if j.Target.ProjectID != projectID {
 		log.Warn("webhook: ignored: event's target is in another project than the one it was signed for")
 		w.WriteHeader(http.StatusAccepted)
+
 		return
 	}
 
@@ -143,11 +148,14 @@ func (h *ProjectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		log.Error("webhook: check author", "err", err)
 		http.Error(w, "check author", http.StatusInternalServerError)
+
 		return
 	}
+
 	if !allowed {
 		log.Info("webhook: ignored: author may not trigger the bot")
 		w.WriteHeader(http.StatusAccepted)
+
 		return
 	}
 
@@ -157,6 +165,7 @@ func (h *ProjectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		log.Error("webhook: get clone URL", "err", err)
 		http.Error(w, "get clone URL", http.StatusInternalServerError)
+
 		return
 	}
 
@@ -164,8 +173,10 @@ func (h *ProjectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		log.Error("webhook: submit message", "err", err)
 		http.Error(w, "submit message", http.StatusInternalServerError)
+
 		return
 	}
+
 	logSubmitResult(log, res)
 
 	w.WriteHeader(http.StatusAccepted)
@@ -181,11 +192,14 @@ func (h *ProjectHandler) checkSignature(ctx context.Context, w http.ResponseWrit
 	if errors.Is(err, storage.ErrNotFound) {
 		log.Warn("webhook: rejected: project has no webhook of ours", "remote_addr", r.RemoteAddr)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
+
 		return false
 	}
+
 	if err != nil {
 		log.Error("webhook: find signing token", "err", err)
 		http.Error(w, "find signing token", http.StatusInternalServerError)
+
 		return false
 	}
 
@@ -193,13 +207,17 @@ func (h *ProjectHandler) checkSignature(ctx context.Context, w http.ResponseWrit
 	if err != nil {
 		log.Error("webhook: read signing token", "err", err)
 		http.Error(w, "read signing token", http.StatusInternalServerError)
+
 		return false
 	}
+
 	if err := verifier.Verify(body, r.Header); err != nil {
 		log.Warn("webhook: rejected: bad signature", "err", err, "remote_addr", r.RemoteAddr)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
+
 		return false
 	}
+
 	return true
 }
 
@@ -211,7 +229,9 @@ func readProjectID(body []byte) int64 {
 			ID int64 `json:"id"`
 		} `json:"project"`
 	}
+
 	_ = json.Unmarshal(body, &event) // on error, ID stays 0, which no project has
+
 	return event.Project.ID
 }
 

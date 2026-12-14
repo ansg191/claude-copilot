@@ -89,11 +89,13 @@ func logEvent(log *slog.Logger, line []byte) {
 	if len(line) == 0 {
 		return
 	}
+
 	var ev streamEvent
 	if err := json.Unmarshal(line, &ev); err != nil {
 		log.Debug("agent: output line is not an event", "line", logging.Shorten(string(line), maxLoggedText))
 		return
 	}
+
 	if ev.ParentToolUseID != nil {
 		log = log.With("subagent_of", *ev.ParentToolUseID)
 	}
@@ -120,6 +122,7 @@ func logInit(log *slog.Logger, ev streamEvent) {
 	for i, s := range ev.MCPServers {
 		servers[i] = s.Name + "=" + s.Status
 	}
+
 	log.Info("agent: Claude Code session started",
 		"session_id", ev.SessionID, "model", ev.Model, "claude_code_version", ev.Version,
 		"permission_mode", ev.PermissionMode, "tools", len(ev.Tools), "mcp_servers", servers)
@@ -154,11 +157,13 @@ func logToolResults(log *slog.Logger, ev streamEvent) {
 		if block.Type != "tool_result" {
 			continue
 		}
+
 		output := logging.Shorten(readToolOutput(block.Content), maxLoggedText)
 		if block.IsError {
 			log.Info("agent: tool call failed", "tool_use_id", block.ToolUseID, "output", output)
 			continue
 		}
+
 		log.Debug("agent: tool result", "tool_use_id", block.ToolUseID, "output", output)
 	}
 }
@@ -186,6 +191,7 @@ func decodeContent(raw json.RawMessage) []contentBlock {
 	if err := json.Unmarshal(raw, &blocks); err != nil {
 		return nil
 	}
+
 	return blocks
 }
 
@@ -196,15 +202,19 @@ func readToolOutput(raw json.RawMessage) string {
 	if err := json.Unmarshal(raw, &text); err == nil {
 		return text
 	}
+
 	var parts []string
+
 	for _, block := range decodeContent(raw) {
 		if block.Type == "text" {
 			parts = append(parts, block.Text)
 		}
 	}
+
 	if len(parts) == 0 {
 		return string(raw) // something else, such as an image: log it as is
 	}
+
 	return strings.Join(parts, "\n")
 }
 
@@ -221,12 +231,14 @@ type lineLogger struct {
 func (l *lineLogger) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
 	l.partial = append(l.partial, p...)
 	for {
 		end := bytes.IndexByte(l.partial, '\n')
 		if end < 0 {
 			break
 		}
+
 		l.logLine(l.partial[:end])
 		l.partial = l.partial[end+1:]
 	}
@@ -235,6 +247,7 @@ func (l *lineLogger) Write(p []byte) (int, error) {
 		l.logLine(l.partial)
 		l.partial = nil
 	}
+
 	return len(p), nil
 }
 
@@ -242,6 +255,7 @@ func (l *lineLogger) Write(p []byte) (int, error) {
 func (l *lineLogger) flush() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
 	l.logLine(l.partial)
 	l.partial = nil
 }

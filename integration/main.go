@@ -32,6 +32,7 @@ func main() {
 	run := flag.String("run", "", "run only the tests whose names match this regexp")
 	parallel := flag.Int("parallel", 4, "run up to this many tests at once")
 	keep := flag.Bool("keep", false, "leave the stack running after the tests")
+
 	flag.Parse()
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 
@@ -39,11 +40,14 @@ func main() {
 	if err != nil {
 		exitWithError(err)
 	}
+
 	if *parallel < 1 {
 		exitWithError(errors.New("-parallel must be at least 1"))
 	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+
 	if err := loadImage(ctx, *load); err != nil {
 		exitWithError(err)
 	}
@@ -59,6 +63,7 @@ func main() {
 		slog.Error("FAIL", "failed", failed, "tests", len(selected))
 		os.Exit(1)
 	}
+
 	slog.Info("PASS", "tests", len(selected))
 }
 
@@ -74,12 +79,15 @@ func selectTests(pattern string) ([]tests.Test, error) {
 	if err != nil {
 		return nil, fmt.Errorf("-run: %w", err)
 	}
+
 	var selected []tests.Test
+
 	for _, t := range tests.All {
 		if re.MatchString(t.Name) {
 			selected = append(selected, t)
 		}
 	}
+
 	return selected, nil
 }
 
@@ -89,6 +97,7 @@ func loadImage(ctx context.Context, path string) error {
 	if path == "" {
 		return fmt.Errorf("no -load program; run with: bazel run //integration")
 	}
+
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return err
@@ -98,13 +107,18 @@ func loadImage(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
+
 	slog.Info("loading the bot's image into Docker")
+
 	cmd := exec.CommandContext(ctx, path)
+
 	cmd.Env = append(os.Environ(), "RUNFILES_DIR="+self+".runfiles")
+
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("load the bot's image: %w", err)
 	}
+
 	return nil
 }
 
@@ -119,9 +133,11 @@ func runTests(ctx context.Context, selected []tests.Test, parallel int, keep boo
 				slog.Error("print the bot's logs", "err", err)
 			}
 		}
+
 		if keep {
 			slog.Info("the stack is still running; remove it with docker compose down",
 				"command", "docker compose --project-name "+stack.ComposeProject+" down --volumes")
+
 			return
 		}
 		// Remove the stack even after Ctrl-C, which cancels ctx.
@@ -139,9 +155,14 @@ func runTests(ctx context.Context, selected []tests.Test, parallel int, keep boo
 	}
 
 	hasClaude := os.Getenv("ANTHROPIC_API_KEY") != "" || os.Getenv("CLAUDE_CODE_OAUTH_TOKEN") != ""
-	var failed atomic.Int64
-	var wg sync.WaitGroup
+
+	var (
+		failed atomic.Int64
+		wg     sync.WaitGroup
+	)
+
 	slots := make(chan struct{}, parallel) // one per test running
+
 	for _, t := range selected {
 		if t.NeedsClaude && !hasClaude {
 			slog.Warn("--- SKIP", "test", t.Name, "reason", "needs ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN")
@@ -152,6 +173,7 @@ func runTests(ctx context.Context, selected []tests.Test, parallel int, keep boo
 		case slots <- struct{}{}:
 		case <-ctx.Done():
 		}
+
 		if ctx.Err() != nil {
 			slog.Warn("interrupted; skipping the remaining tests")
 			break
@@ -159,19 +181,24 @@ func runTests(ctx context.Context, selected []tests.Test, parallel int, keep boo
 
 		wg.Go(func() {
 			defer func() { <-slots }()
+
 			if !runTest(ctx, t, s) {
 				failed.Add(1)
 			}
 		})
 	}
+
 	wg.Wait()
+
 	return int(failed.Load())
 }
 
 // runTest runs t, logs the result, and reports whether t passed.
 func runTest(ctx context.Context, t tests.Test, s *stack.Stack) bool {
 	slog.Info("=== RUN", "test", t.Name)
+
 	start := time.Now()
+
 	ctx, cancel := context.WithTimeout(ctx, testTimeout)
 	defer cancel()
 
@@ -185,6 +212,8 @@ func runTest(ctx context.Context, t tests.Test, s *stack.Stack) bool {
 		slog.Error("--- FAIL", "test", t.Name, "took", took, "err", err)
 		return false
 	}
+
 	slog.Info("--- PASS", "test", t.Name, "took", took)
+
 	return true
 }

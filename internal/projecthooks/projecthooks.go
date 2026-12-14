@@ -63,9 +63,11 @@ func (r *Reconciler) ReconcileProject(ctx context.Context, projectID int64) erro
 		if err != nil {
 			return err
 		}
+
 		if hasAccess {
 			return r.addHook(ctx, tokens, projectID)
 		}
+
 		return r.removeHook(ctx, tokens, projectID)
 	})
 }
@@ -74,10 +76,12 @@ func (r *Reconciler) ReconcileProject(ctx context.Context, projectID int64) erro
 // token; a new one gets a new token.
 func (r *Reconciler) addHook(ctx context.Context, tokens storage.WebhookTokens, projectID int64) error {
 	token, err := tokens.FindWebhookToken(ctx, projectID)
+
 	isNew := errors.Is(err, storage.ErrNotFound)
 	if err != nil && !isNew {
 		return err
 	}
+
 	if isNew {
 		// Store the token before GitLab has it, so the first delivery
 		// signed with it can be checked.
@@ -90,7 +94,9 @@ func (r *Reconciler) addHook(ctx context.Context, tokens storage.WebhookTokens, 
 	if err := r.api.SaveProjectHook(ctx, projectID, r.hookURL, token); err != nil {
 		return err
 	}
+
 	logging.Get(ctx).Debug("projecthooks: saved webhook", "project", projectID, "new", isNew)
+
 	return nil
 }
 
@@ -99,10 +105,13 @@ func (r *Reconciler) removeHook(ctx context.Context, tokens storage.WebhookToken
 	if err := r.api.RemoveProjectHooks(ctx, projectID, r.hookURL); err != nil {
 		return err
 	}
+
 	if err := tokens.DeleteWebhookToken(ctx, projectID); err != nil {
 		return err
 	}
+
 	logging.Get(ctx).Debug("projecthooks: removed webhook", "project", projectID)
+
 	return nil
 }
 
@@ -114,6 +123,7 @@ func (r *Reconciler) ReconcileGroup(ctx context.Context, groupID int64) error {
 	if err != nil {
 		return err
 	}
+
 	return r.reconcileProjects(ctx, projectIDs)
 }
 
@@ -125,6 +135,7 @@ func (r *Reconciler) ReconcileAll(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+
 	hookProjects, err := r.store.ListWebhookProjects(ctx)
 	if err != nil {
 		return err
@@ -133,6 +144,7 @@ func (r *Reconciler) ReconcileAll(ctx context.Context) error {
 	projectIDs := slices.Concat(botProjects, hookProjects)
 	slices.Sort(projectIDs)
 	projectIDs = slices.Compact(projectIDs)
+
 	return r.reconcileProjects(ctx, projectIDs)
 }
 
@@ -140,11 +152,13 @@ func (r *Reconciler) ReconcileAll(ctx context.Context) error {
 // of those that failed.
 func (r *Reconciler) reconcileProjects(ctx context.Context, projectIDs []int64) error {
 	var errs []error
+
 	for _, id := range projectIDs {
 		if err := r.ReconcileProject(ctx, id); err != nil {
 			errs = append(errs, err)
 		}
 	}
+
 	return errors.Join(errs...)
 }
 
@@ -153,10 +167,13 @@ func (r *Reconciler) reconcileProjects(ctx context.Context, projectIDs []int64) 
 // as a group shared with a group the bot is in.
 func (r *Reconciler) Run(ctx context.Context, interval time.Duration) {
 	log := logging.Get(ctx)
+
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+
 	for {
 		log.Info("projecthooks: reconciling every project's webhook")
+
 		if err := r.ReconcileAll(ctx); err != nil {
 			log.Error("projecthooks: reconcile webhooks", "err", err)
 		}
@@ -174,5 +191,6 @@ func (r *Reconciler) Run(ctx context.Context, interval time.Duration) {
 func makeSigningToken() string {
 	key := make([]byte, 32)
 	_, _ = rand.Read(key) // never fails
+
 	return "whsec_" + base64.StdEncoding.EncodeToString(key)
 }

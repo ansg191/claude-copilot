@@ -38,6 +38,7 @@ func webhookFollowsBotInGroup(ctx context.Context, s *stack.Stack) error {
 	if err != nil {
 		return fmt.Errorf("add the bot to the group: %w", err)
 	}
+
 	err = s.WaitForBotWebhook(ctx, before, true)
 	if err != nil {
 		return err
@@ -47,6 +48,7 @@ func webhookFollowsBotInGroup(ctx context.Context, s *stack.Stack) error {
 	if err != nil {
 		return err
 	}
+
 	err = s.WaitForBotWebhook(ctx, after, true)
 	if err != nil {
 		return err
@@ -56,12 +58,14 @@ func webhookFollowsBotInGroup(ctx context.Context, s *stack.Stack) error {
 	if err != nil {
 		return fmt.Errorf("remove the bot from the group: %w", err)
 	}
+
 	for _, project := range []*gitlab.Project{before, after} {
 		err = s.WaitForBotWebhook(ctx, project, false)
 		if err != nil {
 			return err
 		}
 	}
+
 	return nil
 }
 
@@ -74,5 +78,6 @@ func createGroupProject(ctx context.Context, s *stack.Stack, group *gitlab.Group
 	if err != nil {
 		return nil, fmt.Errorf("create project %s: %w", name, err)
 	}
+
 	return project, nil
 }

@@ -46,8 +46,10 @@ func main() {
 	if err != nil {
 		exitWithError("set up logging", err)
 	}
+
 	slog.SetDefault(logger)
 	logConfig(cfg)
+
 	if cfg.PublicURL == "" {
 		exitWithError("check config", errors.New("PUBLIC_URL is not set: claude-copilot needs it to add webhooks to projects"))
 	}
@@ -57,6 +59,7 @@ func main() {
 		exitWithError("open database", err)
 	}
 	defer func() { _ = store.Close() }()
+
 	if err := store.Migrate(ctx); err != nil {
 		exitWithError("migrate database", err)
 	}
@@ -72,23 +75,29 @@ func main() {
 	if err != nil {
 		exitWithError("create GitLab admin client", err)
 	}
+
 	opts := runner.Options{
 		GitLabMCPURL:     cfg.GitLabMCPURL,
 		AnthropicAPIKey:  cfg.AnthropicAPIKey,
 		ClaudeOAuthToken: cfg.ClaudeOAuthToken,
 		BotUsername:      cfg.BotUsername,
 	}
+
 	var proxySrv *http.Server
+
 	if cfg.ClaudeProxyURL != "" {
 		if cfg.SandboxKind == "openshell" {
 			exitWithError("start Claude proxy", errors.New("CLAUDE_PROXY_URL does not work with the openshell sandbox, which keeps the credentials out of the sandbox itself"))
 		}
+
 		proxy := claudeproxy.NewProxy(anthropicURL, cfg.AnthropicAPIKey, cfg.ClaudeOAuthToken, store)
 		opts.ClaudeProxy = proxy
 		opts.ClaudeProxyURL = cfg.ClaudeProxyURL
+
 		proxySrv = &http.Server{Addr: cfg.ClaudeProxyAddr, Handler: proxy, ReadHeaderTimeout: 30 * time.Second}
 		go serveClaudeProxy(proxySrv)
 	}
+
 	run := runner.NewRunner(sandboxes, claude, store, admin, opts)
 
 	dispatcher := dispatch.NewDispatcher(store, run, cfg.Workers, cfg.PollInterval, cfg.LeaseTimeout, cfg.MaxJobDuration)
@@ -107,10 +116,12 @@ func main() {
 		<-ctx.Done()
 		slog.Info("shutting down: no new webhooks; waiting for running jobs")
 		stop() // a second signal force-exits while workers drain
+
 		_ = srv.Shutdown(context.Background())
 	}()
 
 	slog.Info("listening for webhooks", "addr", cfg.ListenAddr)
+
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		exitWithError("serve webhooks", err)
 	}
@@ -120,6 +131,7 @@ func main() {
 	if proxySrv != nil {
 		_ = proxySrv.Shutdown(context.Background())
 	}
+
 	slog.Info("stopped")
 }
 
@@ -137,6 +149,7 @@ var anthropicURL = &url.URL{Scheme: "https", Host: "api.anthropic.com"}
 // cannot listen, the service exits: jobs would fail without it.
 func serveClaudeProxy(srv *http.Server) {
 	slog.Info("listening for Claude Code API requests", "addr", srv.Addr)
+
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		exitWithError("serve Claude proxy", err)
 	}
@@ -173,9 +186,11 @@ func logConfig(cfg config.Config) {
 		"claude_proxy_url", cfg.ClaudeProxyURL,
 		"claude_proxy_addr", cfg.ClaudeProxyAddr,
 	)
+
 	if cfg.SystemHookSecret == "" {
 		slog.Warn("SYSTEM_HOOK_SECRET is not set: every system hook delivery will be rejected, so project webhooks only change every RECONCILE_INTERVAL")
 	}
+
 	if cfg.AnthropicAPIKey == "" && cfg.ClaudeOAuthToken == "" {
 		slog.Warn("neither ANTHROPIC_API_KEY nor CLAUDE_CODE_OAUTH_TOKEN is set: Claude Code may fail to log in")
 	}
@@ -191,24 +206,28 @@ func newSandboxProvider(ctx context.Context, kind string) (sandbox.Provider, err
 		if err != nil {
 			return nil, fmt.Errorf("load local sandbox config: %w", err)
 		}
+
 		return local.NewProvider(ctx, cfg), nil
 	case "docker":
 		cfg, err := docker.LoadConfig()
 		if err != nil {
 			return nil, fmt.Errorf("load docker sandbox config: %w", err)
 		}
+
 		return docker.NewProvider(ctx, cfg)
 	case "k8s":
 		cfg, err := k8s.LoadConfig()
 		if err != nil {
 			return nil, fmt.Errorf("load k8s sandbox config: %w", err)
 		}
+
 		return k8s.NewProvider(ctx, cfg)
 	case "openshell":
 		cfg, err := openshell.LoadConfig()
 		if err != nil {
 			return nil, fmt.Errorf("load openshell sandbox config: %w", err)
 		}
+
 		return openshell.NewProvider(ctx, cfg)
 	default:
 		return nil, fmt.Errorf("unknown sandbox kind %q", kind)

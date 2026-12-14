@@ -15,19 +15,23 @@ const bot = "claude"
 
 func parseFixture(t *testing.T, kind gitlab.EventType, name string) any {
 	t.Helper()
+
 	data, err := os.ReadFile(filepath.Join("testdata", name+".json"))
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	event, err := gitlab.ParseWebhook(kind, data)
 	if err != nil {
 		t.Fatalf("ParseWebhook(%s): %v", name, err)
 	}
+
 	return event
 }
 
 func TestDetectJob(t *testing.T) {
 	const path = "gitlabhq/gitlab-test"
+
 	tests := []struct {
 		name    string
 		kind    gitlab.EventType
@@ -170,13 +174,16 @@ func TestDetectJob(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			event := parseFixture(t, tt.kind, tt.fixture)
+
 			gotJob, gotMsg, ok := DetectJob(event, bot)
 			if ok != tt.wantOK {
 				t.Fatalf("ok = %v, want %v", ok, tt.wantOK)
 			}
+
 			if gotJob != tt.wantJob {
 				t.Errorf("job = %+v, want %+v", gotJob, tt.wantJob)
 			}
+
 			if !reflect.DeepEqual(gotMsg, tt.wantMsg) {
 				t.Errorf("message = %+v (diff line %+v), want %+v (diff line %+v)", gotMsg, gotMsg.DiffLine, tt.wantMsg, tt.wantMsg.DiffLine)
 			}
@@ -206,6 +213,7 @@ func TestDetectJobBotNameCase(t *testing.T) {
 	if _, _, ok := DetectJob(event, "Claude"); !ok {
 		t.Error("mention of @claude should match bot Claude")
 	}
+
 	event = parseFixture(t, gitlab.EventTypeNote, "issue_note_self")
 	if _, _, ok := DetectJob(event, "CLAUDE"); ok {
 		t.Error("self-authored check should be case-insensitive")

@@ -28,6 +28,7 @@ func NewClient(baseURL, adminToken, botUsername string, minLifetime time.Duratio
 	if err != nil {
 		return nil, fmt.Errorf("gitlabadmin: %w", err)
 	}
+
 	return &Client{api: api, botUsername: botUsername, minLifetime: minLifetime}, nil
 }
 
@@ -37,10 +38,12 @@ func (c *Client) findUser(ctx context.Context, username string) (*gitlab.User, e
 	if err != nil {
 		return nil, fmt.Errorf("gitlabadmin: find user %q: %w", username, err)
 	}
+
 	for _, u := range users {
 		if u.Username == username {
 			return u, nil
 		}
 	}
+
 	return nil, nil
 }

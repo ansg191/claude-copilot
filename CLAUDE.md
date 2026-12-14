@@ -14,7 +14,7 @@ Go and Bazel (Bazelisk, version in `.bazelversion`). Bazel is the build of
 record; CI runs only Bazel.
 
 ```sh
-bazel build //...                              # also runs nogo (go vet analyzers): a vet finding fails the build
+bazel build //...                              # also runs nogo (the linters): any finding fails the build
 bazel test //...                               # all tests, including the ones that need Docker (see below)
 bazel test //internal/trigger:trigger_test --test_filter='TestDetectJob'   # one test
 bazel run //:gazelle                           # regenerate BUILD files; CI fails if they are stale
@@ -27,6 +27,20 @@ bazel run //integration -- -run 'Name' -parallel 1 -keep
 Run `bazel run //:gazelle` after adding a Go file, an import, an embedded file
 (templates, migrations) or a dependency. For a new module dependency, also
 run `bazel mod tidy` to update the `use_repo` list in MODULE.bazel.
+
+nogo runs the linters on every Go target as part of the build: the go vet
+analyzers (`TOOLS_NOGO`) and those in `tools/lint/` (`usetesting`,
+`modernize`, `wsl`), listed in the root `BUILD.bazel`. Use
+`bazel build --keep_going //...` to see every finding at once instead of
+stopping at the first package. A finding with a suggested fix prints a
+`nogo.patch` to apply with `patch -p1`. Silence a false positive with
+`//nolint:<analyzer> // why` on its line. Generated code (`sqlcdb`) is tagged
+`no-nogo`, since it can't be fixed by hand.
+
+A new linter is a package in `tools/lint/` that declares
+`var Analyzer *analysis.Analyzer`, added to the nogo `deps`. Gazelle is itself
+a Go binary checked by nogo, so write the new package's BUILD file by hand
+before running gazelle.
 
 Plain `go build ./...` / `go test ./...` also work, but only once the sqlc code
 exists locally (Bazel generates it; the local copy is gitignored):
@@ -120,7 +134,7 @@ Alongside the job flow:
   so each names what it creates after itself. See `integration/README.md`.
 - **`deploy/claude-copilot`**: Helm chart (rules_helm, lint-tested in
   `bazel test`). **`tools/`**: setup script, sqlc toolchain rules, workspace
-  status for image and chart stamping.
+  status for image and chart stamping, and the nogo linters in `tools/lint/`.
 
 ### Security invariants to preserve
 
@@ -150,12 +164,19 @@ Alongside the job flow:
   "found" bool becomes a not-found error (such as `storage.ErrNotFound`):
   write `findX() (string, error)`, not
   `findX() (value string, found bool, err error)`.
+- Blank lines between statements follow
+  [wsl](https://github.com/bombsimon/wsl/blob/main/CHECKS.md) with its default
+  checks, which the build enforces. Read that page for the full rules. Besides
+  the ones below, it wants a blank line above a `return` that ends a block of
+  more than 2 lines, above every `var` (group several in one `var ( ... )`),
+  and above an assignment unless the line above is also an assignment.
 - Blocks never touch. Put a blank line after a block's closing `}` before the
-  next statement, and a blank line before an `if`, `for`, `switch` or
-  `select`, unless it is the first statement inside its own `{`. The other
-  exception: the statement just before the block may stay attached if the
-  block uses a variable that statement assigned. This applies
-  to every block, not only `if err != nil` checks:
+  next statement (wsl doesn't check this one by default, but keep it), and a
+  blank line before an `if`, `for`, `switch` or `select`, unless it is the
+  first statement inside its own `{`. The other exception: the statement just
+  before the block may stay attached if the block uses a variable that
+  statement assigned, in its condition or first statement. This applies to
+  every block, not only `if err != nil` checks:
 
   ```go
   val, err := DoOperation()

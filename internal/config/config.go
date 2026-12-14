@@ -65,14 +65,18 @@ func Load() (Config, error) {
 		LogLevel:          getEnvDefault("LOG_LEVEL", "info"),
 		LogFormat:         getEnvDefault("LOG_FORMAT", "text"),
 	}
+
 	mcpDefault := ""
 	if cfg.GitLabURL != "" {
 		mcpDefault = strings.TrimSuffix(cfg.GitLabURL, "/") + "/api/v4/mcp"
 	}
+
 	if cfg.LeaseTimeout < minLeaseTimeout {
 		cfg.LeaseTimeout = minLeaseTimeout
 	}
+
 	cfg.GitLabMCPURL = getEnvDefault("GITLAB_MCP_URL", mcpDefault)
+
 	return cfg, nil
 }
 
@@ -81,6 +85,7 @@ func claudeCommand(v string) []string {
 	if f := strings.Fields(v); len(f) > 0 {
 		return f
 	}
+
 	return []string{"claude"}
 }
 
@@ -92,6 +97,7 @@ func getEnvDefault(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
 	}
+
 	return def
 }
 
@@ -100,10 +106,12 @@ func getEnvInt(key string, def int) int {
 	if v == "" {
 		return def
 	}
+
 	n, err := strconv.Atoi(v)
 	if err != nil || n <= 0 {
 		return def
 	}
+
 	return n
 }
 
@@ -112,9 +120,11 @@ func getEnvDuration(key string, def time.Duration) time.Duration {
 	if v == "" {
 		return def
 	}
+
 	d, err := time.ParseDuration(v)
 	if err != nil || d <= 0 {
 		return def
 	}
+
 	return d
 }

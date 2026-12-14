@@ -48,6 +48,7 @@ func followUpJoinsJob(ctx context.Context, s *stack.Stack) error {
 	if err != nil {
 		return err
 	}
+
 	if len(jobs) != 1 || jobs[0].Messages != 2 {
 		return fmt.Errorf("want one job with both requests, got %+v", jobs)
 	}

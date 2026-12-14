@@ -28,6 +28,7 @@ func webhookFollowsBot(ctx context.Context, s *stack.Stack) error {
 	if err != nil {
 		return err
 	}
+
 	err = s.WaitForBotWebhook(ctx, project, true)
 	if err != nil {
 		return err
@@ -37,5 +38,6 @@ func webhookFollowsBot(ctx context.Context, s *stack.Stack) error {
 	if err != nil {
 		return fmt.Errorf("remove the bot from %s: %w", project.PathWithNamespace, err)
 	}
+
 	return s.WaitForBotWebhook(ctx, project, false)
 }

@@ -41,5 +41,6 @@ func revokedTokenRejected(ctx context.Context, s *stack.Stack) error {
 	if !stack.IsDenied(err) {
 		return fmt.Errorf("want the revoked token refused, got %v", err)
 	}
+
 	return nil
 }

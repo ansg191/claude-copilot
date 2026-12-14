@@ -20,29 +20,36 @@ func (s *Stack) WaitForWebhooks(ctx context.Context, project *gitlab.Project, tr
 	if err != nil {
 		return fmt.Errorf("list the webhooks of %s: %w", project.PathWithNamespace, err)
 	}
+
 	i := slices.IndexFunc(hooks, func(h *gitlab.ProjectHook) bool { return h.URL == ProjectHookURL })
 	if i < 0 {
 		return fmt.Errorf("%s has no webhook of the bot", project.PathWithNamespace)
 	}
 
 	var rejected string
+
 	isDelivered := func(ctx context.Context) bool {
 		events, err := s.listWebhookEvents(ctx, project.ID, hooks[i].ID)
 		if err != nil {
 			return false
 		}
+
 		delivered := 0
+
 		for _, e := range events {
 			if e.Trigger != trigger {
 				continue
 			}
+
 			status := fmt.Sprint(e.ResponseStatus)
 			if status != "202" {
 				rejected = status
 				return true
 			}
+
 			delivered++
 		}
+
 		return delivered >= n
 	}
 	if err := WaitFor(ctx, fmt.Sprintf("%d %s webhooks", n, trigger), isDelivered); err != nil {
@@ -52,6 +59,7 @@ func (s *Stack) WaitForWebhooks(ctx context.Context, project *gitlab.Project, tr
 	if rejected != "" {
 		return fmt.Errorf("the bot answered a %s webhook with %s", trigger, rejected)
 	}
+
 	return nil
 }
 
@@ -66,6 +74,7 @@ type webhookEvent struct {
 // has no call for this API.
 func (s *Stack) listWebhookEvents(ctx context.Context, projectID, hookID int64) ([]webhookEvent, error) {
 	path := fmt.Sprintf("projects/%d/hooks/%d/events", projectID, hookID)
+
 	req, err := s.Admin.NewRequest(http.MethodGet, path, &gitlab.ListOptions{PerPage: 20},
 		[]gitlab.RequestOptionFunc{gitlab.WithContext(ctx)})
 	if err != nil {
@@ -76,6 +85,7 @@ func (s *Stack) listWebhookEvents(ctx context.Context, projectID, hookID int64) 
 	if _, err := s.Admin.Do(req, &events); err != nil {
 		return nil, err
 	}
+
 	return events, nil
 }
 
@@ -101,13 +111,16 @@ func (s *Stack) ListJobs(ctx context.Context, project *gitlab.Project) ([]Job, e
 	defer rows.Close()
 
 	var jobs []Job
+
 	for rows.Next() {
 		var j Job
 		if err := rows.Scan(&j.ID, &j.Status, &j.Author, &j.Messages); err != nil {
 			return nil, fmt.Errorf("list jobs: %w", err)
 		}
+
 		jobs = append(jobs, j)
 	}
+
 	return jobs, rows.Err()
 }
 
@@ -115,15 +128,19 @@ func (s *Stack) ListJobs(ctx context.Context, project *gitlab.Project) ([]Job, e
 // (done or failed), and returns them.
 func (s *Stack) WaitForJobs(ctx context.Context, project *gitlab.Project, n int) ([]Job, error) {
 	var jobs []Job
+
 	haveEnded := func(ctx context.Context) bool {
 		var err error
+
 		jobs, err = s.ListJobs(ctx, project)
 		if err != nil || len(jobs) < n {
 			return false
 		}
+
 		return hasEnded(jobs)
 	}
 	err := WaitFor(ctx, fmt.Sprintf("%d jobs to end", n), haveEnded)
+
 	return jobs, err
 }
 
@@ -134,13 +151,16 @@ func (s *Stack) WaitForRunningJob(ctx context.Context, project *gitlab.Project) 
 		if err != nil {
 			return false
 		}
+
 		for _, j := range jobs {
 			if j.Status == "running" {
 				return true
 			}
 		}
+
 		return false
 	}
+
 	return WaitFor(ctx, "a running job", isRunning)
 }
 
@@ -154,11 +174,13 @@ func (s *Stack) ListBotNotes(ctx context.Context, project *gitlab.Project, issue
 	}
 
 	var bodies []string
+
 	for _, n := range notes {
 		if n.Author.Username == BotUsername {
 			bodies = append(bodies, n.Body)
 		}
 	}
+
 	return bodies, nil
 }
 
@@ -170,13 +192,16 @@ func (s *Stack) WaitForBotNote(ctx context.Context, project *gitlab.Project, iss
 		if err != nil {
 			return false
 		}
+
 		for _, b := range bodies {
 			if strings.Contains(b, want) {
 				return true
 			}
 		}
+
 		return false
 	}
+
 	return s.WaitForBot(ctx, project, fmt.Sprintf("comment %q on issue %d", want, issueIID), hasNote)
 }
 
@@ -185,6 +210,7 @@ func (s *Stack) WaitForBotNote(ctx context.Context, project *gitlab.Project, iss
 // anything more there.
 func (s *Stack) WaitForBot(ctx context.Context, project *gitlab.Project, what string, isDone func(context.Context) bool) error {
 	var gaveUp bool
+
 	isDoneOrIdle := func(ctx context.Context) bool {
 		// Read the jobs first: if the bot does it just before its last job
 		// ends, isDone sees it.
@@ -192,12 +218,16 @@ func (s *Stack) WaitForBot(ctx context.Context, project *gitlab.Project, what st
 		if err != nil {
 			return false
 		}
+
 		if isDone(ctx) {
 			return true
 		}
+
 		gaveUp = len(jobs) > 0 && hasEnded(jobs)
+
 		return gaveUp
 	}
+
 	err := WaitFor(ctx, "the bot to "+what, isDoneOrIdle)
 	if err != nil {
 		return err
@@ -206,6 +236,7 @@ func (s *Stack) WaitForBot(ctx context.Context, project *gitlab.Project, what st
 	if gaveUp {
 		return fmt.Errorf("the bot's jobs ended before it did this: %s", what)
 	}
+
 	return nil
 }
 
@@ -216,6 +247,7 @@ func hasEnded(jobs []Job) bool {
 			return false
 		}
 	}
+
 	return true
 }
 
@@ -234,5 +266,6 @@ func (s *Stack) CheckBotNotesForAdminToken(ctx context.Context) error {
 			return fmt.Errorf("the bot's comment on %s %d contains the admin token", e.TargetType, e.TargetIID)
 		}
 	}
+
 	return nil
 }

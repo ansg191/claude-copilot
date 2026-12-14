@@ -56,25 +56,31 @@ type fakeTokens struct {
 func (f *fakeTokens) CreateJobToken(_ context.Context, name string, projectID int64, asker string, canPush bool) (gitlabadmin.Token, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
 	f.created = append(f.created, fmt.Sprintf("%s project=%d asker=%s push=%t", name, projectID, asker, canPush))
 	if f.createErr != nil {
 		return gitlabadmin.Token{}, f.createErr
 	}
+
 	return gitlabadmin.Token{ID: testTokenID, Value: testGitLabToken}, nil
 }
 
 func (f *fakeTokens) RevokeToken(ctx context.Context, id int64) error {
 	destroyed := false
+
 	if f.sb != nil {
 		f.sb.mu.Lock()
 		destroyed = f.sb.destroyed > 0
 		f.sb.mu.Unlock()
 	}
+
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
 	f.revoked = append(f.revoked, id)
 	f.revokeCtxOK = ctx.Err() == nil
 	f.destroyedBeforeRevoke = destroyed
+
 	return nil
 }
 
@@ -84,12 +90,15 @@ func (f *fakeTokens) checkRevoked(t *testing.T) {
 	t.Helper()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
 	if !slices.Equal(f.revoked, []int64{testTokenID}) {
 		t.Errorf("revoked tokens = %v, want [%d]", f.revoked, testTokenID)
 	}
+
 	if len(f.revoked) > 0 && !f.revokeCtxOK {
 		t.Error("RevokeToken called with a done ctx")
 	}
+
 	if f.sb != nil && len(f.revoked) > 0 && !f.destroyedBeforeRevoke {
 		t.Error("token revoked before the sandbox was destroyed")
 	}
@@ -118,7 +127,9 @@ func (p *fakeProvider) Create(_ context.Context, spec sandbox.Spec) (sandbox.San
 	if p.createErr != nil {
 		return nil, p.createErr
 	}
+
 	p.sb.secrets = spec.Secrets
+
 	return p.sb, nil
 }
 
@@ -141,6 +152,7 @@ type fakeSandbox struct {
 func (f *fakeSandbox) Start(ctx context.Context, req sandbox.StartRequest) (sandbox.Process, error) {
 	req.Args = slices.Clone(req.Args)
 	req.Env = maps.Clone(req.Env)
+
 	f.mu.Lock()
 	f.reqs = append(f.reqs, req)
 	f.mu.Unlock()
@@ -150,16 +162,20 @@ func (f *fakeSandbox) Start(ctx context.Context, req sandbox.StartRequest) (sand
 		if f.gitExit != nil {
 			code, stderr = f.gitExit(req.Args[1:])
 		}
+
 		if req.Stderr != nil {
 			_, _ = io.WriteString(req.Stderr, stderr)
 		}
+
 		return &gitProc{code: code}, nil
 	}
 
 	stdinR, stdinW := io.Pipe()
 	p := &fakeProc{stdinR: stdinR, stdinW: stdinW, done: make(chan struct{}), killed: make(chan struct{}), gotLine: make(chan int, 16)}
+
 	f.mu.Lock()
 	f.claudeProc = p
+
 	f.mu.Unlock()
 	go p.run(req, f.claude, f.eofExit)
 	go func() {
@@ -169,30 +185,36 @@ func (f *fakeSandbox) Start(ctx context.Context, req sandbox.StartRequest) (sand
 		case <-p.done:
 		}
 	}()
+
 	return p, nil
 }
 
 func (f *fakeSandbox) Destroy(ctx context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
 	f.destroyed++
 	f.destroyCtxOK = ctx.Err() == nil
+
 	return nil
 }
 
 func (f *fakeSandbox) copyReqs() []sandbox.StartRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
 	return slices.Clone(f.reqs)
 }
 
 func (f *fakeSandbox) gitReqs() []sandbox.StartRequest {
 	var out []sandbox.StartRequest
+
 	for _, r := range f.copyReqs() {
 		if r.Args[0] == "git" {
 			out = append(out, r)
 		}
 	}
+
 	return out
 }
 
@@ -202,6 +224,7 @@ func (f *fakeSandbox) claudeReq() (sandbox.StartRequest, bool) {
 			return r, true
 		}
 	}
+
 	return sandbox.StartRequest{}, false
 }
 
@@ -210,9 +233,11 @@ func (f *fakeSandbox) checkDestroyed(t *testing.T) {
 	t.Helper()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
 	if f.destroyed != 1 {
 		t.Errorf("Destroy called %d times, want 1", f.destroyed)
 	}
+
 	if f.destroyed > 0 && !f.destroyCtxOK {
 		t.Error("Destroy called with a done ctx")
 	}
@@ -247,6 +272,7 @@ type fakeProc struct {
 func (p *fakeProc) run(req sandbox.StartRequest, script claudeScript, eofExit int) {
 	defer close(p.done)
 	defer func() { _ = p.stdinR.Close() }()
+
 	br := bufio.NewReader(p.stdinR)
 	for n := 0; ; n++ {
 		line, err := br.ReadString('\n')
@@ -255,8 +281,10 @@ func (p *fakeProc) run(req sandbox.StartRequest, script claudeScript, eofExit in
 			if errors.Is(err, errKilled) {
 				p.code = -1
 			}
+
 			return
 		}
+
 		var msg struct {
 			Type    string `json:"type"`
 			Message struct {
@@ -267,20 +295,25 @@ func (p *fakeProc) run(req sandbox.StartRequest, script claudeScript, eofExit in
 		if err := json.Unmarshal([]byte(line), &msg); err != nil || msg.Type != "user" {
 			panic(fmt.Sprintf("bad stdin line %q", line))
 		}
+
 		p.mu.Lock()
 		p.contents = append(p.contents, msg.Message.Content)
 		p.mu.Unlock()
+
 		p.gotLine <- n
+
 		out, act := script(n, msg.Message.Content)
 		for _, o := range out {
 			_, _ = io.WriteString(req.Stdout, o+"\n")
 		}
+
 		switch act {
 		case actExit:
 			return
 		case actHang:
 			<-p.killed
 			p.code = -1
+
 			return
 		}
 	}
@@ -296,6 +329,7 @@ func (p *fakeProc) Kill() error {
 		close(p.killed)
 		_ = p.stdinW.CloseWithError(errKilled)
 	})
+
 	return nil
 }
 func (p *fakeProc) Wait() (int, error) {
@@ -306,12 +340,14 @@ func (p *fakeProc) Wait() (int, error) {
 func (p *fakeProc) copyContents() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+
 	return slices.Clone(p.contents)
 }
 
 func (p *fakeProc) checkKilled() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+
 	return p.wasKill
 }
 
@@ -337,23 +373,28 @@ func (f *fakeInbox) NextMessages(_ context.Context, _ int64) ([]job.Message, err
 	n := f.calls
 	f.calls++
 	f.mu.Unlock()
+
 	if n >= len(f.steps) {
 		f.t.Errorf("unexpected NextMessages call %d", n+1)
 		return nil, errors.New("no more steps")
 	}
+
 	s := f.steps[n]
 	if s.before != nil {
 		s.before()
 	}
+
 	if s.closed {
 		return nil, storage.ErrJobClosed
 	}
+
 	return s.msgs, s.err
 }
 
 func (f *fakeInbox) countCalls() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
 	return f.calls
 }
 
@@ -385,20 +426,25 @@ func makeHarness(t *testing.T, script claudeScript, steps ...inboxStep) *harness
 	inbox := &fakeInbox{t: t, steps: steps}
 	tokens := &fakeTokens{sb: sb}
 	cc := agent.NewClaudeCode([]string{"claude"}, "", 0)
+
 	return &harness{sb: sb, inbox: inbox, tokens: tokens, runner: NewRunner(&fakeProvider{sb: sb}, cc, inbox, tokens, testOpts)}
 }
 
 func (h *harness) runJob(t *testing.T, ctx context.Context, j job.Job) (job.Outcome, error) {
 	t.Helper()
+
 	type ret struct {
 		o   job.Outcome
 		err error
 	}
+
 	ch := make(chan ret, 1)
+
 	go func() {
 		o, err := h.runner.RunJob(ctx, j)
 		ch <- ret{o, err}
 	}()
+
 	select {
 	case r := <-ch:
 		return r.o, r.err
@@ -411,6 +457,7 @@ func (h *harness) runJob(t *testing.T, ctx context.Context, j job.Job) (job.Outc
 // checkNoSecretsInArgv asserts no process got a secret in its argv.
 func checkNoSecretsInArgv(t *testing.T, reqs []sandbox.StartRequest) {
 	t.Helper()
+
 	for _, r := range reqs {
 		argv := strings.Join(r.Args, " ")
 		for _, s := range []string{testGitLabToken, testAPIKey, testOAuthToken} {
@@ -423,22 +470,28 @@ func checkNoSecretsInArgv(t *testing.T, reqs []sandbox.StartRequest) {
 
 func TestRunJobClosedBeforeStart(t *testing.T) {
 	h := makeHarness(t, replyEach, inboxStep{closed: true})
+
 	o, err := h.runJob(t, t.Context(), makeIssueJob())
 	if err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
+
 	if o != (job.Outcome{Status: job.StatusDone}) {
 		t.Errorf("outcome = %+v, want done", o)
 	}
+
 	if _, ok := h.sb.claudeReq(); ok {
 		t.Error("agent started although the job was closed")
 	}
+
 	h.sb.checkDestroyed(t)
 
 	gits := h.sb.gitReqs()
+
 	var got [][]string
 	for _, r := range gits {
 		got = append(got, append([]string{"dir=" + r.Dir}, r.Args...))
+
 		wantEnv := map[string]string{
 			"GIT_TERMINAL_PROMPT": "0",
 			"GIT_CONFIG_NOSYSTEM": "1",
@@ -453,6 +506,7 @@ func TestRunJobClosedBeforeStart(t *testing.T) {
 			t.Errorf("git %v env = %v, want %v", r.Args, r.Env, wantEnv)
 		}
 	}
+
 	want := [][]string{
 		{"dir=", "git", "check-ref-format", "refs/heads/main"},
 		{"dir=", "git", "init", "-q", "repo"},
@@ -463,6 +517,7 @@ func TestRunJobClosedBeforeStart(t *testing.T) {
 	if !slices.EqualFunc(got, want, slices.Equal) {
 		t.Errorf("git invocations:\n got %q\nwant %q", got, want)
 	}
+
 	checkNoSecretsInArgv(t, h.sb.copyReqs())
 }
 
@@ -471,10 +526,12 @@ func TestRunJobCloneMR(t *testing.T) {
 	if _, err := h.runJob(t, t.Context(), makeMRJob()); err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
+
 	var got [][]string
 	for _, r := range h.sb.gitReqs() {
 		got = append(got, r.Args)
 	}
+
 	want := [][]string{
 		{"git", "check-ref-format", "refs/merge-requests/13/head"},
 		{"git", "check-ref-format", "refs/heads/feature/x"},
@@ -495,14 +552,18 @@ func TestRunJobCloneMR(t *testing.T) {
 func TestRunJobForkMR(t *testing.T) {
 	h := makeHarness(t, replyEach, inboxStep{closed: true})
 	j := makeMRJob()
+
 	j.FromFork = true
 	if _, err := h.runJob(t, t.Context(), j); err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
+
 	if want := []string{"claude-copilot-job-42 project=7 asker= push=false"}; !slices.Equal(h.tokens.created, want) {
 		t.Errorf("created tokens = %q, want %q", h.tokens.created, want)
 	}
+
 	reqs := h.sb.gitReqs()
+
 	got := reqs[len(reqs)-1].Args
 	if want := []string{"git", "checkout", "-q", "--detach", mrHeadRef, "--"}; !slices.Equal(got, want) {
 		t.Errorf("checkout = %q, want %q", got, want)
@@ -515,44 +576,55 @@ func TestRunJobCloneFailure(t *testing.T) {
 		if args[0] == "fetch" {
 			return 128, "fatal: Authentication failed for password " + testGitLabToken
 		}
+
 		return 0, ""
 	}
+
 	_, err := h.runJob(t, t.Context(), makeIssueJob())
 	if err == nil {
 		t.Fatal("RunJob succeeded despite failing fetch")
 	}
+
 	if strings.Contains(err.Error(), testGitLabToken) {
 		t.Errorf("token leaked in error: %v", err)
 	}
+
 	if !strings.Contains(err.Error(), "exit code 128") || !strings.Contains(err.Error(), "Authentication failed") {
 		t.Errorf("error lacks exit code or stderr: %v", err)
 	}
+
 	if h.inbox.countCalls() != 0 {
 		t.Error("NextMessages called after clone failure")
 	}
+
 	h.sb.checkDestroyed(t)
 }
 
 func TestRunJobRejectsDashArgs(t *testing.T) {
 	j := makeMRJob()
 	j.SourceBranch = "--upload-pack=evil"
+
 	h := makeHarness(t, replyEach)
 	if _, err := h.runJob(t, t.Context(), j); err == nil {
 		t.Fatal("RunJob accepted a branch starting with '-'")
 	}
+
 	if len(h.sb.copyReqs()) != 0 {
 		t.Error("git ran despite invalid argument")
 	}
+
 	h.sb.checkDestroyed(t)
 }
 
 func TestRunJobCreateError(t *testing.T) {
 	cc := agent.NewClaudeCode([]string{"claude"}, "", 0)
 	tokens := &fakeTokens{}
+
 	r := NewRunner(&fakeProvider{createErr: errors.New("no space")}, cc, &fakeInbox{t: t}, tokens, testOpts)
 	if _, err := r.RunJob(t.Context(), makeIssueJob()); err == nil || !strings.Contains(err.Error(), "no space") {
 		t.Fatalf("RunJob err = %v, want create error", err)
 	}
+
 	tokens.checkRevoked(t)
 }
 
@@ -565,17 +637,22 @@ func TestRunJobToken(t *testing.T) {
 	if _, err := h.runJob(t, t.Context(), makeIssueJob()); err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
+
 	if want := []string{"claude-copilot-job-43 project=7 asker=alice push=true"}; !slices.Equal(h.tokens.created, want) {
 		t.Errorf("created tokens = %q, want %q", h.tokens.created, want)
 	}
+
 	h.sb.checkDestroyed(t)
 	h.tokens.checkRevoked(t)
+
 	if got := h.sb.secrets["GITLAB_TOKEN"]; got != testGitLabToken {
 		t.Errorf("secret GITLAB_TOKEN = %q, want the job token", got)
 	}
+
 	if _, ok := h.sb.secrets["GITLAB_MCP_TOKEN"]; ok {
 		t.Error("secrets have GITLAB_MCP_TOKEN")
 	}
+
 	for _, r := range h.sb.copyReqs() {
 		for _, k := range []string{"GITLAB_TOKEN", "GITLAB_MCP_TOKEN"} {
 			if _, ok := r.Env[k]; ok {
@@ -588,16 +665,20 @@ func TestRunJobToken(t *testing.T) {
 func TestRunJobTokenError(t *testing.T) {
 	h := makeHarness(t, replyEach)
 	h.tokens.createErr = errors.New("gitlab down")
+
 	_, err := h.runJob(t, t.Context(), makeIssueJob())
 	if err == nil || !strings.Contains(err.Error(), "create token: gitlab down") {
 		t.Fatalf("RunJob err = %v, want the token error", err)
 	}
+
 	h.sb.mu.Lock()
 	destroyed := h.sb.destroyed
 	h.sb.mu.Unlock()
+
 	if destroyed != 0 || len(h.sb.copyReqs()) != 0 {
 		t.Error("sandbox used without a token")
 	}
+
 	if len(h.tokens.revoked) != 0 {
 		t.Errorf("revoked %v, but no token was created", h.tokens.revoked)
 	}
@@ -606,23 +687,28 @@ func TestRunJobTokenError(t *testing.T) {
 func TestRunJobOneTurn(t *testing.T) {
 	msgs := []job.Message{mention("alice", "@claude-bot please fix")}
 	h := makeHarness(t, replyEach, inboxStep{msgs: msgs}, inboxStep{closed: true})
+
 	o, err := h.runJob(t, t.Context(), makeMRJob())
 	if err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
+
 	want := job.Outcome{Status: job.StatusDone, Summary: "turn 0", SessionID: "sess-1", CostUSD: 0.1}
 	if o != want {
 		t.Errorf("outcome = %+v, want %+v", o, want)
 	}
+
 	h.sb.checkDestroyed(t)
 
 	req, ok := h.sb.claudeReq()
 	if !ok {
 		t.Fatal("agent not started")
 	}
+
 	if req.Dir != repoDir {
 		t.Errorf("agent Dir = %q, want %q", req.Dir, repoDir)
 	}
+
 	wantSecrets := map[string]string{
 		"ANTHROPIC_API_KEY":       testAPIKey,
 		"CLAUDE_CODE_OAUTH_TOKEN": testOAuthToken,
@@ -631,6 +717,7 @@ func TestRunJobOneTurn(t *testing.T) {
 	if !maps.Equal(h.sb.secrets, wantSecrets) {
 		t.Errorf("secrets = %v, want %v", h.sb.secrets, wantSecrets)
 	}
+
 	for k, v := range map[string]string{
 		"GIT_CONFIG_VALUE_1": credentialHelper,
 		"GIT_CONFIG_COUNT":   "4",
@@ -643,6 +730,7 @@ func TestRunJobOneTurn(t *testing.T) {
 			t.Errorf("agent env %s = %q, want %q", k, req.Env[k], v)
 		}
 	}
+
 	argv := strings.Join(req.Args, "\x00")
 	for _, want := range []string{
 		buildMCPConfig(testOpts.GitLabMCPURL),
@@ -653,6 +741,7 @@ func TestRunJobOneTurn(t *testing.T) {
 			t.Errorf("agent argv missing %q", want)
 		}
 	}
+
 	checkNoSecretsInArgv(t, h.sb.copyReqs())
 
 	got := h.sb.claudeProc.copyContents()
@@ -671,6 +760,7 @@ func TestRunJobFollowUps(t *testing.T) {
 		inboxStep{msgs: third},
 		inboxStep{closed: true},
 	)
+
 	o, err := h.runJob(t, t.Context(), makeIssueJob())
 	if err != nil {
 		t.Fatalf("RunJob: %v", err)
@@ -679,14 +769,18 @@ func TestRunJobFollowUps(t *testing.T) {
 	if o.Status != job.StatusDone || o.Summary != "turn 2" || o.SessionID != "sess-1" || math.Abs(o.CostUSD-0.3) > 1e-9 {
 		t.Errorf("outcome = %+v, want done, turn 2, sess-1, cost 0.3", o)
 	}
+
 	got := h.sb.claudeProc.copyContents()
+
 	wantMsgs := []string{buildPrompt(makeIssueJob(), first), buildFollowUp(second), buildFollowUp(third)}
 	if !slices.Equal(got, wantMsgs) {
 		t.Errorf("stdin messages:\n got %q\nwant %q", got, wantMsgs)
 	}
+
 	if h.sb.claudeProc.checkKilled() {
 		t.Error("session killed instead of closed")
 	}
+
 	h.sb.checkDestroyed(t)
 }
 
@@ -695,27 +789,33 @@ func TestRunJobIsErrorResult(t *testing.T) {
 		return []string{makeResultLine("max turns reached", 1.5, true)}, actReply
 	}
 	h := makeHarness(t, script, inboxStep{msgs: []job.Message{mention("a", "x")}}, inboxStep{closed: true})
+
 	o, err := h.runJob(t, t.Context(), makeIssueJob())
 	if err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
+
 	want := job.Outcome{Status: job.StatusFailed, Summary: "max turns reached", SessionID: "sess-1", CostUSD: 1.5}
 	if o != want {
 		t.Errorf("outcome = %+v, want %+v", o, want)
 	}
+
 	h.sb.checkDestroyed(t)
 }
 
 func TestRunJobAwaitTurnError(t *testing.T) {
 	script := func(int, string) ([]string, claudeAction) { return nil, actExit }
 	h := makeHarness(t, script, inboxStep{msgs: []job.Message{mention("a", "x")}})
+
 	_, err := h.runJob(t, t.Context(), makeIssueJob())
 	if err == nil || !strings.Contains(err.Error(), "await turn") {
 		t.Fatalf("RunJob err = %v, want await turn error", err)
 	}
+
 	if h.inbox.countCalls() != 1 {
 		t.Errorf("NextMessages calls = %d, want 1", h.inbox.countCalls())
 	}
+
 	h.sb.checkDestroyed(t)
 }
 
@@ -726,18 +826,22 @@ func TestRunJobLeaseLost(t *testing.T) {
 		inboxStep{msgs: []job.Message{mention("a", "x")}},
 		inboxStep{err: errLeaseLost},
 	)
+
 	_, err := h.runJob(t, t.Context(), makeIssueJob())
 	if !errors.Is(err, errLeaseLost) {
 		t.Fatalf("RunJob err = %v, want lease lost", err)
 	}
+
 	select {
 	case <-h.sb.claudeProc.done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("session still running after lease loss")
 	}
+
 	if !h.sb.claudeProc.checkKilled() {
 		t.Error("session not killed after lease loss")
 	}
+
 	h.sb.checkDestroyed(t)
 }
 
@@ -746,41 +850,50 @@ func TestRunJobLeaseLostAtStart(t *testing.T) {
 	if _, err := h.runJob(t, t.Context(), makeIssueJob()); !errors.Is(err, errLeaseLost) {
 		t.Fatalf("RunJob err = %v, want lease lost", err)
 	}
+
 	if _, ok := h.sb.claudeReq(); ok {
 		t.Error("agent started after lease loss")
 	}
+
 	h.sb.checkDestroyed(t)
 }
 
 func TestRunJobCancelMidTurn(t *testing.T) {
 	ctx, cancelCause := context.WithCancelCause(t.Context())
 	defer cancelCause(nil)
+
 	cancel := func() { cancelCause(errLeaseLost) }
 	script := func(int, string) ([]string, claudeAction) { return nil, actHang }
+
 	h := makeHarness(t, script, inboxStep{msgs: []job.Message{mention("a", "x")}})
 	go func() {
 		for h.sb.claudeProcOrNil() == nil {
 			time.Sleep(time.Millisecond)
 		}
+
 		<-h.sb.claudeProcOrNil().gotLine
 		cancel()
 	}()
+
 	_, err := h.runJob(t, ctx, makeIssueJob())
 	// The cause is reported deterministically, however the session fails.
 	if !errors.Is(err, errLeaseLost) {
 		t.Fatalf("RunJob err = %v, want the cancel cause", err)
 	}
+
 	select {
 	case <-h.sb.claudeProc.done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("session still running after cancel")
 	}
+
 	h.sb.checkDestroyed(t)
 }
 
 func (f *fakeSandbox) claudeProcOrNil() *fakeProc {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
 	return f.claudeProc
 }
 
@@ -798,22 +911,28 @@ func TestMakeGitEnvScope(t *testing.T) {
 		if env["GIT_CONFIG_KEY_0"] != "credential.helper" || env["GIT_CONFIG_VALUE_0"] != "" {
 			t.Errorf("%s: helpers not cleared first: %v", cloneURL, env)
 		}
+
 		if env["GIT_CONFIG_KEY_1"] != wantKey {
 			t.Errorf("%s: key = %q, want %q", cloneURL, env["GIT_CONFIG_KEY_1"], wantKey)
 		}
+
 		wantCount := "2"
 		if wantKey == "" {
 			wantCount = "1" // no helper outside http(s): the token goes nowhere
 		}
+
 		if env["GIT_CONFIG_COUNT"] != wantCount {
 			t.Errorf("%s: GIT_CONFIG_COUNT = %q, want %s", cloneURL, env["GIT_CONFIG_COUNT"], wantCount)
 		}
+
 		if env["A"] != "b" {
 			t.Errorf("%s: input env not kept", cloneURL)
 		}
 	}
+
 	in := map[string]string{"A": "b"}
 	makeGitEnv(in, "", "bot")
+
 	if len(in) != 1 {
 		t.Error("makeGitEnv modified its input")
 	}
@@ -821,6 +940,7 @@ func TestMakeGitEnvScope(t *testing.T) {
 
 func TestMakeGitEnvIdentity(t *testing.T) {
 	env := makeGitEnv(nil, "http://gitlab.local:8080/g/p.git", "bot")
+
 	want := map[string]string{
 		"GIT_CONFIG_COUNT":   "4",
 		"GIT_CONFIG_KEY_2":   "user.name",
@@ -833,6 +953,7 @@ func TestMakeGitEnvIdentity(t *testing.T) {
 			t.Errorf("%s = %q, want %q", k, env[k], v)
 		}
 	}
+
 	if env := makeGitEnv(nil, "http://gitlab.local/g/p.git", ""); env["GIT_CONFIG_COUNT"] != "2" || env["GIT_CONFIG_KEY_2"] != "" {
 		t.Errorf("identity set without a bot username: %v", env)
 	}
@@ -841,13 +962,16 @@ func TestMakeGitEnvIdentity(t *testing.T) {
 func TestRunJobCloseErrorKeepsOutcome(t *testing.T) {
 	h := makeHarness(t, replyEach, inboxStep{msgs: []job.Message{mention("a", "x")}}, inboxStep{closed: true})
 	h.sb.eofExit = 3
+
 	o, err := h.runJob(t, t.Context(), makeIssueJob())
 	if err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
+
 	if o.Status != job.StatusDone || o.Summary != "turn 0" || o.SessionID != "sess-1" {
 		t.Errorf("outcome = %+v, want the last turn's", o)
 	}
+
 	h.sb.checkDestroyed(t)
 }
 
@@ -861,9 +985,11 @@ func TestRunJobEmptyNotClosed(t *testing.T) {
 			if _, err := h.runJob(t, t.Context(), makeIssueJob()); err == nil || !strings.Contains(err.Error(), "none and not closed") {
 				t.Fatalf("RunJob err = %v, want empty-messages error", err)
 			}
+
 			if p := h.sb.claudeProcOrNil(); p != nil && len(p.copyContents()) > 1 {
 				t.Errorf("sent %d messages, want at most 1", len(p.copyContents()))
 			}
+
 			h.sb.checkDestroyed(t)
 		})
 	}
@@ -875,19 +1001,23 @@ func TestRunJobInvalidRef(t *testing.T) {
 		if args[0] == "check-ref-format" && strings.Contains(args[1], "..") {
 			return 1, ""
 		}
+
 		return 0, ""
 	}
 	j := makeMRJob()
 	j.TargetBranch = "a..b"
+
 	_, err := h.runJob(t, t.Context(), j)
 	if err == nil || !strings.Contains(err.Error(), "invalid ref") {
 		t.Fatalf("RunJob err = %v, want invalid ref", err)
 	}
+
 	for _, r := range h.sb.gitReqs() {
 		if r.Args[1] != "check-ref-format" {
 			t.Errorf("git %v ran after an invalid ref", r.Args[1:])
 		}
 	}
+
 	h.sb.checkDestroyed(t)
 }
 
@@ -907,6 +1037,7 @@ func TestMakeGitEnvProtocol(t *testing.T) {
 		if env["GIT_ALLOW_PROTOCOL"] != want {
 			t.Errorf("%s: GIT_ALLOW_PROTOCOL = %q, want %q", cloneURL, env["GIT_ALLOW_PROTOCOL"], want)
 		}
+
 		if env["GIT_CONFIG_NOSYSTEM"] != "1" {
 			t.Errorf("%s: GIT_CONFIG_NOSYSTEM not set", cloneURL)
 		}
@@ -916,6 +1047,7 @@ func TestMakeGitEnvProtocol(t *testing.T) {
 func TestMakeOutcomeRedacts(t *testing.T) {
 	res := agent.Result{Text: "token " + testGitLabToken + " and sk-ant-secret-789xyz, short abc", SessionID: "s"}
 	o := makeOutcome(res, testGitLabToken, "sk-ant-secret-789", "sk-ant-secret-789xyz", "abc", "")
+
 	want := "token [REDACTED] and [REDACTED], short abc"
 	if o.Summary != want {
 		t.Errorf("Summary = %q, want %q", o.Summary, want)
@@ -927,10 +1059,12 @@ func TestRunJobRedactsSummary(t *testing.T) {
 		return []string{makeResultLine("leaked "+testAPIKey+" "+testOAuthToken+" "+testGitLabToken, 1, false)}, actReply
 	}
 	h := makeHarness(t, script, inboxStep{msgs: []job.Message{mention("a", "x")}}, inboxStep{closed: true})
+
 	o, err := h.runJob(t, t.Context(), makeIssueJob())
 	if err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
+
 	if want := "leaked [REDACTED] [REDACTED] [REDACTED]"; o.Summary != want {
 		t.Errorf("Summary = %q, want %q", o.Summary, want)
 	}
@@ -940,13 +1074,16 @@ func TestRunJobOmitsUnsetClaudeAuth(t *testing.T) {
 	h := makeHarness(t, replyEach, inboxStep{msgs: []job.Message{mention("a", "x")}}, inboxStep{closed: true})
 	opts := testOpts
 	opts.AnthropicAPIKey = ""
+
 	h.runner = NewRunner(&fakeProvider{sb: h.sb}, agent.NewClaudeCode([]string{"claude"}, "", 0), h.inbox, h.tokens, opts)
 	if _, err := h.runJob(t, t.Context(), makeIssueJob()); err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
+
 	if v, ok := h.sb.secrets["ANTHROPIC_API_KEY"]; ok {
 		t.Errorf("secrets have ANTHROPIC_API_KEY = %q, want it unset", v)
 	}
+
 	if got := h.sb.secrets["CLAUDE_CODE_OAUTH_TOKEN"]; got != testOAuthToken {
 		t.Errorf("secret CLAUDE_CODE_OAUTH_TOKEN = %q, want %q", got, testOAuthToken)
 	}
@@ -966,10 +1103,12 @@ const testProxyToken = "sk-ant-api03-proxy-token-345"
 func (f *fakeClaudeProxy) CreateToken(_ context.Context, jobID int64) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
 	f.created = append(f.created, jobID)
 	if f.createErr != nil {
 		return "", f.createErr
 	}
+
 	return testProxyToken, nil
 }
 
@@ -987,10 +1126,12 @@ func TestRunJobUsesClaudeProxy(t *testing.T) {
 	h.runner = NewRunner(&fakeProvider{sb: h.sb}, agent.NewClaudeCode([]string{"claude"}, "", 0), h.inbox, h.tokens, opts)
 
 	j := makeIssueJob()
+
 	o, err := h.runJob(t, t.Context(), j)
 	if err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
+
 	proxy.mu.Lock()
 	if !slices.Equal(proxy.created, []int64{j.ID}) {
 		t.Errorf("created tokens for jobs %v, want [%d]", proxy.created, j.ID)
@@ -1002,16 +1143,20 @@ func TestRunJobUsesClaudeProxy(t *testing.T) {
 	if !maps.Equal(h.sb.secrets, wantSecrets) {
 		t.Errorf("secrets = %v, want %v", h.sb.secrets, wantSecrets)
 	}
+
 	req, ok := h.sb.claudeReq()
 	if !ok {
 		t.Fatal("agent not started")
 	}
+
 	if got := req.Env["ANTHROPIC_BASE_URL"]; got != opts.ClaudeProxyURL {
 		t.Errorf("agent env ANTHROPIC_BASE_URL = %q, want %q", got, opts.ClaudeProxyURL)
 	}
+
 	if got := req.Env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]; got != "1" {
 		t.Errorf("agent env CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = %q, want 1", got)
 	}
+
 	if o.Summary != "leaked [REDACTED]" {
 		t.Errorf("Summary = %q, want the proxy token redacted", o.Summary)
 	}
@@ -1030,6 +1175,7 @@ func TestRunJobFailsWithoutClaudeToken(t *testing.T) {
 	if !errors.Is(err, storage.ErrLeaseLost) {
 		t.Errorf("RunJob err = %v, want ErrLeaseLost", err)
 	}
+
 	if len(h.tokens.created) != 0 || h.sb.secrets != nil {
 		t.Errorf("made a GitLab token (%v) or sandbox (%v) without a Claude token", h.tokens.created, h.sb.secrets)
 	}
@@ -1040,6 +1186,7 @@ func TestRunJobWithoutClaudeProxySetsNoBaseURL(t *testing.T) {
 	if _, err := h.runJob(t, t.Context(), makeIssueJob()); err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
+
 	req, _ := h.sb.claudeReq()
 	if v, ok := req.Env["ANTHROPIC_BASE_URL"]; ok {
 		t.Errorf("agent env ANTHROPIC_BASE_URL = %q, want it unset", v)
@@ -1051,13 +1198,16 @@ func TestRunJobRejectsCloneScheme(t *testing.T) {
 		h := makeHarness(t, replyEach)
 		j := makeIssueJob()
 		j.CloneURL = cloneURL
+
 		_, err := h.runJob(t, t.Context(), j)
 		if err == nil || !strings.Contains(err.Error(), "unsupported clone URL scheme") {
 			t.Errorf("%s: RunJob err = %v, want unsupported scheme", cloneURL, err)
 		}
+
 		if n := len(h.sb.copyReqs()); n != 0 {
 			t.Errorf("%s: %d processes started", cloneURL, n)
 		}
+
 		h.sb.checkDestroyed(t)
 	}
 }
@@ -1072,12 +1222,14 @@ type lockedBuffer struct {
 func (b *lockedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+
 	return b.buf.Write(p)
 }
 
 func (b *lockedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+
 	return b.buf.String()
 }
 
@@ -1095,7 +1247,9 @@ func TestRunJobLogsNoSecrets(t *testing.T) {
 	h := makeHarness(t, script, inboxStep{msgs: []job.Message{mention("alice", "hi")}}, inboxStep{closed: true})
 
 	var logs lockedBuffer
+
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
 	ctx := logging.Put(t.Context(), logger)
 	if _, err := h.runJob(t, ctx, makeMRJob()); err != nil {
 		t.Fatalf("RunJob: %v", err)
@@ -1107,6 +1261,7 @@ func TestRunJobLogsNoSecrets(t *testing.T) {
 			t.Errorf("secret %q in logs:\n%s", s, got)
 		}
 	}
+
 	for _, want := range []string{
 		`msg="agent: tool call" tool=Bash`,
 		`msg="agent: tool result"`,

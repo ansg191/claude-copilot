@@ -109,6 +109,7 @@ const maxQueuedResults = 4
 // buildArgs returns the argv for one session. It never contains a prompt.
 func (c *ClaudeCode) buildArgs(req Request) []string {
 	args := append([]string(nil), c.command...)
+
 	args = append(args, "-p",
 		"--input-format", "stream-json",
 		"--output-format", "stream-json",
@@ -117,9 +118,11 @@ func (c *ClaudeCode) buildArgs(req Request) []string {
 	if c.model != "" {
 		args = append(args, "--model", c.model)
 	}
+
 	if c.maxTurns > 0 {
 		args = append(args, "--max-turns", strconv.Itoa(c.maxTurns))
 	}
+
 	if req.AppendSystemPrompt != "" {
 		args = append(args, "--append-system-prompt", req.AppendSystemPrompt)
 	}
@@ -128,11 +131,14 @@ func (c *ClaudeCode) buildArgs(req Request) []string {
 	if len(req.AllowedTools) > 0 {
 		args = append(args, "--allowedTools", strings.Join(req.AllowedTools, ","))
 	}
+
 	args = append(args, "--permission-mode", "dontAsk")
 	if req.MCPConfig != "" {
 		args = append(args, "--mcp-config", req.MCPConfig)
 	}
+
 	args = append(args, "--strict-mcp-config", "--setting-sources", "user")
+
 	return args
 }
 
@@ -159,6 +165,7 @@ func (c *ClaudeCode) Start(ctx context.Context, sb sandbox.Sandbox, req Request)
 	}
 	log.Debug("agent: starting Claude Code", "command", c.command, "model", c.model,
 		"max_turns", c.maxTurns, "allowed_tools", req.AllowedTools, "dir", req.Dir)
+
 	proc, err := sb.Start(ctx, sandbox.StartRequest{
 		Args:   c.buildArgs(req),
 		Dir:    req.Dir,
@@ -169,9 +176,11 @@ func (c *ClaudeCode) Start(ctx context.Context, sb sandbox.Sandbox, req Request)
 	if err != nil {
 		return nil, fmt.Errorf("agent: start claude code: %w", err)
 	}
+
 	s.proc = proc
 	go s.decodeEvents(pr)
 	go s.waitProcess(pw)
+
 	return s, nil
 }
 
@@ -206,6 +215,7 @@ func (s *Session) waitProcess(pw *io.PipeWriter) {
 	s.stderrLog.flush()
 	s.log.Debug("agent: Claude Code exited", "exit_code", code, "err", err)
 	close(s.exited)
+
 	_ = pw.Close() // a PipeWriter's Close always returns nil
 }
 
@@ -221,8 +231,10 @@ func (s *Session) waitProcess(pw *io.PipeWriter) {
 func (s *Session) decodeEvents(r io.Reader) {
 	br := bufio.NewReaderSize(r, 64<<10)
 	failed := false
+
 	fail := func(err error) {
 		failed = true
+
 		s.log.Warn("agent: killing Claude Code", "err", err)
 		s.mu.Lock()
 		s.failure = err
@@ -235,15 +247,19 @@ func (s *Session) decodeEvents(r io.Reader) {
 		if tooLong && !failed {
 			fail(fmt.Errorf("agent: Claude Code printed a line over %d bytes", maxEventSize))
 		}
+
 		if !failed {
 			logEvent(s.log, line)
+
 			if res, ok := parseResult(line); ok {
 				s.mu.Lock()
+
 				full := len(s.queue) >= maxQueuedResults
 				if !full {
 					s.queue = append(s.queue, res)
 				}
 				s.mu.Unlock()
+
 				if full {
 					fail(fmt.Errorf("agent: Claude Code printed over %d results nobody asked for", maxQueuedResults))
 				} else {
@@ -251,12 +267,14 @@ func (s *Session) decodeEvents(r io.Reader) {
 				}
 			}
 		}
+
 		if err != nil {
 			// The pipe only ends with EOF from waitProcess.
 			s.mu.Lock()
 			s.ended = true
 			s.mu.Unlock()
 			s.signal()
+
 			return
 		}
 	}
@@ -272,9 +290,11 @@ func readLine(br *bufio.Reader, max int) (line []byte, tooLong bool, err error) 
 		if !tooLong && len(line)+len(chunk) > max {
 			tooLong, line = true, nil
 		}
+
 		if !tooLong {
 			line = append(line, chunk...)
 		}
+
 		if !errors.Is(err, bufio.ErrBufferFull) {
 			return line, tooLong, err
 		}
@@ -293,12 +313,15 @@ func parseResult(line []byte) (Result, bool) {
 	if err := json.Unmarshal(line, &head); err != nil {
 		return Result{}, false // not JSON
 	}
+
 	if head.Type != "result" {
 		return Result{}, false // some other event
 	}
+
 	if isSelfStartedTurn(head.Origin) {
 		return Result{}, false
 	}
+
 	return decodeResult(line), true
 }
 
@@ -315,6 +338,7 @@ func isSelfStartedTurn(origin json.RawMessage) bool {
 	}
 	// If origin is missing or broken, Kind stays "" and the result is kept.
 	_ = json.Unmarshal(origin, &o)
+
 	return o.Kind == "task-notification" || o.Kind == "auto-continuation"
 }
 
@@ -338,6 +362,7 @@ func decodeResult(line []byte) Result {
 	if text == "" {
 		text = strings.Join(ev.Errors, "; ")
 	}
+
 	return Result{
 		Text:      text,
 		Subtype:   ev.Subtype,
@@ -392,7 +417,9 @@ func (s *Session) Send(ctx context.Context, text string) error {
 	if _, err := s.proc.Write(line); err != nil {
 		return fmt.Errorf("agent: write user message: %w", err)
 	}
+
 	s.log.Debug("agent: sent user message", "bytes", len(line))
+
 	return nil
 }
 
@@ -424,16 +451,21 @@ func (s *Session) AwaitTurn(ctx context.Context) (Result, error) {
 		if s.failure != nil {
 			err := s.failure
 			s.mu.Unlock()
+
 			return Result{}, err
 		}
+
 		if len(s.queue) > 0 {
 			res := s.queue[0]
 			s.queue = s.queue[1:]
 			s.mu.Unlock()
+
 			return res, nil
 		}
+
 		ended := s.ended
 		s.mu.Unlock()
+
 		if ended {
 			// A kill from cancelling Start's ctx also ends stdout; report
 			// the cancellation, not its side effect.
@@ -443,6 +475,7 @@ func (s *Session) AwaitTurn(ctx context.Context) (Result, error) {
 			// ended implies exited: stdout closes only after Wait.
 			return Result{}, fmt.Errorf("agent: stdout ended before result: %w", s.describeExit())
 		}
+
 		select {
 		case <-s.notify:
 		case <-ctx.Done():
@@ -470,12 +503,15 @@ func (s *Session) Close(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
+
 	if s.waitErr != nil || s.exitCode != 0 {
 		return fmt.Errorf("agent: claude code exited: %w", s.describeExit())
 	}
+
 	if stdinErr != nil {
 		return fmt.Errorf("agent: close stdin: %w", stdinErr)
 	}
+
 	return nil
 }
 
@@ -486,9 +522,11 @@ func (s *Session) describeExit() error {
 	if tail := redactSecrets(s.stderr.String(), s.secrets); tail != "" {
 		msg += "; stderr: " + strconv.Quote(tail)
 	}
+
 	if s.waitErr != nil {
 		return fmt.Errorf("%s: %w", msg, s.waitErr)
 	}
+
 	return errors.New(msg)
 }
 
@@ -500,12 +538,15 @@ const minSecretLen = 8
 // secret that contains another is replaced whole.
 func collectSecrets(env map[string]string) []string {
 	var secrets []string
+
 	for _, v := range env {
 		if len(v) >= minSecretLen {
 			secrets = append(secrets, v)
 		}
 	}
+
 	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+
 	return secrets
 }
 
@@ -515,6 +556,7 @@ func redactSecrets(s string, secrets []string) string {
 	for _, secret := range secrets {
 		s = strings.ReplaceAll(s, secret, "[REDACTED]")
 	}
+
 	return s
 }
 
@@ -530,17 +572,21 @@ func (t *tailBuffer) Write(p []byte) (int, error) {
 	if len(p) > t.max {
 		p = p[len(p)-t.max:]
 	}
+
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
 	t.buf = append(t.buf, p...)
 	if over := len(t.buf) - t.max; over > 0 {
 		t.buf = append(t.buf[:0], t.buf[over:]...)
 	}
+
 	return n, nil
 }
 
 func (t *tailBuffer) String() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
 	return string(t.buf)
 }

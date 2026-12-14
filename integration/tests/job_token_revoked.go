@@ -53,10 +53,13 @@ func jobTokenRevoked(ctx context.Context, s *stack.Stack) error {
 		if t.Name != name {
 			continue
 		}
+
 		if t.Active {
 			return fmt.Errorf("token %s is still active after its job ended", name)
 		}
+
 		return nil
 	}
+
 	return fmt.Errorf("the bot has no token named %s", name)
 }

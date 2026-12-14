@@ -24,6 +24,7 @@ func TestEnvVarsCoverConfig(t *testing.T) {
 // clearEnv blanks every config variable for the duration of the test.
 func clearEnv(t *testing.T) {
 	t.Helper()
+
 	for _, k := range envVars {
 		t.Setenv(k, "")
 	}
@@ -32,18 +33,22 @@ func clearEnv(t *testing.T) {
 func loadConfig(t *testing.T, env map[string]string) Config {
 	t.Helper()
 	clearEnv(t)
+
 	for k, v := range env {
 		t.Setenv(k, v)
 	}
+
 	cfg, err := Load()
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
+
 	return cfg
 }
 
 func TestLoadDefaults(t *testing.T) {
 	got := loadConfig(t, nil)
+
 	want := Config{
 		ListenAddr:        ":8080",
 		ClaudeProxyAddr:   ":8081",
@@ -89,6 +94,7 @@ func TestLoadParsesEachVar(t *testing.T) {
 		"LOG_LEVEL":               "debug",
 		"LOG_FORMAT":              "json",
 	})
+
 	want := Config{
 		ListenAddr:        "127.0.0.1:9000",
 		DatabaseURL:       "postgres://db/x",
@@ -145,9 +151,11 @@ func TestLoadNonPositiveFallsBackToDefault(t *testing.T) {
 
 func assertDefaultNumbers(t *testing.T, got Config) {
 	t.Helper()
+
 	if got.MaxTurns != 50 || got.Workers != 2 {
 		t.Errorf("ints = (%d, %d), want (50, 2)", got.MaxTurns, got.Workers)
 	}
+
 	if got.PollInterval != time.Second || got.LeaseTimeout != 2*time.Minute || got.MaxJobDuration != time.Hour {
 		t.Errorf("durations = (%v, %v, %v), want defaults", got.PollInterval, got.LeaseTimeout, got.MaxJobDuration)
 	}

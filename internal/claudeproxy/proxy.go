@@ -76,6 +76,7 @@ func NewProxy(upstream *url.URL, apiKey, oauthToken string, store TokenStore) *P
 		ModifyResponse: logResponse,
 		ErrorHandler:   handleForwardError,
 	}
+
 	return p
 }
 
@@ -86,10 +87,12 @@ func (p *Proxy) CreateToken(ctx context.Context, jobID int64) (string, error) {
 	if p.apiKey != "" {
 		prefix = apiKeyPrefix
 	}
+
 	token := prefix + rand.Text()
 	if err := p.store.SetClaudeToken(ctx, jobID, hashToken(token)); err != nil {
 		return "", err
 	}
+
 	return token, nil
 }
 
@@ -99,6 +102,7 @@ func (p *Proxy) CredentialEnv() string {
 	if p.apiKey != "" {
 		return "ANTHROPIC_API_KEY"
 	}
+
 	return "CLAUDE_CODE_OAUTH_TOKEN"
 }
 
@@ -108,11 +112,14 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		slog.Error("claudeproxy: find token", "err", err)
 		writeError(w, http.StatusInternalServerError, "api_error", "claudeproxy: cannot check token")
+
 		return
 	}
+
 	if !found {
 		slog.Warn("claudeproxy: unknown token", "method", r.Method, "path", r.URL.Path, "remote_addr", r.RemoteAddr)
 		writeError(w, http.StatusUnauthorized, "authentication_error", "claudeproxy: unknown token, or its job has ended")
+
 		return
 	}
 
@@ -120,6 +127,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !slices.Contains(allowedPaths, r.URL.Path) {
 		log.Warn("claudeproxy: path not allowed", "method", r.Method, "path", r.URL.Path)
 		writeError(w, http.StatusForbidden, "permission_error", "claudeproxy: path not allowed")
+
 		return
 	}
 
@@ -139,10 +147,12 @@ func hashToken(token string) []byte {
 func (p *Proxy) setCredential(h http.Header) {
 	h.Del("x-api-key")
 	h.Del("Authorization")
+
 	if p.apiKey != "" {
 		h.Set("x-api-key", p.apiKey)
 		return
 	}
+
 	h.Set("Authorization", "Bearer "+p.oauthToken)
 }
 
@@ -152,7 +162,9 @@ func readToken(h http.Header) string {
 	if key := h.Get("x-api-key"); key != "" {
 		return key
 	}
+
 	token, _ := strings.CutPrefix(h.Get("Authorization"), "Bearer ")
+
 	return token
 }
 
@@ -160,6 +172,7 @@ func readToken(h http.Header) string {
 // logs the start of the body, then puts the body back for Claude Code.
 func logResponse(resp *http.Response) error {
 	log := logging.Get(resp.Request.Context())
+
 	path := resp.Request.URL.Path
 	if resp.StatusCode < 400 {
 		log.Debug("claudeproxy: response", "path", path, "status", resp.StatusCode)
@@ -170,11 +183,13 @@ func logResponse(resp *http.Response) error {
 	if err != nil {
 		return err
 	}
+
 	resp.Body = struct {
 		io.Reader
 		io.Closer
 	}{io.MultiReader(bytes.NewReader(start), resp.Body), resp.Body}
 	log.Warn("claudeproxy: error response", "path", path, "status", resp.StatusCode, "body", string(start))
+
 	return nil
 }
 

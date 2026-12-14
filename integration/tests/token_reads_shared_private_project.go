@@ -67,5 +67,6 @@ func tokenReadsSharedPrivateProject(ctx context.Context, s *stack.Stack) error {
 	if err != nil {
 		return fmt.Errorf("read the shared project's issue: %w", err)
 	}
+
 	return nil
 }

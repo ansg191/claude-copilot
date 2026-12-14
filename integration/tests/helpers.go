@@ -27,9 +27,11 @@ func expectNoJobs(ctx context.Context, s *stack.Stack, project *gitlab.Project, 
 	if err != nil {
 		return err
 	}
+
 	if len(jobs) > 0 {
 		return fmt.Errorf("want no jobs, got %d: %+v", len(jobs), jobs)
 	}
+
 	return nil
 }
 
@@ -55,5 +57,6 @@ func expectAnswerWithout(ctx context.Context, s *stack.Stack, project *gitlab.Pr
 			return nil
 		}
 	}
+
 	return fmt.Errorf("the bot did not answer with what it may read (%s): %q", allowed, notes)
 }

@@ -562,6 +562,11 @@
           "version": "v0.1.12"
         },
         {
+          "importpath": "github.com/bombsimon/wsl/v5",
+          "sha256": "f358e676c43b42ae9ffe7c2c71d6bb01010e0ea809277071ea841d01dc269a68",
+          "version": "v5.9.0"
+        },
+        {
           "importpath": "github.com/containerd/errdefs",
           "sha256": "a353bfe4f6beb16b6df0cd2245735c0ec94a92fc40e4846dd9191f9e166c9ce7",
           "version": "v1.0.0"

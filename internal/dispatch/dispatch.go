@@ -56,14 +56,17 @@ func NewDispatcher(s storage.Store, r *runner.Runner, workers int, poll, leaseTi
 		slog.Warn("dispatch: workers must be positive, clamping", "workers", workers, "using", defaultWorkers)
 		workers = defaultWorkers
 	}
+
 	if poll <= 0 {
 		slog.Warn("dispatch: poll interval must be positive, clamping", "poll", poll, "using", defaultPollInterval)
 		poll = defaultPollInterval
 	}
+
 	if leaseTimeout < minLeaseTimeout {
 		slog.Warn("dispatch: lease timeout too small, clamping", "leaseTimeout", leaseTimeout, "using", minLeaseTimeout)
 		leaseTimeout = minLeaseTimeout
 	}
+
 	return &Dispatcher{
 		store:          s,
 		runner:         r,
@@ -87,8 +90,10 @@ func (d *Dispatcher) Start(ctx context.Context) {
 	logging.Get(ctx).Info("dispatch: starting workers",
 		"workers", d.workers, "poll_interval", d.pollInterval,
 		"lease_timeout", d.leaseTimeout, "max_job_duration", d.maxJobDuration)
+
 	for i := range d.workers {
 		workerCtx := logging.AddAttrs(ctx, "worker", i+1)
+
 		d.wg.Go(func() { d.work(workerCtx) })
 	}
 }
@@ -102,10 +107,12 @@ func (d *Dispatcher) Wait() {
 // work loops until ctx is done, running one iteration at a time.
 func (d *Dispatcher) work(ctx context.Context) {
 	defer logging.Get(ctx).Debug("dispatch: worker stopped")
+
 	for ctx.Err() == nil {
 		if d.runIteration(ctx) {
 			continue
 		}
+
 		select {
 		case <-ctx.Done():
 			return
@@ -125,6 +132,7 @@ func (d *Dispatcher) runIteration(ctx context.Context) (busy bool) {
 	defer func() {
 		if r := recover(); r != nil {
 			logging.Get(ctx).Error("dispatch: worker panic", "panic", r, "stack", string(debug.Stack()))
+
 			busy = false
 		}
 	}()
@@ -133,6 +141,7 @@ func (d *Dispatcher) runIteration(ctx context.Context) (busy bool) {
 	if errors.Is(err, storage.ErrQueueEmpty) {
 		return false
 	}
+
 	if err != nil {
 		logging.Get(ctx).Error("dispatch: claim job", "err", err)
 		return false
@@ -143,10 +152,12 @@ func (d *Dispatcher) runIteration(ctx context.Context) (busy bool) {
 	log := logging.Get(ctx)
 	log.Info("dispatch: claimed job", "project_path", j.ProjectPath, "ref", j.Ref,
 		"source_branch", j.SourceBranch, "target_branch", j.TargetBranch, "from_fork", j.FromFork)
+
 	start := time.Now()
 
 	jobCtx, cancelJob := context.WithTimeout(ctx, d.maxJobDuration)
 	defer cancelJob()
+
 	stopHeartbeat := d.startHeartbeat(ctx, j.ID, cancelJob)
 	defer stopHeartbeat()
 
@@ -158,13 +169,16 @@ func (d *Dispatcher) runIteration(ctx context.Context) (busy bool) {
 
 	finishCtx, cancelFinish := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
 	defer cancelFinish()
+
 	if err := d.store.FinishJob(finishCtx, j.ID, outcome); err != nil {
 		// ErrLeaseLost: the job was expired and its messages handed on. Log
 		// it; never retry.
 		log.Error("dispatch: finish job", "err", err)
 		return false
 	}
+
 	logOutcome(log, outcome, time.Since(start))
+
 	return true
 }
 
@@ -179,6 +193,7 @@ func logOutcome(log *slog.Logger, o job.Outcome, took time.Duration) {
 		log.Warn("dispatch: job failed", "summary", logging.Shorten(o.Summary, maxLoggedSummary))
 		return
 	}
+
 	log.Info("dispatch: job done")
 }
 
@@ -191,6 +206,7 @@ func (d *Dispatcher) runJobSafely(ctx context.Context, j job.Job) (outcome job.O
 			outcome, err = job.Outcome{}, fmt.Errorf("runner panic: %v", r)
 		}
 	}()
+
 	return d.runner.RunJob(ctx, j)
 }
 
@@ -244,12 +260,14 @@ func (d *Dispatcher) startHeartbeat(ctx context.Context, jobID int64, cancelJob 
 			if remaining <= 0 {
 				log.Error("dispatch: no heartbeat within lease timeout; stopping the job", "last_ok", lastOK)
 				cancelJob()
+
 				return
 			}
 
 			callStart := time.Now()
 			callCtx, cancelCall := context.WithTimeout(hbCtx, remaining)
 			err := d.store.Heartbeat(callCtx, jobID)
+
 			cancelCall()
 
 			switch {
@@ -260,6 +278,7 @@ func (d *Dispatcher) startHeartbeat(ctx context.Context, jobID int64, cancelJob 
 			case errors.Is(err, storage.ErrLeaseLost):
 				log.Error("dispatch: lease lost; stopping the job")
 				cancelJob()
+
 				return
 
 			case hbCtx.Err() != nil:
@@ -269,9 +288,11 @@ func (d *Dispatcher) startHeartbeat(ctx context.Context, jobID int64, cancelJob 
 				// Some other error, like the database being down. Keep
 				// trying until the limit.
 				log.Warn("dispatch: heartbeat failed; will retry", "err", err, "last_ok", lastOK)
+
 				if time.Since(lastOK) >= limit {
 					log.Error("dispatch: no heartbeat within lease timeout; stopping the job", "last_ok", lastOK)
 					cancelJob()
+
 					return
 				}
 			}

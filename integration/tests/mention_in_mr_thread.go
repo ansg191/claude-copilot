@@ -31,6 +31,7 @@ func mentionInMRThread(ctx context.Context, s *stack.Stack) error {
 	}
 
 	content := fmt.Sprintf("first = %q\nsecond = %q\nthird = %q\n", values[0], values[1], values[2])
+
 	mr, err := s.CreateMergeRequest(ctx, project, "add-names", "names.py", content)
 	if err != nil {
 		return err
@@ -38,14 +39,18 @@ func mentionInMRThread(ctx context.Context, s *stack.Stack) error {
 
 	// GitLab computes the diff after it opens the merge request.
 	var diff gitlab.MergeRequestDiffRefs
+
 	hasDiff := func(ctx context.Context) bool {
 		got, _, err := s.Admin.MergeRequests.GetMergeRequest(project.ID, mr.IID, nil, gitlab.WithContext(ctx))
 		if err != nil {
 			return false
 		}
+
 		diff = got.DiffRefs
+
 		return diff.HeadSha != ""
 	}
+
 	err = stack.WaitFor(ctx, "the merge request's diff", hasDiff)
 	if err != nil {
 		return err
@@ -72,12 +77,15 @@ func mentionInMRThread(ctx context.Context, s *stack.Stack) error {
 		if err != nil {
 			return nil, fmt.Errorf("get the thread: %w", err)
 		}
+
 		var replies []string
+
 		for _, n := range thread.Notes {
 			if n.Author.Username == stack.BotUsername {
 				replies = append(replies, n.Body)
 			}
 		}
+
 		return replies, nil
 	}
 
@@ -85,6 +93,7 @@ func mentionInMRThread(ctx context.Context, s *stack.Stack) error {
 		replies, err := listReplies(ctx)
 		return err == nil && strings.Contains(strings.Join(replies, "\n"), asked)
 	}
+
 	err = s.WaitForBot(ctx, project, "answer with the string on line 2 in the thread", hasAnswer)
 	if err != nil {
 		return err
@@ -94,10 +103,12 @@ func mentionInMRThread(ctx context.Context, s *stack.Stack) error {
 	if err != nil {
 		return err
 	}
+
 	for _, v := range []string{values[0], values[2]} {
 		if strings.Contains(strings.Join(replies, "\n"), v) {
 			return fmt.Errorf("the bot answered about other lines too, so it did not know which line the thread is on: %q", replies)
 		}
 	}
+
 	return nil
 }

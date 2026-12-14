@@ -24,6 +24,7 @@ func (k TargetKind) String() string {
 	case TargetMergeRequest:
 		return "merge_request"
 	}
+
 	return "unknown(" + strconv.Itoa(int(k)) + ")"
 }
 

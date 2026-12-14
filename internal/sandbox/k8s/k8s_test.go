@@ -104,6 +104,7 @@ func runTests(m *testing.M) int {
 	kind := cluster.NewProvider()
 
 	slog.Info("creating kind cluster", "name", name)
+
 	err = kind.Create(name,
 		cluster.CreateWithKubeconfigPath(kubeconfigPath),
 		cluster.CreateWithWaitForReady(3*time.Minute),
@@ -125,15 +126,18 @@ func runTests(m *testing.M) int {
 		slog.Error("install agent-sandbox", "err", err)
 		return 1
 	}
+
 	if err := createWarmPool(ctx); err != nil {
 		slog.Error("create warm pool", "err", err)
 		return 1
 	}
+
 	providerKubeconfigPath = filepath.Join(dir, "provider-kubeconfig")
 	if err := createServiceAccount(ctx, providerKubeconfigPath); err != nil {
 		slog.Error("create service account", "err", err)
 		return 1
 	}
+
 	return m.Run()
 }
 
@@ -142,6 +146,7 @@ func runTests(m *testing.M) int {
 // be running.
 func installAgentSandbox(ctx context.Context) error {
 	url := "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/" + agentSandboxVersion + "/sandbox-with-extensions.yaml"
+
 	manifest, err := downloadFile(ctx, url)
 	if err != nil {
 		return err
@@ -151,6 +156,7 @@ func installAgentSandbox(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+
 	if err := applyManifest(ctx, restConfig, manifest); err != nil {
 		return err
 	}
@@ -159,6 +165,7 @@ func installAgentSandbox(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+
 	return waitForDeployment(ctx, kube, "agent-sandbox-system", "agent-sandbox-controller")
 }
 
@@ -168,14 +175,17 @@ func downloadFile(ctx context.Context, url string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer res.Body.Close()
+
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("download %s: %s", url, res.Status)
 	}
+
 	return io.ReadAll(res.Body)
 }
 
@@ -186,32 +196,41 @@ func applyManifest(ctx context.Context, restConfig *rest.Config, manifest []byte
 	if err != nil {
 		return err
 	}
+
 	disc, err := discovery.NewDiscoveryClientForConfig(restConfig)
 	if err != nil {
 		return err
 	}
+
 	mapper := restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(disc))
 
 	decoder := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(manifest), 4096)
+
 	for {
 		var obj unstructured.Unstructured
+
 		err := decoder.Decode(&obj.Object)
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
+
 		if err != nil {
 			return fmt.Errorf("decode manifest: %w", err)
 		}
+
 		if obj.Object == nil {
 			continue // an empty document
 		}
 
 		gvk := obj.GroupVersionKind()
+
 		mapping, err := mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
 		if err != nil {
 			return fmt.Errorf("find resource for %s: %w", gvk, err)
 		}
+
 		resource := dyn.Resource(mapping.Resource)
+
 		var client dynamic.ResourceInterface = resource
 		if mapping.Scope.Name() == meta.RESTScopeNameNamespace {
 			client = resource.Namespace(obj.GetNamespace())
@@ -228,11 +247,13 @@ func applyManifest(ctx context.Context, restConfig *rest.Config, manifest []byte
 func waitForDeployment(ctx context.Context, kube kubernetes.Interface, namespace, name string) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
+
 	for {
 		d, err := kube.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
 		if err == nil && d.Status.AvailableReplicas > 0 {
 			return nil
 		}
+
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("wait for deployment %s/%s: %w", namespace, name, ctx.Err())
@@ -249,6 +270,7 @@ func createWarmPool(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+
 	client, err := extensionsclient.NewForConfig(restConfig)
 	if err != nil {
 		return err
@@ -299,6 +321,7 @@ func createWarmPool(ctx context.Context) error {
 			PodTemplate: agentsv1beta1.PodTemplate{Spec: pod},
 		},
 	}
+
 	_, err = client.ExtensionsV1beta1().SandboxTemplates(testNamespace).Create(ctx, template, metav1.CreateOptions{})
 	if err != nil {
 		return err
@@ -312,6 +335,7 @@ func createWarmPool(ctx context.Context) error {
 		},
 	}
 	_, err = client.ExtensionsV1beta1().SandboxWarmPools(testNamespace).Create(ctx, pool, metav1.CreateOptions{})
+
 	return err
 }
 
@@ -322,6 +346,7 @@ func createServiceAccount(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
+
 	kube, err := kubernetes.NewForConfig(restConfig)
 	if err != nil {
 		return err
@@ -343,6 +368,7 @@ func createServiceAccount(ctx context.Context, path string) error {
 	if _, err := kube.RbacV1().Roles(testNamespace).Create(ctx, role, metav1.CreateOptions{}); err != nil {
 		return err
 	}
+
 	binding := &rbacv1.RoleBinding{
 		Name:     testServiceAccount,
 		Subjects: []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: testServiceAccount, Namespace: testNamespace}},
@@ -364,6 +390,7 @@ func createServiceAccount(ctx context.Context, path string) error {
 	kubeconfig.AuthInfos[testServiceAccount] = &clientcmdapi.AuthInfo{Token: token.Status.Token}
 	kubeconfig.Contexts["provider"] = &clientcmdapi.Context{Cluster: "kind", AuthInfo: testServiceAccount, Namespace: testNamespace}
 	kubeconfig.CurrentContext = "provider"
+
 	return clientcmd.WriteToFile(*kubeconfig, path)
 }
 
@@ -374,10 +401,12 @@ func makeProvider(t *testing.T) *Provider {
 	// NewProvider finds the cluster through KUBECONFIG, like kubectl, and
 	// the namespace through the kubeconfig's context.
 	t.Setenv("KUBECONFIG", providerKubeconfigPath)
+
 	p, err := NewProvider(t.Context(), Config{WarmPool: testWarmPool, SandboxdToken: testToken})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	return p
 }
 
@@ -385,34 +414,42 @@ func makeProvider(t *testing.T) *Provider {
 // checks the provider's service account may not make.
 func makeAdminClient(t *testing.T) kubernetes.Interface {
 	t.Helper()
+
 	restConfig, err := clientcmd.BuildConfigFromFlags("", kubeconfigPath)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	kube, err := kubernetes.NewForConfig(restConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	return kube
 }
 
 func makeSandbox(t *testing.T, p *Provider) *k8sSandbox {
 	t.Helper()
+
 	sb, err := p.Create(t.Context(), sandbox.Spec{})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
+
 	t.Cleanup(func() { _ = sb.Destroy(context.WithoutCancel(t.Context())) })
+
 	return sb.(*k8sSandbox)
 }
 
 // Every process gets the sandbox's secrets as env; StartRequest.Env wins.
 func TestSecrets(t *testing.T) {
 	spec := sandbox.Spec{Secrets: map[string]string{"TOKEN": "secret", "SHARED": "from-secrets"}}
+
 	sb, err := makeProvider(t).Create(t.Context(), spec)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
+
 	t.Cleanup(func() { _ = sb.Destroy(context.WithoutCancel(t.Context())) })
 
 	for range 2 {
@@ -423,6 +460,7 @@ func TestSecrets(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		if want := "secret from-env\n"; string(res.Stdout) != want {
 			t.Errorf("TOKEN SHARED = %q, want %q", res.Stdout, want)
 		}
@@ -434,6 +472,7 @@ func TestRun(t *testing.T) {
 	if _, err := sandbox.Run(t.Context(), sb, sandbox.ExecRequest{Args: []string{"mkdir", "-p", "a/b"}}); err != nil {
 		t.Fatal(err)
 	}
+
 	tests := []struct {
 		name       string
 		req        sandbox.ExecRequest
@@ -457,6 +496,7 @@ func TestRun(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Run: %v", err)
 			}
+
 			if string(res.Stdout) != tt.wantStdout || string(res.Stderr) != tt.wantStderr || res.ExitCode != tt.wantCode {
 				t.Errorf("got (%q, %q, %d), want (%q, %q, %d)",
 					res.Stdout, res.Stderr, res.ExitCode, tt.wantStdout, tt.wantStderr, tt.wantCode)
@@ -473,6 +513,7 @@ func TestFilesPersistAcrossStarts(t *testing.T) {
 	if err != nil || res.ExitCode != 0 {
 		t.Fatalf("write: %v, %+v", err, res)
 	}
+
 	res, err = sandbox.Run(ctx, sb, sandbox.ExecRequest{Args: []string{"cat", "f"}})
 	if err != nil || string(res.Stdout) != "kept\n" {
 		t.Fatalf("read: %v, %q", err, res.Stdout)
@@ -486,10 +527,12 @@ func TestSandboxesAreSeparate(t *testing.T) {
 	if _, err := sandbox.Run(t.Context(), a, sandbox.ExecRequest{Args: []string{"touch", "f"}}); err != nil {
 		t.Fatal(err)
 	}
+
 	res, err := sandbox.Run(t.Context(), b, sandbox.ExecRequest{Args: []string{"test", "-e", "f"}})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if res.ExitCode == 0 {
 		t.Error("file written in one sandbox is visible in another")
 	}
@@ -497,12 +540,14 @@ func TestSandboxesAreSeparate(t *testing.T) {
 
 func TestNoServiceAccountToken(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t))
+
 	res, err := sandbox.Run(t.Context(), sb, sandbox.ExecRequest{
 		Args: []string{"test", "-e", "/var/run/secrets/kubernetes.io/serviceaccount/token"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if res.ExitCode == 0 {
 		t.Error("the sandbox has a Kubernetes service account token")
 	}
@@ -510,6 +555,7 @@ func TestNoServiceAccountToken(t *testing.T) {
 
 func TestStartError(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t))
+
 	tests := []struct {
 		name string
 		req  sandbox.StartRequest
@@ -531,10 +577,12 @@ func TestStartError(t *testing.T) {
 
 func TestMissingCommandExits127(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t))
+
 	res, err := sandbox.Run(t.Context(), sb, sandbox.ExecRequest{Args: []string{"definitely-not-a-real-binary-xyz"}})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if res.ExitCode != 127 {
 		t.Errorf("ExitCode = %d, want 127; stderr %q", res.ExitCode, res.Stderr)
 	}
@@ -542,16 +590,20 @@ func TestMissingCommandExits127(t *testing.T) {
 
 func TestWriteAfterExitIsEPIPE(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t))
+
 	proc, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"true"}})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if _, err := proc.Wait(); err != nil {
 		t.Fatal(err)
 	}
+
 	if _, err := proc.Write([]byte("x")); !errors.Is(err, syscall.EPIPE) {
 		t.Errorf("Write = %v, want EPIPE", err)
 	}
+
 	if err := proc.CloseStdin(); err != nil {
 		t.Errorf("CloseStdin = %v, want nil", err)
 	}
@@ -559,17 +611,21 @@ func TestWriteAfterExitIsEPIPE(t *testing.T) {
 
 func TestContextCancel(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t))
+
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 
 	start := time.Now()
+
 	res, err := sandbox.Run(ctx, sb, sandbox.ExecRequest{Args: []string{"sleep", "60"}})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("err = %v, want DeadlineExceeded", err)
 	}
+
 	if res.ExitCode != -1 {
 		t.Errorf("ExitCode = %d, want -1", res.ExitCode)
 	}
+
 	if time.Since(start) > 30*time.Second {
 		t.Error("Run did not return promptly after cancel")
 	}
@@ -577,17 +633,21 @@ func TestContextCancel(t *testing.T) {
 
 func TestKill(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t))
+
 	proc, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"sleep", "60"}})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if err := proc.Kill(); err != nil {
 		t.Fatalf("Kill: %v", err)
 	}
+
 	code, err := proc.Wait()
 	if code != -1 || err != nil {
 		t.Errorf("Wait = (%d, %v), want (-1, nil)", code, err)
 	}
+
 	if err := proc.Kill(); err != nil {
 		t.Errorf("Kill after exit: %v", err)
 	}
@@ -595,15 +655,18 @@ func TestKill(t *testing.T) {
 
 func TestKillAfterExitKeepsExitCode(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t))
+
 	proc, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"sh", "-c", "exit 3"}})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	<-proc.(*process).done // exited, but Wait not called yet
 
 	if err := proc.Kill(); err != nil {
 		t.Fatalf("Kill: %v", err)
 	}
+
 	code, err := proc.Wait()
 	if code != 3 || err != nil {
 		t.Errorf("Wait = (%d, %v), want (3, nil)", code, err)
@@ -612,12 +675,14 @@ func TestKillAfterExitKeepsExitCode(t *testing.T) {
 
 func TestWrongTokenIsRejected(t *testing.T) {
 	t.Setenv("KUBECONFIG", providerKubeconfigPath)
+
 	p, err := NewProvider(t.Context(), Config{WarmPool: testWarmPool, SandboxdToken: "wrong"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Create does not call sandboxd yet; Start is the first call.
 	sb := makeSandbox(t, p)
+
 	_, err = sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"true"}})
 	if status.Code(err) != codes.Unauthenticated {
 		t.Errorf("Start = %v, want Unauthenticated", err)
@@ -626,6 +691,7 @@ func TestWrongTokenIsRejected(t *testing.T) {
 
 func TestLoadConfigNeedsWarmPool(t *testing.T) {
 	t.Setenv("SANDBOX_K8S_WARM_POOL", "")
+
 	if _, err := LoadConfig(); err == nil {
 		t.Error("LoadConfig succeeded without SANDBOX_K8S_WARM_POOL")
 	}
@@ -646,6 +712,7 @@ func TestNetworkPolicyBlocksClusterTraffic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if canConnect(t, sb, svc.Spec.ClusterIP) {
 		t.Errorf("the sandbox reached the Kubernetes API server at %s", svc.Spec.ClusterIP)
 	}
@@ -655,12 +722,14 @@ func TestNetworkPolicyBlocksClusterTraffic(t *testing.T) {
 // within 3 seconds.
 func canConnect(t *testing.T, sb *k8sSandbox, ip string) bool {
 	t.Helper()
+
 	res, err := sandbox.Run(t.Context(), sb, sandbox.ExecRequest{
 		Args: []string{"nc", "-z", "-w", "3", ip, "443"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	return res.ExitCode == 0
 }
 
@@ -670,6 +739,7 @@ func TestKillStopsChildren(t *testing.T) {
 
 	// The shell starts sleep in the background, prints its PID, and waits.
 	stdout, stdoutWriter := io.Pipe()
+
 	proc, err := sb.Start(ctx, sandbox.StartRequest{
 		Args:   []string{"sh", "-c", "sleep 300 & echo $!; wait"},
 		Stdout: stdoutWriter,
@@ -677,10 +747,12 @@ func TestKillStopsChildren(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	line, err := readLine(stdout)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	childPID, err := strconv.Atoi(line)
 	if err != nil {
 		t.Fatalf("bad child PID %q", line)
@@ -689,7 +761,9 @@ func TestKillStopsChildren(t *testing.T) {
 	if err := proc.Kill(); err != nil {
 		t.Fatalf("Kill: %v", err)
 	}
+
 	go io.Copy(io.Discard, stdout) // let Wait finish writing
+
 	_, _ = proc.Wait()
 	_ = stdoutWriter.Close()
 
@@ -697,6 +771,7 @@ func TestKillStopsChildren(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if res.ExitCode == 0 {
 		t.Error("the child process still runs after Kill")
 	}
@@ -706,40 +781,50 @@ func TestKillStopsChildren(t *testing.T) {
 // line is consumed.
 func readLine(r io.Reader) (string, error) {
 	var line []byte
+
 	b := make([]byte, 1)
 	for {
 		n, err := r.Read(b)
 		if err != nil {
 			return "", err
 		}
+
 		if n == 0 {
 			continue
 		}
+
 		if b[0] == '\n' {
 			return string(line), nil
 		}
+
 		line = append(line, b[0])
 	}
 }
 
 func TestStreamingStdin(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t))
+
 	var out bytes.Buffer
+
 	proc, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"cat"}, Stdout: &out})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	for _, s := range []string{"a", "b", "c"} {
 		if _, err := proc.Write([]byte(s)); err != nil {
 			t.Fatalf("Write: %v", err)
 		}
 	}
+
 	if err := proc.CloseStdin(); err != nil {
 		t.Fatalf("CloseStdin: %v", err)
 	}
+
 	if err := proc.CloseStdin(); err != nil {
 		t.Fatalf("second CloseStdin: %v", err)
 	}
+
 	code, err := proc.Wait()
 	if code != 0 || err != nil || out.String() != "abc" {
 		t.Errorf("got (%d, %v, %q), want (0, nil, \"abc\")", code, err, out.String())
@@ -759,14 +844,17 @@ func TestDestroy(t *testing.T) {
 	if err := sb.Destroy(ctx); err != nil {
 		t.Fatalf("Destroy: %v", err)
 	}
+
 	if err := sb.Destroy(ctx); err != nil {
 		t.Fatalf("second Destroy: %v", err)
 	}
+
 	_, _ = proc.Wait()
 
 	if !waitForGone(t, claim, pod) {
 		t.Error("claim or pod still exists 2 minutes after Destroy")
 	}
+
 	if _, err := sb.Start(ctx, sandbox.StartRequest{Args: []string{"true"}}); err == nil {
 		t.Error("Start after Destroy succeeded")
 	}
@@ -776,24 +864,30 @@ func TestDestroy(t *testing.T) {
 // both deleted.
 func waitForGone(t *testing.T, claim, pod string) bool {
 	t.Helper()
+
 	restConfig, err := clientcmd.BuildConfigFromFlags("", kubeconfigPath)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	claims, err := extensionsclient.NewForConfig(restConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	kube := makeAdminClient(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
+
 	for {
 		_, claimErr := claims.ExtensionsV1beta1().SandboxClaims(testNamespace).Get(ctx, claim, metav1.GetOptions{})
+
 		_, podErr := kube.CoreV1().Pods(testNamespace).Get(ctx, pod, metav1.GetOptions{})
 		if apierrors.IsNotFound(claimErr) && apierrors.IsNotFound(podErr) {
 			return true
 		}
+
 		select {
 		case <-ctx.Done():
 			return false

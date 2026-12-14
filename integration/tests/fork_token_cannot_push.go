@@ -67,5 +67,6 @@ func forkTokenCannotPush(ctx context.Context, s *stack.Stack) error {
 	if err != nil {
 		return fmt.Errorf("comment from the fork job: %w", err)
 	}
+
 	return nil
 }

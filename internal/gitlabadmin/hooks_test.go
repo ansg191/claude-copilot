@@ -12,10 +12,12 @@ func TestHasBotAccess(t *testing.T) {
 	// In project 7, alice is a Developer, bob a Reporter and dave nothing.
 	for bot, want := range map[string]bool{"alice": true, "bob": false, "dave": false} {
 		c := makeClient(t, url, testAdminToken, bot)
+
 		got, err := c.HasBotAccess(t.Context(), 7)
 		if err != nil {
 			t.Errorf("HasBotAccess as %s: %v", bot, err)
 		}
+
 		if got != want {
 			t.Errorf("HasBotAccess as %s = %t, want %t", bot, got, want)
 		}
@@ -25,10 +27,12 @@ func TestHasBotAccess(t *testing.T) {
 func TestListBotProjects(t *testing.T) {
 	_, url := startFakeGitLab(t)
 	c := makeClient(t, url, testAdminToken, "claude")
+
 	got, err := c.ListBotProjects(t.Context())
 	if err != nil {
 		t.Fatalf("ListBotProjects: %v", err)
 	}
+
 	if want := []int64{7, 8}; !slices.Equal(got, want) {
 		t.Errorf("ListBotProjects = %v, want %v", got, want)
 	}
@@ -36,6 +40,7 @@ func TestListBotProjects(t *testing.T) {
 
 func TestListBotProjectsNoBot(t *testing.T) {
 	_, url := startFakeGitLab(t)
+
 	c := makeClient(t, url, testAdminToken, "nobody")
 	if _, err := c.ListBotProjects(t.Context()); err == nil {
 		t.Error("ListBotProjects without a bot user: no error, want one")
@@ -45,10 +50,12 @@ func TestListBotProjectsNoBot(t *testing.T) {
 func TestListGroupProjects(t *testing.T) {
 	_, url := startFakeGitLab(t)
 	c := makeClient(t, url, testAdminToken, "claude")
+
 	got, err := c.ListGroupProjects(t.Context(), 3)
 	if err != nil {
 		t.Fatalf("ListGroupProjects: %v", err)
 	}
+
 	if want := []int64{7, 9}; !slices.Equal(got, want) {
 		t.Errorf("ListGroupProjects = %v, want %v", got, want)
 	}
@@ -68,9 +75,11 @@ func TestSaveProjectHookAdds(t *testing.T) {
 	if err := c.SaveProjectHook(t.Context(), 7, testHookURL, "whsec_new"); err != nil {
 		t.Fatalf("SaveProjectHook: %v", err)
 	}
+
 	if len(f.hooks) != 2 {
 		t.Fatalf("project has %d webhooks, want 2: someone else's and ours", len(f.hooks))
 	}
+
 	checkHookBody(t, f.hooks[1].body, "whsec_new")
 }
 
@@ -86,13 +95,16 @@ func TestSaveProjectHookUpdatesAndDedups(t *testing.T) {
 	if err := c.SaveProjectHook(t.Context(), 7, testHookURL, "whsec_new"); err != nil {
 		t.Fatalf("SaveProjectHook: %v", err)
 	}
+
 	var ids []int64
 	for _, h := range f.hooks {
 		ids = append(ids, h.id)
 	}
+
 	if want := []int64{50, 51}; !slices.Equal(ids, want) {
 		t.Fatalf("webhooks %v, want %v", ids, want)
 	}
+
 	checkHookBody(t, f.hooks[1].body, "whsec_new")
 }
 
@@ -100,6 +112,7 @@ func TestSaveProjectHookUpdatesAndDedups(t *testing.T) {
 // sets its URL, signing token and events.
 func checkHookBody(t *testing.T, body map[string]any, signingToken string) {
 	t.Helper()
+
 	want := map[string]any{
 		"url":                        testHookURL,
 		"signing_token":              signingToken,
@@ -129,6 +142,7 @@ func TestRemoveProjectHooks(t *testing.T) {
 	if err := c.RemoveProjectHooks(t.Context(), 7, testHookURL); err != nil {
 		t.Fatalf("RemoveProjectHooks: %v", err)
 	}
+
 	if len(f.hooks) != 1 || f.hooks[0].id != 50 {
 		t.Errorf("webhooks %+v, want only someone else's (50)", f.hooks)
 	}
@@ -136,6 +150,7 @@ func TestRemoveProjectHooks(t *testing.T) {
 
 func TestRemoveProjectHooksNoProject(t *testing.T) {
 	_, url := startFakeGitLab(t)
+
 	c := makeClient(t, url, testAdminToken, "claude")
 	if err := c.RemoveProjectHooks(t.Context(), 404, testHookURL); err != nil {
 		t.Errorf("RemoveProjectHooks of a missing project: %v, want no error", err)

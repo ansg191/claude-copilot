@@ -18,11 +18,14 @@ type scope struct {
 // decodeScopes returns the granular scopes of a token-creation request.
 func decodeScopes(t *testing.T, body map[string]any) []scope {
 	t.Helper()
+
 	raw, _ := json.Marshal(body["granular_scopes"])
+
 	var scopes []scope
 	if err := json.Unmarshal(raw, &scopes); err != nil {
 		t.Fatal(err)
 	}
+
 	return scopes
 }
 
@@ -34,6 +37,7 @@ func TestCreateJobToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateJobToken: %v", err)
 	}
+
 	if tok != (Token{ID: 99, Value: "glpat-job-secret"}) {
 		t.Errorf("token = %+v", tok)
 	}
@@ -41,9 +45,11 @@ func TestCreateJobToken(t *testing.T) {
 	if f.createBody["name"] != "claude-copilot-job-5" {
 		t.Errorf("name = %v", f.createBody["name"])
 	}
+
 	if want := makeExpiryDate(time.Now(), time.Hour).Format(time.DateOnly); f.createBody["expires_at"] != want {
 		t.Errorf("expires_at = %v, want %s", f.createBody["expires_at"], want)
 	}
+
 	if _, ok := f.createBody["scopes"]; ok {
 		t.Error("request has legacy scopes")
 	}
@@ -52,22 +58,27 @@ func TestCreateJobToken(t *testing.T) {
 	if len(scopes) < 2 {
 		t.Fatalf("granular_scopes = %+v, want at least 2", scopes)
 	}
+
 	if scopes[0].Access != "user" || !slices.Equal(scopes[0].Permissions, []string{"execute_mcp_tool"}) {
 		t.Errorf("user scope = %+v", scopes[0])
 	}
+
 	project := scopes[1]
 	if project.Access != "selected_memberships" || !slices.Equal(project.ProjectIDs, []int64{7}) {
 		t.Errorf("project scope = %+v, want selected_memberships of project 7 only", project)
 	}
+
 	for _, p := range []string{"download_code", "push_code", "create_merge_request", "create_work_item"} {
 		if !slices.Contains(project.Permissions, p) {
 			t.Errorf("project scope lacks %s", p)
 		}
 	}
+
 	for _, s := range scopes[2:] {
 		if s.Access != "selected_memberships" {
 			t.Errorf("read scope = %+v, want selected_memberships", s)
 		}
+
 		for _, p := range s.Permissions {
 			if !strings.HasPrefix(p, "read_") && p != "download_code" {
 				t.Errorf("read scope of projects %v has %s", s.ProjectIDs, p)
@@ -86,12 +97,14 @@ func TestCreateJobTokenNoPush(t *testing.T) {
 	if _, err := c.CreateJobToken(t.Context(), "n", 7, "alice", false); err != nil {
 		t.Fatalf("CreateJobToken: %v", err)
 	}
+
 	scopes := decodeScopes(t, f.createBody)
 	for _, s := range scopes {
 		if slices.Contains(s.Permissions, "push_code") {
 			t.Errorf("scope %+v has push_code", s)
 		}
 	}
+
 	for _, p := range []string{"download_code", "create_merge_request"} {
 		if !slices.Contains(scopes[1].Permissions, p) {
 			t.Errorf("project scope lacks %s", p)
@@ -130,12 +143,14 @@ func TestCreateJobTokenReadAccess(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, url := startFakeGitLab(t)
+
 			c := makeClient(t, url, testAdminToken, "claude")
 			if _, err := c.CreateJobToken(t.Context(), "n", tc.projectID, tc.asker, true); err != nil {
 				t.Fatalf("CreateJobToken: %v", err)
 			}
 
 			var full, codeOnly []int64
+
 			for _, s := range decodeScopes(t, f.createBody)[2:] {
 				switch {
 				case slices.Equal(s.Permissions, readPermissions):
@@ -146,9 +161,11 @@ func TestCreateJobTokenReadAccess(t *testing.T) {
 					t.Errorf("unexpected scope %+v", s)
 				}
 			}
+
 			if !slices.Equal(full, tc.full) {
 				t.Errorf("full read access to %v, want %v", full, tc.full)
 			}
+
 			if !slices.Equal(codeOnly, tc.codeOnly) {
 				t.Errorf("code read access to %v, want %v", codeOnly, tc.codeOnly)
 			}
@@ -174,24 +191,31 @@ func TestCreateJobTokenErrors(t *testing.T) {
 			if tc.bot == "" {
 				tc.bot = "claude"
 			}
+
 			if tc.admin == "" {
 				tc.admin = testAdminToken
 			}
+
 			if tc.asker == "" {
 				tc.asker = "alice"
 			}
+
 			if tc.projectID == 0 {
 				tc.projectID = 7
 			}
+
 			f, url := startFakeGitLab(t)
 			if tc.reply != "" {
 				f.createReply = tc.reply
 			}
+
 			c := makeClient(t, url, tc.admin, tc.bot)
+
 			_, err := c.CreateJobToken(t.Context(), "n", tc.projectID, tc.asker, true)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want it to contain %q", err, tc.want)
 			}
+
 			if strings.Contains(err.Error(), testAdminToken) {
 				t.Errorf("admin token in error: %v", err)
 			}
@@ -204,6 +228,7 @@ func TestRevokeToken(t *testing.T) {
 	if err := makeClient(t, url, testAdminToken, "claude").RevokeToken(t.Context(), 99); err != nil {
 		t.Fatalf("RevokeToken: %v", err)
 	}
+
 	if !slices.Equal(f.revoked, []string{"99"}) {
 		t.Errorf("revoked = %v, want [99]", f.revoked)
 	}
@@ -229,6 +254,7 @@ func TestMakeExpiryDate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		got := makeExpiryDate(now, tc.lifetime)
 		if got.Location() != time.UTC || got.Format(time.DateOnly) != tc.want {
 			t.Errorf("makeExpiryDate(%s, %v) = %v, want %s UTC", tc.now, tc.lifetime, got, tc.want)

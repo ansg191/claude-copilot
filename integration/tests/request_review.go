@@ -42,12 +42,15 @@ func requestReview(ctx context.Context, s *stack.Stack) error {
 		if err != nil {
 			return false
 		}
+
 		for _, n := range notes {
 			if n.Author.Username == stack.BotUsername && n.Type == gitlab.DiffNote {
 				return true
 			}
 		}
+
 		return false
 	}
+
 	return s.WaitForBot(ctx, project, "comment on the diff", hasDiffNote)
 }

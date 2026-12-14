@@ -17,6 +17,7 @@ import (
 // webhook to the project.
 func (s *Stack) CreateProject(ctx context.Context, opts *gitlab.CreateProjectOptions) (*gitlab.Project, error) {
 	opts.InitializeWithReadme = new(true)
+
 	project, _, err := s.Admin.Projects.CreateProject(opts, gitlab.WithContext(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("create project %s: %w", *opts.Name, err)
@@ -39,6 +40,7 @@ func (s *Stack) CreateProject(ctx context.Context, opts *gitlab.CreateProjectOpt
 	if err != nil {
 		return nil, err
 	}
+
 	return project, nil
 }
 
@@ -50,13 +52,17 @@ func (s *Stack) WaitForBotWebhook(ctx context.Context, project *gitlab.Project, 
 		if err != nil {
 			return false
 		}
+
 		found := slices.ContainsFunc(hooks, func(h *gitlab.ProjectHook) bool { return h.URL == ProjectHookURL })
+
 		return found == want
 	}
+
 	what := "the bot to add its webhook to " + project.PathWithNamespace
 	if !want {
 		what = "the bot to remove its webhook from " + project.PathWithNamespace
 	}
+
 	return WaitFor(ctx, what, hasWebhook)
 }
 
@@ -74,6 +80,7 @@ func (s *Stack) CreateUser(ctx context.Context, username string, external bool) 
 	if err != nil {
 		return nil, fmt.Errorf("create user %s: %w", username, err)
 	}
+
 	return user, nil
 }
 
@@ -105,13 +112,16 @@ func (s *Stack) waitForAccess(ctx context.Context, project *gitlab.Project, user
 		if err != nil {
 			return false
 		}
+
 		for _, p := range projects {
 			if p.ID == project.ID {
 				return true
 			}
 		}
+
 		return false
 	}
+
 	return WaitFor(ctx, fmt.Sprintf("%s's access to %s", user.Username, project.PathWithNamespace), hasAccess)
 }
 
@@ -124,6 +134,7 @@ func (s *Stack) CreateIssue(ctx context.Context, project *gitlab.Project, title,
 	if err != nil {
 		return nil, fmt.Errorf("create issue in %s: %w", project.PathWithNamespace, err)
 	}
+
 	return issue, nil
 }
 
@@ -135,6 +146,7 @@ func (s *Stack) Comment(ctx context.Context, project *gitlab.Project, issueIID i
 	if err != nil {
 		return nil, fmt.Errorf("comment on issue %d as %s: %w", issueIID, author.Username, err)
 	}
+
 	return note, nil
 }
 
@@ -153,10 +165,12 @@ func (s *Stack) CommitFile(ctx context.Context, project *gitlab.Project, branch,
 	if branch != project.DefaultBranch {
 		opts.StartBranch = new(project.DefaultBranch)
 	}
+
 	_, _, err := s.Admin.Commits.CreateCommit(project.ID, opts, gitlab.WithContext(ctx))
 	if err != nil {
 		return fmt.Errorf("commit %s to %s: %w", path, branch, err)
 	}
+
 	return nil
 }
 
@@ -176,6 +190,7 @@ func (s *Stack) CreateMergeRequest(ctx context.Context, project *gitlab.Project,
 	if err != nil {
 		return nil, fmt.Errorf("open a merge request for %s: %w", branch, err)
 	}
+
 	return mr, nil
 }
 
@@ -192,6 +207,7 @@ func (s *Stack) CreateJobToken(ctx context.Context, project *gitlab.Project, ask
 	if err != nil {
 		return gitlabadmin.Token{}, nil, err
 	}
+
 	return token, client, nil
 }
 
@@ -208,5 +224,6 @@ func IsDenied(err error) bool {
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
 		return true
 	}
+
 	return false
 }

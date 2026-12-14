@@ -39,15 +39,19 @@ done
 // runHostGit runs git on the host with an isolated HOME and no system config.
 func runHostGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
+
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
+
 	cmd.Env = append(os.Environ(), "HOME="+t.TempDir(), "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com",
 		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
+
 	return strings.TrimSpace(string(out))
 }
 
@@ -61,15 +65,18 @@ func makeOrigin(t *testing.T) (string, string) {
 	work := filepath.Join(root, "work")
 	runHostGit(t, root, "init", "-q", "--bare", "-b", "main", bare)
 	runHostGit(t, root, "init", "-q", "-b", "main", work)
+
 	if err := os.WriteFile(filepath.Join(work, "README"), []byte("hi\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+
 	runHostGit(t, work, "add", "README")
 	runHostGit(t, work, "commit", "-qm", "init")
 	runHostGit(t, work, "push", "-q", bare, "main")
 	runHostGit(t, work, "commit", "-q", "--allow-empty", "-m", "feature")
 	feature := runHostGit(t, work, "rev-parse", "HEAD")
 	runHostGit(t, work, "push", "-q", bare, "HEAD:refs/heads/feature", "HEAD:refs/merge-requests/7/head")
+
 	return bare, feature
 }
 
@@ -77,10 +84,13 @@ func TestRunJobLocalSandbox(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
+
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh not installed")
 	}
+
 	bare, feature := makeOrigin(t)
+
 	script := filepath.Join(t.TempDir(), "claude")
 	if err := os.WriteFile(script, []byte(fakeClaudeScript), 0o755); err != nil {
 		t.Fatal(err)
@@ -109,15 +119,19 @@ func TestRunJobLocalSandbox(t *testing.T) {
 			sandboxRoot := t.TempDir()
 			inbox := &fakeInbox{t: t, steps: []inboxStep{{msgs: []job.Message{mention("alice", "go")}}, {closed: true}}}
 			r := NewRunner(local.NewProvider(t.Context(), local.Config{Root: sandboxRoot}), agent.NewClaudeCode([]string{script}, "", 0), inbox, &fakeTokens{}, testOpts)
+
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
+
 			o, err := r.RunJob(ctx, tc.j)
 			if err != nil {
 				t.Fatalf("RunJob: %v", err)
 			}
+
 			if o.Status != job.StatusDone {
 				t.Fatalf("outcome = %+v", o)
 			}
+
 			for _, want := range []string{
 				"dir=repo ",
 				"branch=" + tc.wantBranch + " ",
@@ -131,17 +145,22 @@ func TestRunJobLocalSandbox(t *testing.T) {
 					t.Errorf("summary %q missing %q", o.Summary, want)
 				}
 			}
+
 			if tc.wantHead != "" && !strings.Contains(o.Summary, "head="+tc.wantHead) {
 				t.Errorf("summary %q not at MR head %s", o.Summary, tc.wantHead)
 			}
+
 			if strings.Contains(o.Summary, "LEAK") {
 				t.Error("token written to .git/config")
 			}
+
 			runHostGit(t, bare, "rev-parse", "--verify", "refs/heads/pushed-"+tc.wantBranch)
+
 			entries, err := os.ReadDir(sandboxRoot)
 			if err != nil {
 				t.Fatal(err)
 			}
+
 			if len(entries) != 0 {
 				t.Errorf("sandbox not destroyed: %v", entries)
 			}
@@ -157,15 +176,20 @@ func TestCredentialHelperScope(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
+
 	env := makeGitEnv(map[string]string{"GITLAB_TOKEN": testGitLabToken}, "https://gitlab.example.com/g/p.git", "")
+
 	fill := func(host, path string) (string, error) {
 		cmd := exec.Command("git", "credential", "fill")
 		cmd.Stdin = strings.NewReader("protocol=https\nhost=" + host + "\npath=" + path + "\n\n")
+
 		cmd.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH")}
 		for k, v := range env {
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}
+
 		out, err := cmd.Output()
+
 		return string(out), err
 	}
 	for _, path := range []string{"g/p.git", "g/other.git", "other/project.git"} {
@@ -174,6 +198,7 @@ func TestCredentialHelperScope(t *testing.T) {
 			t.Errorf("fill for gitlab.example.com/%s = %q, %v; want oauth2 and the token", path, out, err)
 		}
 	}
+
 	for _, other := range [][2]string{
 		{"evil.example.com", "g/p.git"},
 		{"gitlab.example.com.evil.com", "g/p.git"},
@@ -192,12 +217,14 @@ func TestRunJobRejectsBadRefs(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
+
 	for _, name := range []string{"a..b", "x:y", "has space", "star*", "@{-1}", "a~1", "q?", "end.lock", "ctl\x01"} {
 		t.Run(name, func(t *testing.T) {
 			inbox := &fakeInbox{t: t}
 			r := NewRunner(local.NewProvider(t.Context(), local.Config{Root: t.TempDir()}), agent.NewClaudeCode([]string{"claude"}, "", 0), inbox, &fakeTokens{}, testOpts)
 			j := job.Job{Target: job.Target{Kind: job.TargetMergeRequest, IID: 1}, CloneURL: "file:///nonexistent",
 				Ref: "refs/merge-requests/1/head", SourceBranch: name, TargetBranch: "main"}
+
 			_, err := r.RunJob(t.Context(), j)
 			if err == nil || !strings.Contains(err.Error(), "invalid ref") {
 				t.Fatalf("RunJob err = %v, want invalid ref", err)
@@ -212,18 +239,23 @@ func TestAllowProtocol(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
+
 	bare, _ := makeOrigin(t)
+
 	lsRemote := func(cloneURL string) ([]byte, error) {
 		cmd := exec.Command("git", "ls-remote", "file://"+bare)
+
 		cmd.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH")}
 		for k, v := range makeGitEnv(nil, cloneURL, "") {
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}
+
 		return cmd.CombinedOutput()
 	}
 	if out, err := lsRemote("https://gitlab.example.com/g/p.git"); err == nil || !strings.Contains(string(out), "not allowed") {
 		t.Errorf("file:// remote reachable from an https job: %v\n%s", err, out)
 	}
+
 	if out, err := lsRemote("file://" + bare); err != nil {
 		t.Errorf("file:// remote unreachable from a file:// job: %v\n%s", err, out)
 	}
@@ -235,19 +267,24 @@ func TestExtProtocolBlocked(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
+
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "pwned")
+
 	extURL := "ext::sh -c touch% " + marker
 	for _, cloneURL := range []string{"https://gitlab.example.com/g/p.git", extURL} {
 		cmd := exec.Command("git", "ls-remote", extURL)
+
 		cmd.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH")}
 		for k, v := range makeGitEnv(nil, cloneURL, "") {
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}
+
 		out, err := cmd.CombinedOutput()
 		if err == nil || !strings.Contains(string(out), "not allowed") {
 			t.Errorf("%s: ext remote not refused: %v\n%s", cloneURL, err, out)
 		}
+
 		if _, err := os.Stat(marker); err == nil {
 			t.Fatalf("%s: ext remote executed", cloneURL)
 		}

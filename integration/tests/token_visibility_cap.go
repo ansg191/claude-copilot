@@ -61,5 +61,6 @@ func tokenVisibilityCap(ctx context.Context, s *stack.Stack) error {
 	if !stack.IsDenied(err) {
 		return fmt.Errorf("want reading the private project denied, got %v", err)
 	}
+
 	return nil
 }

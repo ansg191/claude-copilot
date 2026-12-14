@@ -51,18 +51,22 @@ func tokenWritesJobProject(ctx context.Context, s *stack.Stack) error {
 	// GitLab takes in a push in the background, so at first it may say the
 	// pushed branch does not exist.
 	var mrErr error
+
 	isOpened := func(ctx context.Context) bool {
 		_, _, mrErr = client.MergeRequests.CreateMergeRequest(project.ID, &gitlab.CreateMergeRequestOptions{
 			Title:        new("Bot work"),
 			SourceBranch: new("bot-work"),
 			TargetBranch: new(project.DefaultBranch),
 		}, gitlab.WithContext(ctx))
+
 		return mrErr == nil || !strings.Contains(mrErr.Error(), "does not exist")
 	}
+
 	err = stack.WaitFor(ctx, "GitLab to see the pushed branch", isOpened)
 	if err != nil {
 		return err
 	}
+
 	if mrErr != nil {
 		return fmt.Errorf("open a merge request in the job's project: %w", mrErr)
 	}
@@ -73,5 +77,6 @@ func tokenWritesJobProject(ctx context.Context, s *stack.Stack) error {
 	if err != nil {
 		return fmt.Errorf("comment in the job's project: %w", err)
 	}
+
 	return nil
 }

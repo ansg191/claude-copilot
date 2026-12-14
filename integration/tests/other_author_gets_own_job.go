@@ -64,15 +64,20 @@ func otherAuthorGetsOwnJob(ctx context.Context, s *stack.Stack) error {
 		return err
 	}
 
-	var bothRan bool
-	var jobs []stack.Job
+	var (
+		bothRan bool
+		jobs    []stack.Job
+	)
+
 	haveEnded := func(ctx context.Context) bool {
 		got, err := s.ListJobs(ctx, project)
 		if err != nil {
 			return false
 		}
+
 		jobs = got
 		running, ended := 0, 0
+
 		for _, j := range jobs {
 			switch j.Status {
 			case "running":
@@ -81,11 +86,14 @@ func otherAuthorGetsOwnJob(ctx context.Context, s *stack.Stack) error {
 				ended++
 			}
 		}
+
 		if running > 1 {
 			bothRan = true
 		}
+
 		return len(jobs) == 2 && ended == 2
 	}
+
 	err = stack.WaitFor(ctx, "both jobs to end", haveEnded)
 	if err != nil {
 		return err
@@ -94,8 +102,10 @@ func otherAuthorGetsOwnJob(ctx context.Context, s *stack.Stack) error {
 	if bothRan {
 		return fmt.Errorf("two jobs ran on the same issue at once: %+v", jobs)
 	}
+
 	if jobs[0].Author != alice.Username || jobs[1].Author != bob.Username {
 		return fmt.Errorf("want a job for %s, then one for %s, got %+v", alice.Username, bob.Username, jobs)
 	}
+
 	return nil
 }

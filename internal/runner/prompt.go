@@ -81,6 +81,7 @@ func makeMessageData(msgs []job.Message) []messageData {
 			Fence:        makeFence(m.Body),
 		}
 	}
+
 	return out
 }
 
@@ -91,6 +92,7 @@ func renderPrompt(name string, data any) string {
 	if err := prompts.ExecuteTemplate(&b, name, data); err != nil {
 		panic(fmt.Sprintf("runner: render prompt %s: %v", name, err))
 	}
+
 	return b.String()
 }
 
@@ -133,6 +135,7 @@ func describeDiffLine(d *job.DiffLine) string {
 // run in body, and at least three long.
 func makeFence(body string) string {
 	longest, run := 0, 0
+
 	for _, c := range body {
 		if c == '`' {
 			run++
@@ -141,6 +144,7 @@ func makeFence(body string) string {
 			run = 0
 		}
 	}
+
 	return strings.Repeat("`", max(3, longest+1))
 }
 

@@ -32,6 +32,7 @@ var dockerHost string
 
 func TestMain(m *testing.M) {
 	ctx := context.Background()
+
 	ctr, err := dind.Run(ctx, "docker:29-dind")
 	if err != nil {
 		slog.Error("start dind container", "err", err)
@@ -44,6 +45,7 @@ func TestMain(m *testing.M) {
 		slog.Error("get dind address", "err", err)
 		os.Exit(1)
 	}
+
 	if err := pullImage(ctx, testImage); err != nil {
 		slog.Error("pull image into dind", "image", testImage, "err", err)
 		os.Exit(1)
@@ -54,6 +56,7 @@ func TestMain(m *testing.M) {
 	if err := testcontainers.TerminateContainer(ctr); err != nil {
 		slog.Error("stop dind container", "err", err)
 	}
+
 	os.Exit(code)
 }
 
@@ -70,6 +73,7 @@ func pullImage(ctx context.Context, image string) error {
 	if err != nil {
 		return err
 	}
+
 	return pull.Wait(ctx)
 }
 
@@ -81,31 +85,39 @@ func makeProvider(t *testing.T) *Provider {
 	// after the test, so testcontainers still reaches the host daemon in
 	// TestMain.
 	t.Setenv("DOCKER_HOST", dockerHost)
+
 	p, err := NewProvider(t.Context(), Config{Image: testImage, Workdir: "/workspace"})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() { _ = p.Close() })
+
 	return p
 }
 
 func makeSandbox(t *testing.T, p *Provider) *dockerSandbox {
 	t.Helper()
+
 	sb, err := p.Create(t.Context(), sandbox.Spec{})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
+
 	t.Cleanup(func() { _ = sb.Destroy(context.WithoutCancel(t.Context())) })
+
 	return sb.(*dockerSandbox)
 }
 
 // Every process gets the sandbox's secrets as env; StartRequest.Env wins.
 func TestSecrets(t *testing.T) {
 	spec := sandbox.Spec{Secrets: map[string]string{"TOKEN": "secret", "SHARED": "from-secrets"}}
+
 	sb, err := makeProvider(t).Create(t.Context(), spec)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
+
 	t.Cleanup(func() { _ = sb.Destroy(context.WithoutCancel(t.Context())) })
 
 	for range 2 {
@@ -116,6 +128,7 @@ func TestSecrets(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		if want := "secret from-env\n"; string(res.Stdout) != want {
 			t.Errorf("TOKEN SHARED = %q, want %q", res.Stdout, want)
 		}
@@ -126,12 +139,14 @@ func TestSecrets(t *testing.T) {
 // on its own.
 func TestHostDockerInternal(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t))
+
 	res, err := sandbox.Run(t.Context(), sb, sandbox.ExecRequest{
 		Args: []string{"grep", "-c", "host.docker.internal", "/etc/hosts"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if res.ExitCode != 0 {
 		t.Errorf("host.docker.internal not in /etc/hosts (exit %d)", res.ExitCode)
 	}
@@ -139,6 +154,7 @@ func TestHostDockerInternal(t *testing.T) {
 
 func TestRun(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t))
+
 	tests := []struct {
 		name       string
 		req        sandbox.ExecRequest
@@ -161,6 +177,7 @@ func TestRun(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Run: %v", err)
 			}
+
 			if string(res.Stdout) != tt.wantStdout || string(res.Stderr) != tt.wantStderr || res.ExitCode != tt.wantCode {
 				t.Errorf("got (%q, %q, %d), want (%q, %q, %d)",
 					res.Stdout, res.Stderr, res.ExitCode, tt.wantStdout, tt.wantStderr, tt.wantCode)
@@ -177,6 +194,7 @@ func TestFilesPersistAcrossStarts(t *testing.T) {
 	if err != nil || res.ExitCode != 0 {
 		t.Fatalf("write: %v, %+v", err, res)
 	}
+
 	res, err = sandbox.Run(ctx, sb, sandbox.ExecRequest{Args: []string{"cat", "f"}})
 	if err != nil || string(res.Stdout) != "kept\n" {
 		t.Fatalf("read: %v, %q", err, res.Stdout)
@@ -190,10 +208,12 @@ func TestSandboxesAreSeparate(t *testing.T) {
 	if _, err := sandbox.Run(t.Context(), a, sandbox.ExecRequest{Args: []string{"touch", "f"}}); err != nil {
 		t.Fatal(err)
 	}
+
 	res, err := sandbox.Run(t.Context(), b, sandbox.ExecRequest{Args: []string{"test", "-e", "f"}})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if res.ExitCode == 0 {
 		t.Error("file written in one sandbox is visible in another")
 	}
@@ -201,6 +221,7 @@ func TestSandboxesAreSeparate(t *testing.T) {
 
 func TestStartError(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t))
+
 	tests := []struct {
 		name string
 		req  sandbox.StartRequest
@@ -223,6 +244,7 @@ func TestStartError(t *testing.T) {
 	sb.mu.Lock()
 	left := len(sb.containers)
 	sb.mu.Unlock()
+
 	if left != 0 {
 		t.Errorf("%d containers left after failed starts", left)
 	}
@@ -230,17 +252,21 @@ func TestStartError(t *testing.T) {
 
 func TestContextCancel(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t))
+
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 
 	start := time.Now()
+
 	res, err := sandbox.Run(ctx, sb, sandbox.ExecRequest{Args: []string{"sleep", "60"}})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("err = %v, want DeadlineExceeded", err)
 	}
+
 	if res.ExitCode != -1 {
 		t.Errorf("ExitCode = %d, want -1", res.ExitCode)
 	}
+
 	if time.Since(start) > 30*time.Second {
 		t.Error("Run did not return promptly after cancel")
 	}
@@ -248,17 +274,21 @@ func TestContextCancel(t *testing.T) {
 
 func TestKill(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t))
+
 	proc, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"sleep", "60"}})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if err := proc.Kill(); err != nil {
 		t.Fatalf("Kill: %v", err)
 	}
+
 	code, err := proc.Wait()
 	if code != -1 || err != nil {
 		t.Errorf("Wait = (%d, %v), want (-1, nil)", code, err)
 	}
+
 	if err := proc.Kill(); err != nil {
 		t.Errorf("Kill after exit: %v", err)
 	}
@@ -266,22 +296,28 @@ func TestKill(t *testing.T) {
 
 func TestStreamingStdin(t *testing.T) {
 	sb := makeSandbox(t, makeProvider(t))
+
 	var out bytes.Buffer
+
 	proc, err := sb.Start(t.Context(), sandbox.StartRequest{Args: []string{"cat"}, Stdout: &out})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	for _, s := range []string{"a", "b", "c"} {
 		if _, err := proc.Write([]byte(s)); err != nil {
 			t.Fatalf("Write: %v", err)
 		}
 	}
+
 	if err := proc.CloseStdin(); err != nil {
 		t.Fatalf("CloseStdin: %v", err)
 	}
+
 	if err := proc.CloseStdin(); err != nil {
 		t.Fatalf("second CloseStdin: %v", err)
 	}
+
 	code, err := proc.Wait()
 	if code != 0 || err != nil || out.String() != "abc" {
 		t.Errorf("got (%d, %v, %q), want (0, nil, \"abc\")", code, err, out.String())
@@ -297,22 +333,27 @@ func TestDestroy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	id := proc.(*process).id
 
 	if err := sb.Destroy(ctx); err != nil {
 		t.Fatalf("Destroy: %v", err)
 	}
+
 	if err := sb.Destroy(ctx); err != nil {
 		t.Fatalf("second Destroy: %v", err)
 	}
+
 	_, _ = proc.Wait()
 
 	if _, err := p.cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{}); !cerrdefs.IsNotFound(err) {
 		t.Errorf("container still exists after Destroy: %v", err)
 	}
+
 	if _, err := p.cli.VolumeInspect(ctx, sb.volume, client.VolumeInspectOptions{}); !cerrdefs.IsNotFound(err) {
 		t.Errorf("volume still exists after Destroy: %v", err)
 	}
+
 	if _, err := sb.Start(ctx, sandbox.StartRequest{Args: []string{"true"}}); err == nil {
 		t.Error("Start after Destroy succeeded")
 	}
