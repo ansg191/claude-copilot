@@ -15,6 +15,7 @@ nogo(
     name = "nogo",
     visibility = ["//visibility:public"],
     deps = TOOLS_NOGO + [
+        "//tools/lint/modernize",
         "//tools/lint/usetesting",
     ],
 )

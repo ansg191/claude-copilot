@@ -274,9 +274,7 @@ func createWarmPool(ctx context.Context) error {
 				"--auth-token-sha256=" + fmt.Sprintf("%x", sha256.Sum256([]byte(testToken)))},
 			SecurityContext: hardened,
 			ReadinessProbe: &corev1.Probe{
-				ProbeHandler: corev1.ProbeHandler{
-					HTTPGet: &corev1.HTTPGetAction{Path: "/v1/health", Port: intstr.FromInt32(8080)},
-				},
+				HTTPGet: &corev1.HTTPGetAction{Path: "/v1/health", Port: intstr.FromInt32(8080)},
 			},
 			VolumeMounts: []corev1.VolumeMount{
 				{Name: "sandboxd-bin", MountPath: "/sandboxd-bin", ReadOnly: true},

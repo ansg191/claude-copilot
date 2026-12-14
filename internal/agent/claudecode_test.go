@@ -731,7 +731,7 @@ func TestResultBeforeEndOfStream(t *testing.T) {
 }
 
 func TestCloseAfterExitIgnoresDoneCtx(t *testing.T) {
-	for i := 0; i < 50; i++ {
+	for i := range 50 {
 		fs := &fakeSandbox{respond: func(string) ([]string, bool) { return nil, true }}
 		s := startSession(t, t.Context(), fs, Request{})
 		if err := s.Send(t.Context(), "go"); err != nil {
