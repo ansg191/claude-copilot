@@ -16,6 +16,9 @@ common --remote_timeout=10m
 
 common --@rules_img//img/settings:create_parent_directories=enabled
 
+# Git commit and version for stamped targets, such as the image push.
+common --workspace_status_command=tools/workspace_status.sh
+
 ########################
 # User preferences
 # Load any settings & overrides specific to the current user from `user.bazelrc`.

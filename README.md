@@ -82,6 +82,23 @@ GitLab and the bot in compose; see [integration/README.md](integration/README.md
 bazel run //integration
 ```
 
+To push the image to `ghcr.io/ansg191/claude-copilot` for amd64 and arm64:
+
+```sh
+bazel run //cmd/claude-copilot:push
+```
+
+It tags the image with:
+
+- The 12-character commit hash, such as `ff4122971b57`. If the working tree
+  has uncommitted changes, `-dirty` goes on the end and no other tag is
+  pushed.
+- `main`, from the main branch.
+- `0.1.0`, `0.1`, `0` and `latest`, from a commit with the git tag `0.1.0`.
+  Tag the commit before you push a release.
+
+`tools/workspace_status.sh` reads these values from git.
+
 ## Local development
 
 `compose.yaml` runs a local GitLab CE, the Postgres database the bot needs,

@@ -53,12 +53,24 @@ image_manifest(
     platform = "//platforms:host_docker",
 )
 
+# Tags the image with the git commit, "main" on the main branch, and, on a
+# commit tagged 0.1.0, the tags 0.1.0, 0.1, 0 and latest. The values come
+# from tools/workspace_status.sh. Tags that come out empty are not pushed.
 image_push(
     name = "push",
     image = ":image",
     registry = "ghcr.io",
     repository = "ansg191/claude-copilot",
-    tag = "latest",
+    # Always stamp, so a push without --stamp still gets the commit tag.
+    stamp = "force",
+    tag_list = [
+        "{{.STABLE_GIT_COMMIT}}",
+        "{{if eq .STABLE_GIT_BRANCH \"main\"}}main{{end}}",
+        "{{if .STABLE_VERSION}}{{.STABLE_VERSION}}{{end}}",
+        "{{if .STABLE_VERSION}}{{.STABLE_VERSION_MINOR}}{{end}}",
+        "{{if .STABLE_VERSION}}{{.STABLE_VERSION_MAJOR}}{{end}}",
+        "{{if .STABLE_VERSION}}latest{{end}}",
+    ],
 )
 
 image_load(
