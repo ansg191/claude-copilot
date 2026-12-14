@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "client.go",
         "hooks.go",
+        "mergerequest.go",
         "project.go",
         "readaccess.go",
         "token.go",
@@ -24,6 +25,7 @@ go_test(
     srcs = [
         "client_test.go",
         "hooks_test.go",
+        "mergerequest_test.go",
         "project_test.go",
         "token_test.go",
         "trigger_test.go",

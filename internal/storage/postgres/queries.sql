@@ -26,14 +26,31 @@ WHERE project_id = $1 AND target_kind = $2 AND target_iid = $3 AND author = $4
 FOR UPDATE;
 
 -- name: InsertMessage :execrows
+-- No row means the delivery, or the pipeline, already has a message.
 INSERT INTO job_messages (
     job_id, delivery_id, reason, author, body, note_id, discussion_id,
-    diff_old_path, diff_old_line, diff_new_path, diff_new_line
+    diff_old_path, diff_old_line, diff_new_path, diff_new_line,
+    pipeline_id, pipeline_attempt, pipeline_max_attempts
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7,
-    $8, $9, $10, $11
+    $8, $9, $10, $11,
+    $12, $13, $14
 )
-ON CONFLICT (delivery_id) DO NOTHING;
+ON CONFLICT DO NOTHING;
+
+-- name: CountPipelineFixes :one
+-- The pipeline failures sent to the bot on a target since the last message
+-- of another kind there: a person addressing the bot starts the count again.
+SELECT count(*) FROM job_messages m
+JOIN jobs j ON j.id = m.job_id
+WHERE j.project_id = $1 AND j.target_kind = $2 AND j.target_iid = $3
+  AND m.reason = 'pipeline_failed'
+  AND m.id > COALESCE((
+      SELECT max(o.id) FROM job_messages o
+      JOIN jobs oj ON oj.id = o.job_id
+      WHERE oj.project_id = $1 AND oj.target_kind = $2 AND oj.target_iid = $3
+        AND o.reason <> 'pipeline_failed'
+  ), 0);
 
 -- name: ListStaleJobs :many
 -- Ordered so concurrent sweeps lock jobs in the same order (no deadlock).

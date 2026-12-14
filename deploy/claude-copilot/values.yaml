@@ -33,6 +33,9 @@ env:
   LOG_FORMAT: json
   # CLAUDE_MODEL: ""
   # WORKERS: "2"
+  # Failed pipelines in a row the bot fixes on one of its merge requests;
+  # "0" turns it off.
+  # MAX_CI_FIXES: "3"
 
 # Run Postgres in the cluster with CloudNativePG, instead of giving
 # DATABASE_URL in the secrets. Needs the CloudNativePG operator. The chart

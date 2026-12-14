@@ -83,11 +83,16 @@ The flow of one request, all wired up in `cmd/claude-copilot/main.go`:
    delivery's Standard Webhooks signature against the per-project signing
    token stored in Postgres, then calls `trigger.DetectJob`.
 2. **`internal/trigger`**: pure function from a parsed GitLab event to a
-   `job.Job` + `job.Message` (mention, assignment, review request). Test
-   fixtures are JSON events in `testdata/`.
+   `job.Job` + `job.Message` (mention, assignment, review request). A failed
+   pipeline takes two steps (`DetectFailedPipeline`, then
+   `DetectPipelineJob` once the handler has fetched the merge request),
+   because the event does not say who opened the MR or what its head is now.
+   Test fixtures are JSON events in `testdata/`.
 3. The handler asks GitLab (`internal/gitlabadmin`, with the admin token)
    whether the author may trigger the bot (Developer+) and for the clone URL.
    The clone URL always comes from the API, never from the webhook body.
+   For a pipeline fix, the author is the MR's assignee, and the handler
+   counts the fixes in a row (`MAX_CI_FIXES`) before submitting.
 4. **`internal/storage`** (interface) / **`storage/postgres`** (sqlc + pgx,
    goose migrations embedded): `SubmitMessage` appends to the active job of
    (target, author) or creates one. Invariants: one job per target+author is

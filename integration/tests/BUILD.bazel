@@ -9,6 +9,8 @@ go_library(
         "confidential_issue_not_leaked.go",
         "cross_project_write_refused.go",
         "edited_note_does_not_trigger.go",
+        "failed_pipeline_on_persons_mr.go",
+        "fix_failed_pipeline.go",
         "fix_from_review_thread.go",
         "follow_up_joins_job.go",
         "fork_token_cannot_push.go",

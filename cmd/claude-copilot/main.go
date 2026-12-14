@@ -108,7 +108,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.Handle("POST "+systemHookPath, webhook.NewSystemHandler(cfg.SystemHookSecret, cfg.BotUsername, reconciler))
-	mux.Handle("POST "+projectHookPath, webhook.NewProjectHandler(cfg.BotUsername, store, admin))
+	mux.Handle("POST "+projectHookPath, webhook.NewProjectHandler(cfg.BotUsername, store, admin, cfg.MaxCIFixes))
 	srv := &http.Server{Addr: cfg.ListenAddr, Handler: mux}
 	// Stop accepting webhooks once SIGINT/SIGTERM cancels ctx; the dispatcher
 	// workers observe the same ctx.
@@ -178,6 +178,7 @@ func logConfig(cfg *config.Config) {
 		"poll_interval", cfg.PollInterval,
 		"lease_timeout", cfg.LeaseTimeout,
 		"max_job_duration", cfg.MaxJobDuration,
+		"max_ci_fixes", cfg.MaxCIFixes,
 		"log_level", cfg.LogLevel,
 		"has_gitlab_admin_token", cfg.GitLabAdminToken != "",
 		"has_system_hook_secret", cfg.SystemHookSecret != "",

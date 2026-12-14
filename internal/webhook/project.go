@@ -24,6 +24,7 @@ var handledEvents = map[gitlab.EventType]bool{
 	gitlab.EventTypeIssue:         true,
 	gitlab.EventConfidentialIssue: true,
 	gitlab.EventTypeMergeRequest:  true,
+	gitlab.EventTypePipeline:      true,
 }
 
 // GitLabAPI is what the project handler asks GitLab. *gitlabadmin.Client
@@ -34,6 +35,11 @@ type GitLabAPI interface {
 	CanTrigger(ctx context.Context, projectID int64, username string) (bool, error)
 	// GetCloneURL returns the HTTP clone URL of project projectID.
 	GetCloneURL(ctx context.Context, projectID int64) (string, error)
+	// GetMergeRequest returns merge request iid of project projectID.
+	GetMergeRequest(ctx context.Context, projectID, iid int64) (*gitlab.MergeRequest, error)
+	// ListBotMergeRequests lists the IIDs of the open merge requests in
+	// project projectID that the bot opened from branch sourceBranch.
+	ListBotMergeRequests(ctx context.Context, projectID int64, sourceBranch string) ([]int64, error)
 }
 
 // Store is where the project handler finds each project's signing token
@@ -44,6 +50,9 @@ type Store interface {
 	FindWebhookToken(ctx context.Context, projectID int64) (string, error)
 	// SubmitMessage stores m for j; see storage.Store.
 	SubmitMessage(ctx context.Context, j *job.Job, m *job.Message, deliveryID string) (storage.SubmitResult, error)
+	// CountPipelineFixes returns how many pipeline failures were sent to
+	// the bot on target since a person last addressed it there.
+	CountPipelineFixes(ctx context.Context, target job.Target) (int, error)
 }
 
 // ProjectHandler is the http.Handler for the project webhooks that
@@ -54,14 +63,18 @@ type ProjectHandler struct {
 	botUsername string
 	store       Store
 	api         GitLabAPI
+	// maxCIFixes is how many failed pipelines in a row the bot fixes on one
+	// of its merge requests; 0 means none.
+	maxCIFixes int
 }
 
 // NewProjectHandler returns a ProjectHandler that checks deliveries with the
 // tokens in s, detects mentions of botUsername, asks api whether the author
 // may trigger the bot and for the project's clone URL, and submits messages
-// to s.
-func NewProjectHandler(botUsername string, s Store, api GitLabAPI) *ProjectHandler {
-	return &ProjectHandler{botUsername: botUsername, store: s, api: api}
+// to s. On each merge request the bot opened, it sends the bot up to
+// maxCIFixes failed pipelines in a row to fix.
+func NewProjectHandler(botUsername string, s Store, api GitLabAPI, maxCIFixes int) *ProjectHandler {
+	return &ProjectHandler{botUsername: botUsername, store: s, api: api, maxCIFixes: maxCIFixes}
 }
 
 // ServeHTTP handles one webhook delivery, in this order:
@@ -76,9 +89,11 @@ func NewProjectHandler(botUsername string, s Store, api GitLabAPI) *ProjectHandl
 //     deliveries as the Standard Webhooks spec says.
 //  4. Event kinds not in handledEvents are ignored.
 //  5. The event is parsed. A body we cannot parse is logged and ignored.
-//  6. If the event addresses the bot (trigger.DetectJob), GitLab decides
+//  6. If the event addresses the bot (trigger.DetectJob), or is a failed
+//     pipeline the bot should fix (see detectPipelineFix), GitLab decides
 //     whether its author may trigger the bot in the project. If not, the
-//     event is logged and ignored, without a reply.
+//     event is logged and ignored, without a reply. A pipeline fix's author
+//     is the merge request's assignee.
 //  7. The job's clone URL comes from GitLab, not from the event.
 //  8. The message goes to storage, which adds it to the active job of the
 //     target and author or starts a new one. Its dedup key is the
@@ -124,14 +139,22 @@ func (h *ProjectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	j, m, ok := trigger.DetectJob(event, h.botUsername)
-	if !ok {
+	req, err := h.detectRequest(ctx, event)
+	if errors.Is(err, errNotForBot) {
 		log.Debug("webhook: ignored: event does not address the bot")
 		w.WriteHeader(http.StatusAccepted)
 
 		return
 	}
 
+	if err != nil {
+		log.Error("webhook: look at the event", "err", err)
+		http.Error(w, "look at the event", http.StatusInternalServerError)
+
+		return
+	}
+
+	j, m := req.job, req.msg
 	log = log.With("target", j.Target, "author", m.Author, "reason", m.Reason)
 	log.Debug("webhook: event addresses the bot", "note_id", m.NoteID, "discussion_id", m.DiscussionID)
 
@@ -180,6 +203,109 @@ func (h *ProjectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	logSubmitResult(log, res)
 
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// errNotForBot means an event asks nothing of the bot.
+var errNotForBot = errors.New("webhook: event does not address the bot")
+
+// botRequest is what an event asks of the bot: the job and the message to
+// submit.
+type botRequest struct {
+	job job.Job
+	msg job.Message
+}
+
+// detectRequest returns what event asks of the bot, or errNotForBot.
+func (h *ProjectHandler) detectRequest(ctx context.Context, event any) (botRequest, error) {
+	if p, ok := trigger.DetectFailedPipeline(event); ok {
+		return h.detectPipelineFix(ctx, p)
+	}
+
+	j, m, ok := trigger.DetectJob(event, h.botUsername)
+	if !ok {
+		return botRequest{}, errNotForBot
+	}
+
+	return botRequest{job: j, msg: m}, nil
+}
+
+// detectPipelineFix returns the request to fix failed pipeline p, or
+// errNotForBot. The event does not say who opened the merge request, nor
+// what its head is now, so GitLab is asked (trigger.DetectPipelineJob says
+// what must hold). A branch pipeline's merge requests are the bot's open
+// ones from that branch.
+//
+// After maxCIFixes fixes in a row on a merge request, failures are ignored
+// until a person addresses the bot there. The last fix's prompt tells the
+// bot to say so.
+func (h *ProjectHandler) detectPipelineFix(ctx context.Context, p trigger.FailedPipeline) (botRequest, error) {
+	log := logging.Get(ctx).With("pipeline", p.PipelineID)
+	if h.maxCIFixes == 0 {
+		log.Debug("webhook: ignored: fixing failed pipelines is turned off")
+		return botRequest{}, errNotForBot
+	}
+
+	iids, err := h.listPipelineMergeRequests(ctx, p)
+	if err != nil {
+		return botRequest{}, err
+	}
+
+	for _, iid := range iids {
+		mr, err := h.api.GetMergeRequest(ctx, p.ProjectID, iid)
+		if err != nil {
+			return botRequest{}, err
+		}
+
+		j, m, ok := trigger.DetectPipelineJob(p, mr, h.botUsername)
+		if !ok {
+			continue
+		}
+
+		req := botRequest{job: j, msg: m}
+		if err := h.numberPipelineFix(ctx, &req); err != nil {
+			return botRequest{}, err
+		}
+
+		return req, nil
+	}
+
+	log.Debug("webhook: ignored: pipeline is not on the head of a merge request the bot opened and someone is assigned")
+
+	return botRequest{}, errNotForBot
+}
+
+// listPipelineMergeRequests lists the IIDs of the merge requests that
+// pipeline p may be for: its merge request, or for a branch pipeline, the
+// bot's open merge requests from that branch.
+func (h *ProjectHandler) listPipelineMergeRequests(ctx context.Context, p trigger.FailedPipeline) ([]int64, error) {
+	if p.MergeRequestIID != 0 {
+		return []int64{p.MergeRequestIID}, nil
+	}
+
+	return h.api.ListBotMergeRequests(ctx, p.ProjectID, p.Ref)
+}
+
+// numberPipelineFix sets which fix in a row req asks for, or returns
+// errNotForBot if the bot already made maxCIFixes fixes in a row on req's
+// merge request.
+func (h *ProjectHandler) numberPipelineFix(ctx context.Context, req *botRequest) error {
+	n, err := h.store.CountPipelineFixes(ctx, req.job.Target)
+	if err != nil {
+		return err
+	}
+
+	p := req.msg.Pipeline
+	if n >= h.maxCIFixes {
+		logging.Get(ctx).Info("webhook: ignored: the bot already tried to fix this merge request's pipeline as often as it may",
+			"target", req.job.Target, "pipeline", p.ID, "fixes", n)
+
+		return errNotForBot
+	}
+
+	p.Attempt = n + 1
+	p.MaxAttempts = h.maxCIFixes
+
+	return nil
 }
 
 // checkSignature checks that the delivery was signed with the signing token
@@ -239,7 +365,7 @@ func readProjectID(body []byte) int64 {
 func logSubmitResult(log *slog.Logger, res storage.SubmitResult) {
 	switch {
 	case res.Duplicate:
-		log.Info("webhook: ignored: delivery already stored")
+		log.Info("webhook: ignored: delivery, or pipeline, already stored")
 	case res.CreatedJob:
 		log.Info("webhook: queued a new job", "job", res.JobID)
 	default:

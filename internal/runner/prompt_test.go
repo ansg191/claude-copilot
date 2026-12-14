@@ -55,6 +55,10 @@ func TestBuildSystemPrompt(t *testing.T) {
 		"read other projects",         // reads are limited by the token, not the prompt
 		"do not look for",             // a denial is not an obstacle to route around
 		"answer a question about the", // answer
+		"fix a failed pipeline",       // CI failures on its own MRs
+		"get_job with include log",    // how to read a job's log
+		"You cannot\n  retry jobs",    // the token cannot retry
+		"Assign the merge\n  request", // so CI fixes have someone to work for
 	} {
 		if !strings.Contains(p, want) {
 			t.Errorf("system prompt missing %q", want)
@@ -136,6 +140,41 @@ func TestBuildPromptIssue(t *testing.T) {
 
 	if strings.Contains(p, "Merge request:") {
 		t.Error("issue prompt mentions a merge request target")
+	}
+}
+
+func TestBuildPromptPipelineFailed(t *testing.T) {
+	msg := job.Message{Reason: job.ReasonPipelineFailed, Author: "alice", Pipeline: &job.Pipeline{ID: 77, Attempt: 1, MaxAttempts: 3}}
+
+	p := buildPrompt(makeMRJob(), []job.Message{msg})
+	for _, want := range []string{
+		"a pipeline failed on this merge request, which you opened",
+		"push a fix to the source branch",
+		"- Pipeline: 77 (automatic fix 1 of at most 3 in a row)\n",
+		"a new note on the issue or merge request",
+		"Body: (none)",
+	} {
+		if !strings.Contains(p, want) {
+			t.Errorf("prompt missing %q:\n%s", want, p)
+		}
+	}
+
+	if strings.Contains(p, "last automatic fix") {
+		t.Errorf("first fix of three says it is the last:\n%s", p)
+	}
+
+	// The last fix tells people the bot stops there.
+	msg.Pipeline.Attempt = 3
+
+	p = buildPrompt(makeMRJob(), []job.Message{msg})
+	if !strings.Contains(p, "This is the last automatic fix") || !strings.Contains(p, "a person\n  should take over") {
+		t.Errorf("last fix does not say it is the last:\n%s", p)
+	}
+
+	// Other messages have no pipeline lines.
+	p = buildFollowUp([]job.Message{{Reason: job.ReasonMention, Author: "alice", Body: "hi", DiscussionID: "d1"}})
+	if strings.Contains(p, "Pipeline:") || strings.Contains(p, "automatic fix") {
+		t.Errorf("mention has pipeline lines:\n%s", p)
 	}
 }
 

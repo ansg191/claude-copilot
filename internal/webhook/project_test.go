@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
+
 	"github.com/ansg191/claude-copilot/internal/job"
 	"github.com/ansg191/claude-copilot/internal/storage"
 )
@@ -33,12 +35,18 @@ type submitCall struct {
 	deliveryID string
 }
 
+// testMaxCIFixes is how many failed pipelines in a row the handler sends
+// the bot to fix.
+const testMaxCIFixes = 3
+
 // fakeStore has a signing token for project 5 only, and records
 // SubmitMessage calls.
 type fakeStore struct {
 	calls    []submitCall
 	err      error // SubmitMessage's error
 	tokenErr error // FindWebhookToken's error
+	fixes    int   // CountPipelineFixes' answer, for every target
+	countErr error // CountPipelineFixes' error
 }
 
 func (f *fakeStore) FindWebhookToken(_ context.Context, projectID int64) (string, error) {
@@ -53,6 +61,10 @@ func (f *fakeStore) FindWebhookToken(_ context.Context, projectID int64) (string
 	return testSigningToken, nil
 }
 
+func (f *fakeStore) CountPipelineFixes(_ context.Context, _ job.Target) (int, error) {
+	return f.fixes, f.countErr
+}
+
 func (f *fakeStore) SubmitMessage(_ context.Context, j *job.Job, m *job.Message, deliveryID string) (storage.SubmitResult, error) {
 	f.calls = append(f.calls, submitCall{*j, *m, deliveryID})
 	return storage.SubmitResult{}, f.err
@@ -64,6 +76,9 @@ func (f *fakeStore) SubmitMessage(_ context.Context, j *job.Job, m *job.Message,
 type fakeGitLab struct {
 	asked    []string
 	cloneErr error
+	// mrs are project 5's merge requests, by IID. mrErr fails every lookup.
+	mrs   map[int64]*gitlab.MergeRequest
+	mrErr error
 }
 
 const (
@@ -91,6 +106,32 @@ func (f *fakeGitLab) GetCloneURL(_ context.Context, _ int64) (string, error) {
 	return testCloneURL, nil
 }
 
+func (f *fakeGitLab) GetMergeRequest(_ context.Context, projectID, iid int64) (*gitlab.MergeRequest, error) {
+	mr, ok := f.mrs[iid]
+	if f.mrErr != nil || projectID != 5 || !ok {
+		return nil, fmt.Errorf("get merge request %d/%d: not found or broken", projectID, iid)
+	}
+
+	return mr, nil
+}
+
+// ListBotMergeRequests filters f.mrs as GitLab would.
+func (f *fakeGitLab) ListBotMergeRequests(_ context.Context, projectID int64, sourceBranch string) ([]int64, error) {
+	if f.mrErr != nil {
+		return nil, f.mrErr
+	}
+
+	var iids []int64
+
+	for iid, mr := range f.mrs {
+		if projectID == 5 && mr.State == "opened" && mr.Author.Username == testBot && mr.SourceBranch == sourceBranch {
+			iids = append(iids, iid)
+		}
+	}
+
+	return iids, nil
+}
+
 func notePayload(noteableType, author, note string) string {
 	extra := `"issue":{"id":92,"iid":17}`
 	if noteableType == "MergeRequest" {
@@ -114,6 +155,37 @@ func mergeRequestPayload(author string) string {
 	return `{"object_kind":"merge_request","event_type":"merge_request","user":{"username":"` + author + `"},"project":` + projectJSON + `,` +
 		`"object_attributes":{"iid":42,"state":"opened","action":"update","source_project_id":5,"target_project_id":5,"source_branch":"feat","target_branch":"main"},` +
 		`"changes":{"reviewers":{"previous":[],"current":[{"username":"claude"}]}}}`
+}
+
+// pipelinePayload is a pipeline that ran on commit sha of branch "fix", for
+// merge request mrIID, or for the branch alone if mrIID is 0. The bot
+// started it.
+func pipelinePayload(status, sha string, mrIID int64) string {
+	ref, mr := "fix", "null"
+	if mrIID != 0 {
+		ref = fmt.Sprintf("refs/merge-requests/%d/head", mrIID)
+		mr = fmt.Sprintf(`{"iid":%d,"source_project_id":5,"target_project_id":5,"source_branch":"fix","target_branch":"main"}`, mrIID)
+	}
+
+	return `{"object_kind":"pipeline","user":{"username":"claude"},"project":` + projectJSON + `,` +
+		`"object_attributes":{"id":31,"ref":"` + ref + `","tag":false,"sha":"` + sha + `","status":"` + status + `"},` +
+		`"merge_request":` + mr + `}`
+}
+
+// makeMergeRequest returns merge request 12 of project 5, opened by author
+// from branch "fix" with head commit "abc", and assigned to assignee.
+func makeMergeRequest(author, assignee string) *gitlab.MergeRequest {
+	return &gitlab.MergeRequest{
+		IID:             12,
+		State:           "opened",
+		Author:          &gitlab.BasicUser{Username: author},
+		Assignees:       []*gitlab.BasicUser{{Username: assignee}},
+		SourceBranch:    "fix",
+		TargetBranch:    "main",
+		SourceProjectID: 5,
+		TargetProjectID: 5,
+		SHA:             "abc",
+	}
 }
 
 type request struct {
@@ -149,7 +221,7 @@ func serveReader(t *testing.T, store *fakeStore, api *fakeGitLab, rq request, bo
 	}
 
 	w := httptest.NewRecorder()
-	NewProjectHandler(testBot, store, api).ServeHTTP(w, r)
+	NewProjectHandler(testBot, store, api, testMaxCIFixes).ServeHTTP(w, r)
 
 	return w
 }
@@ -407,5 +479,112 @@ func TestServeHTTPSignedDeliveries(t *testing.T) {
 				t.Errorf("SubmitMessage calls = %d, want %d", len(store.calls), wantCalls)
 			}
 		})
+	}
+}
+
+func TestServeHTTPPipelineFailure(t *testing.T) {
+	botMR := makeMergeRequest(testBot, "alice")
+
+	tests := []struct {
+		name        string
+		body        string
+		mr          *gitlab.MergeRequest
+		fixes       int   // fixes the bot already made in a row
+		countErr    error // CountPipelineFixes' error
+		mrErr       error // the merge request lookups' error
+		wantStatus  int
+		wantAttempt int // the submitted fix's number; 0 for none
+	}{
+		{"merge request pipeline", pipelinePayload("failed", "abc", 12), botMR, 0, nil, nil, 202, 1},
+		{"branch pipeline", pipelinePayload("failed", "abc", 0), botMR, 0, nil, nil, 202, 1},
+		{"last fix", pipelinePayload("failed", "abc", 12), botMR, 2, nil, nil, 202, 3},
+		{"too many fixes", pipelinePayload("failed", "abc", 12), botMR, 3, nil, nil, 202, 0},
+		{"succeeded", pipelinePayload("success", "abc", 12), botMR, 0, nil, nil, 202, 0},
+		{"older commit", pipelinePayload("failed", "old", 12), botMR, 0, nil, nil, 202, 0},
+		{"a person's merge request", pipelinePayload("failed", "abc", 12), makeMergeRequest("alice", "bob"), 0, nil, nil, 202, 0},
+		{"a person's branch", pipelinePayload("failed", "abc", 0), makeMergeRequest("alice", "bob"), 0, nil, nil, 202, 0},
+		{"assignee may not trigger", pipelinePayload("failed", "abc", 12), makeMergeRequest(testBot, deniedAuthor), 0, nil, nil, 202, 0},
+		{"count error", pipelinePayload("failed", "abc", 12), botMR, 0, errors.New("db down"), nil, 500, 0},
+		{"merge request error", pipelinePayload("failed", "abc", 12), botMR, 0, nil, errors.New("gitlab down"), 500, 0},
+		{"branch list error", pipelinePayload("failed", "abc", 0), botMR, 0, nil, errors.New("gitlab down"), 500, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := &fakeStore{fixes: tt.fixes, countErr: tt.countErr}
+			api := &fakeGitLab{mrs: map[int64]*gitlab.MergeRequest{12: tt.mr}, mrErr: tt.mrErr}
+
+			w := serve(t, store, api, request{event: "Pipeline Hook", body: tt.body})
+			if w.Code != tt.wantStatus {
+				t.Errorf("status = %d, want %d", w.Code, tt.wantStatus)
+			}
+
+			checkPipelineFix(t, store, api, tt.wantAttempt)
+		})
+	}
+}
+
+// checkPipelineFix checks that the handler submitted no message if attempt
+// is 0, and otherwise one that asks the bot to fix pipeline 31 on merge
+// request 12 for alice, as fix number attempt, after asking GitLab whether
+// alice may trigger the bot.
+func checkPipelineFix(t *testing.T, store *fakeStore, api *fakeGitLab, attempt int) {
+	t.Helper()
+
+	if attempt == 0 {
+		if len(store.calls) != 0 {
+			t.Errorf("SubmitMessage calls = %d, want 0", len(store.calls))
+		}
+
+		return
+	}
+
+	if len(store.calls) != 1 {
+		t.Fatalf("SubmitMessage calls = %d, want 1", len(store.calls))
+	}
+
+	if want := []string{"5/alice"}; !slices.Equal(api.asked, want) {
+		t.Errorf("api asked about %q, want %q", api.asked, want)
+	}
+
+	got := store.calls[0]
+
+	wantJob := job.Job{
+		Target:      job.Target{ProjectID: 5, Kind: job.TargetMergeRequest, IID: 12},
+		ProjectPath: "grp/proj", CloneURL: testCloneURL, Ref: "refs/merge-requests/12/head",
+		SourceBranch: "fix", TargetBranch: "main",
+	}
+	if got.job != wantJob {
+		t.Errorf("job = %+v, want %+v", got.job, wantJob)
+	}
+
+	m := got.msg
+	if m.Reason != job.ReasonPipelineFailed || m.Author != "alice" || m.Pipeline == nil {
+		t.Fatalf("message = %+v, want a pipeline failure for alice", m)
+	}
+
+	if want := (job.Pipeline{ID: 31, Attempt: attempt, MaxAttempts: testMaxCIFixes}); *m.Pipeline != want {
+		t.Errorf("pipeline = %+v, want %+v", *m.Pipeline, want)
+	}
+}
+
+// TestServeHTTPPipelineFixesOff checks that with maxCIFixes 0, a failed
+// pipeline asks GitLab nothing and starts nothing.
+func TestServeHTTPPipelineFixesOff(t *testing.T) {
+	body := pipelinePayload("failed", "abc", 12)
+	store := &fakeStore{}
+	api := &fakeGitLab{mrErr: errors.New("must not be asked")}
+
+	r := httptest.NewRequest(http.MethodPost, "/project-hook", strings.NewReader(body))
+	r.Header.Set("X-Gitlab-Event", "Pipeline Hook")
+
+	for k, v := range signHeaders(t, testSigningToken, body, time.Now()) {
+		r.Header.Set(k, v)
+	}
+
+	w := httptest.NewRecorder()
+	NewProjectHandler(testBot, store, api, 0).ServeHTTP(w, r)
+
+	if w.Code != http.StatusAccepted || len(store.calls) != 0 {
+		t.Errorf("status = %d, SubmitMessage calls = %d; want 202 and none", w.Code, len(store.calls))
 	}
 }

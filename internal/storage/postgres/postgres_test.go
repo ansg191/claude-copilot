@@ -854,8 +854,10 @@ func TestNextMessagesKeepsFields(t *testing.T) {
 	added := makeMention("@claude why add this line?")
 	added.DiffLine = &job.DiffLine{OldPath: new("a.py"), NewPath: new("a.py"), NewLine: new(int64(5))} // no old line
 	notOnDiff := makeMention("@claude and in general?")
+	failed := makePipelineFailure(900)
+	failed.Pipeline.Attempt = 2
 
-	want := []job.Message{*unchanged, *added, *notOnDiff}
+	want := []job.Message{*unchanged, *added, *notOnDiff, *failed}
 	for _, m := range want {
 		if _, err := s.SubmitMessage(ctx, makeJob(1), &m, ""); err != nil {
 			t.Fatalf("SubmitMessage(%q): %v", m.Body, err)
@@ -879,6 +881,104 @@ func TestNextMessagesKeepsFields(t *testing.T) {
 			t.Errorf("message %d = %+v (diff line %+v); want %+v (diff line %+v)",
 				i, got[i], got[i].DiffLine, want[i], want[i].DiffLine)
 		}
+	}
+}
+
+// makePipelineFailure returns a message about pipeline pipelineID failing,
+// the first automatic fix of three, for alice like makeMention.
+func makePipelineFailure(pipelineID int64) *job.Message {
+	return &job.Message{
+		Reason:   job.ReasonPipelineFailed,
+		Author:   "alice",
+		Pipeline: &job.Pipeline{ID: pipelineID, Attempt: 1, MaxAttempts: 3},
+	}
+}
+
+// submitPipelineFailure submits a failure of pipeline pipelineID on target
+// iid.
+func submitPipelineFailure(t *testing.T, s *Store, iid, pipelineID int64) storage.SubmitResult {
+	t.Helper()
+
+	res, err := s.SubmitMessage(t.Context(), makeJob(iid), makePipelineFailure(pipelineID), "")
+	if err != nil {
+		t.Fatalf("SubmitMessage(%d) of pipeline %d: %v", iid, pipelineID, err)
+	}
+
+	return res
+}
+
+func TestSubmitMessageOnePerPipeline(t *testing.T) {
+	s := openTestStore(t)
+
+	if res := submitPipelineFailure(t, s, 1, 900); res.Duplicate {
+		t.Fatal("first failure of pipeline 900 is a duplicate")
+	}
+
+	// A pipeline can fail again after someone retries a job in it. That
+	// is not a new failure to fix.
+	if res := submitPipelineFailure(t, s, 1, 900); !res.Duplicate {
+		t.Errorf("second failure of pipeline 900 = %+v; want a duplicate", res)
+	}
+
+	if res := submitPipelineFailure(t, s, 1, 901); res.Duplicate {
+		t.Error("failure of pipeline 901 is a duplicate")
+	}
+
+	if got := queryInt(t, s, "SELECT count(*) FROM job_messages"); got != 2 {
+		t.Errorf("messages = %d; want 2", got)
+	}
+}
+
+func TestCountPipelineFixes(t *testing.T) {
+	s := openTestStore(t)
+	target := makeJob(1).Target
+
+	count := func() int {
+		t.Helper()
+
+		n, err := s.CountPipelineFixes(t.Context(), target)
+		if err != nil {
+			t.Fatalf("CountPipelineFixes: %v", err)
+		}
+
+		return n
+	}
+
+	if got := count(); got != 0 {
+		t.Fatalf("count with no messages = %d; want 0", got)
+	}
+
+	submitPipelineFailure(t, s, 1, 900)
+	submitPipelineFailure(t, s, 1, 901)
+	submitPipelineFailure(t, s, 3, 902) // another merge request
+
+	if got := count(); got != 2 {
+		t.Errorf("count after two failures = %d; want 2", got)
+	}
+
+	// The fixes count across jobs, so finish the first one.
+	j := claimJob(t, s)
+	if err := s.FinishJob(t.Context(), j.ID, job.Outcome{Status: job.StatusDone}); err != nil {
+		t.Fatalf("FinishJob: %v", err)
+	}
+
+	submitPipelineFailure(t, s, 1, 903)
+
+	if got := count(); got != 3 {
+		t.Errorf("count after a third failure in a new job = %d; want 3", got)
+	}
+
+	// A person addressing the bot starts the count again.
+	submitAs(t, s, 1, "bob")
+
+	if got := count(); got != 0 {
+		t.Errorf("count after a mention = %d; want 0", got)
+	}
+
+	submitPipelineFailure(t, s, 1, 904)
+
+	if got := count(); got != 1 {
+		t.Errorf("count after a failure after the mention = %d; want 1", got)
 	}
 }
 

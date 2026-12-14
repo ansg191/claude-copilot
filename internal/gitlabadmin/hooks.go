@@ -59,9 +59,10 @@ func (c *Client) ListGroupProjects(ctx context.Context, groupID int64) ([]int64,
 }
 
 // SaveProjectHook makes sure project projectID has one webhook to url,
-// signed with signingToken, that sends the events the bot handles. It adds
-// the webhook if there is none, and otherwise updates the first one and
-// deletes any others.
+// signed with signingToken, that sends the events the bot handles: issues,
+// notes, merge requests and pipelines. It adds the webhook if there is none,
+// and otherwise updates the first one, events included, and deletes any
+// others.
 func (c *Client) SaveProjectHook(ctx context.Context, projectID int64, url, signingToken string) error {
 	hookIDs, err := c.findProjectHooks(ctx, projectID, url)
 	if err != nil {
@@ -79,6 +80,7 @@ func (c *Client) SaveProjectHook(ctx context.Context, projectID int64, url, sign
 			NoteEvents:               new(true),
 			ConfidentialNoteEvents:   new(true),
 			MergeRequestsEvents:      new(true),
+			PipelineEvents:           new(true),
 		}, gitlab.WithContext(ctx))
 		if err != nil {
 			return fmt.Errorf("gitlabadmin: add webhook to project %d: %w", projectID, err)
@@ -99,6 +101,7 @@ func (c *Client) SaveProjectHook(ctx context.Context, projectID int64, url, sign
 		NoteEvents:               new(true),
 		ConfidentialNoteEvents:   new(true),
 		MergeRequestsEvents:      new(true),
+		PipelineEvents:           new(true),
 	}, gitlab.WithContext(ctx))
 	if err != nil {
 		return fmt.Errorf("gitlabadmin: update webhook %d of project %d: %w", hookIDs[0], projectID, err)

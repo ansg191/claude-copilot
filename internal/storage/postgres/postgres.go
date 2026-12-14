@@ -331,7 +331,8 @@ func createJob(ctx context.Context, q *sqlcdb.Queries, j *job.Job, lockParams sq
 }
 
 // insertMessage stores m in the job jobID. It returns errDuplicate if a
-// concurrent submit stored the same deliveryID first.
+// concurrent submit stored the same deliveryID first, or if m is about a
+// pipeline that already has a message.
 func insertMessage(ctx context.Context, q *sqlcdb.Queries, jobID int64, deliveryID pgtype.Text, m *job.Message) error {
 	// A nil DiffLine is stored as four NULLs.
 	var diff job.DiffLine
@@ -339,7 +340,7 @@ func insertMessage(ctx context.Context, q *sqlcdb.Queries, jobID int64, delivery
 		diff = *m.DiffLine
 	}
 
-	n, err := q.InsertMessage(ctx, sqlcdb.InsertMessageParams{
+	params := sqlcdb.InsertMessageParams{
 		JobID:        jobID,
 		DeliveryID:   deliveryID,
 		Reason:       string(m.Reason),
@@ -351,7 +352,16 @@ func insertMessage(ctx context.Context, q *sqlcdb.Queries, jobID int64, delivery
 		DiffOldLine:  makeInt8(diff.OldLine),
 		DiffNewPath:  makeText(diff.NewPath),
 		DiffNewLine:  makeInt8(diff.NewLine),
-	})
+	}
+
+	// A nil Pipeline is stored as three NULLs.
+	if p := m.Pipeline; p != nil {
+		params.PipelineID = pgtype.Int8{Int64: p.ID, Valid: true}
+		params.PipelineAttempt = pgtype.Int4{Int32: int32(p.Attempt), Valid: true}
+		params.PipelineMaxAttempts = pgtype.Int4{Int32: int32(p.MaxAttempts), Valid: true}
+	}
+
+	n, err := q.InsertMessage(ctx, params)
 	if err != nil {
 		return fmt.Errorf("insert message: %w", err)
 	}
@@ -544,6 +554,7 @@ func makeMessages(rows []sqlcdb.TakeUndeliveredRow) []job.Message {
 			NoteID:       r.NoteID,
 			DiscussionID: r.DiscussionID,
 			DiffLine:     readDiffLine(r),
+			Pipeline:     readPipeline(r),
 		})
 	}
 
@@ -563,6 +574,42 @@ func readDiffLine(r *sqlcdb.TakeUndeliveredRow) *job.DiffLine {
 		NewPath: readText(r.DiffNewPath),
 		NewLine: readInt8(r.DiffNewLine),
 	}
+}
+
+// readPipeline returns a message row's Pipeline, or nil if the message is
+// not about a pipeline.
+func readPipeline(r *sqlcdb.TakeUndeliveredRow) *job.Pipeline {
+	if !r.PipelineID.Valid {
+		return nil
+	}
+
+	return &job.Pipeline{
+		ID:          r.PipelineID.Int64,
+		Attempt:     int(r.PipelineAttempt.Int32),
+		MaxAttempts: int(r.PipelineMaxAttempts.Int32),
+	}
+}
+
+// CountPipelineFixes returns how many pipeline failures (messages with
+// reason job.ReasonPipelineFailed) were sent to the bot on target since a
+// person last addressed it there, by any other message. Each one is an
+// automatic fix the bot was asked to make.
+func (s *Store) CountPipelineFixes(ctx context.Context, target job.Target) (int, error) {
+	kind, err := encodeTargetKind(target.Kind)
+	if err != nil {
+		return 0, err
+	}
+
+	n, err := s.q.CountPipelineFixes(ctx, sqlcdb.CountPipelineFixesParams{
+		ProjectID:  target.ProjectID,
+		TargetKind: kind,
+		TargetIid:  target.IID,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("postgres: count pipeline fixes: %w", err)
+	}
+
+	return int(n), nil
 }
 
 // makeText turns nil into NULL.

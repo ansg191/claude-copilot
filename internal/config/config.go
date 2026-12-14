@@ -32,14 +32,15 @@ type Config struct {
 	PollInterval      time.Duration // POLL_INTERVAL, default 1s: idle wait between job claims
 	LeaseTimeout      time.Duration // LEASE_TIMEOUT, default 2m: a running job with no heartbeat this long is dead
 	MaxJobDuration    time.Duration // MAX_JOB_DURATION, default 1h: hard limit on one job
+	MaxCIFixes        int           // MAX_CI_FIXES, default 3: failed pipelines in a row the bot fixes on one of its merge requests; 0 turns it off
 	LogLevel          string        // LOG_LEVEL: debug, info, warn or error; default "info"
 	LogFormat         string        // LOG_FORMAT: text or json; default "text"
 }
 
 // Load reads the configuration from environment variables and applies
 // defaults. It does no validation. Unparseable or non-positive numeric and
-// duration values fall back to their defaults, and LeaseTimeout is raised to
-// at least one second.
+// duration values fall back to their defaults (MaxCIFixes takes 0), and
+// LeaseTimeout is raised to at least one second.
 func Load() (Config, error) {
 	cfg := Config{
 		ListenAddr:        getEnvDefault("LISTEN_ADDR", ":8080"),
@@ -62,6 +63,7 @@ func Load() (Config, error) {
 		PollInterval:      getEnvDuration("POLL_INTERVAL", time.Second),
 		LeaseTimeout:      getEnvDuration("LEASE_TIMEOUT", 2*time.Minute),
 		MaxJobDuration:    getEnvDuration("MAX_JOB_DURATION", time.Hour),
+		MaxCIFixes:        getEnvCount("MAX_CI_FIXES", 3),
 		LogLevel:          getEnvDefault("LOG_LEVEL", "info"),
 		LogFormat:         getEnvDefault("LOG_FORMAT", "text"),
 	}
@@ -109,6 +111,21 @@ func getEnvInt(key string, def int) int {
 
 	n, err := strconv.Atoi(v)
 	if err != nil || n <= 0 {
+		return def
+	}
+
+	return n
+}
+
+// getEnvCount is getEnvInt for a count that may be 0.
+func getEnvCount(key string, def int) int {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
 		return def
 	}
 

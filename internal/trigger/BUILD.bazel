@@ -14,7 +14,10 @@ go_library(
 go_test(
     name = "trigger_test",
     size = "small",
-    srcs = ["trigger_test.go"],
+    srcs = [
+        "pipeline_test.go",
+        "trigger_test.go",
+    ],
     data = glob(["testdata/**"]),
     embed = [":trigger"],
     deps = [

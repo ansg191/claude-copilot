@@ -18,7 +18,8 @@ alternative to GitLab Duo.
 2. claude-copilot adds a webhook to each project where the bot is a
    Developer or above, and receives its events (see [Webhooks](#webhooks)).
 3. When someone mentions the bot, assigns it to an issue, or requests its
-   review, claude-copilot reads the surrounding context: the issue or MR, the
+   review, or a pipeline fails on a merge request the bot opened,
+   claude-copilot reads the surrounding context: the issue or MR, the
    discussion thread, the diff, and the repository.
 4. It starts a Claude agent in an isolated workspace with a checkout of the
    repository and the tools it needs.
@@ -35,12 +36,12 @@ GitLab's usual history, permissions, and audit log.
 
 | Trigger | What happens |
 | --- | --- |
-| `@claude implement this` on an issue | Creates a branch, writes the change, runs tests, and opens an MR that links back to the issue. |
+| `@claude implement this` on an issue | Creates a branch, writes the change, runs tests, and opens an MR that links back to the issue, assigned to you. |
 | Assigning the bot to an issue | Same as above, without needing a comment. |
 | Requesting the bot as a reviewer | Reviews the MR and leaves inline comments and a summary. |
 | `@claude` in an MR review thread | Answers the question, or pushes a fix for the comment to the MR branch. |
 | `@claude why does X happen?` anywhere | Investigates the code and replies in the thread. |
-| CI failure on the bot's own MR | Reads the job logs and pushes a fix. |
+| CI failure on the bot's own MR | Reads the failed jobs' logs and pushes a fix, for the MR's assignee (see [CI failures on the bot's merge requests](#ci-failures-on-the-bots-merge-requests)). |
 
 The bot replies in the thread where it was mentioned. For longer tasks it posts
 an acknowledgement first and updates that comment as it makes progress.
@@ -619,14 +620,53 @@ with both.
 
 Only project members with at least the Developer role, directly or through a
 group, can trigger the bot in a project: by mentioning it, assigning it an
-issue, or requesting its review. claude-copilot asks GitLab with
-`GITLAB_ADMIN_TOKEN` when the webhook arrives. Anyone else is ignored without
-a reply, and the webhook is logged.
+issue, or requesting its review. A failed pipeline on the bot's own merge
+request counts as a request from the merge request's assignee (see
+[CI failures on the bot's merge requests](#ci-failures-on-the-bots-merge-requests)).
+claude-copilot asks GitLab with `GITLAB_ADMIN_TOKEN` when the webhook
+arrives. Anyone else is ignored without a reply, and the webhook is logged.
 
 Each job serves one user. If another user mentions the bot on the same issue
 or merge request while a job is queued or running, their request gets a job
 of its own. Only one job per issue or merge request runs at a time, so theirs
 starts when the first one finishes.
+
+### CI failures on the bot's merge requests
+
+When a pipeline fails on a merge request the bot opened, claude-copilot
+starts a job to fix it. The bot reads the failed jobs and their logs through
+the GitLab MCP server, and pushes a fix to the merge request's branch, or
+says in a note why it can't. It cannot retry jobs: its token can read
+pipelines and jobs but not run them, so for a failure it thinks is flaky, it
+says so and leaves the retry to a person.
+
+The job starts only if all of these hold:
+
+- The pipeline failed. Tag pipelines don't count.
+- The merge request is open, the bot opened it, and it is not from a fork.
+  For a branch pipeline, it is the bot's open merge request from that
+  branch.
+- The pipeline ran on the merge request's current head: its head commit, or
+  it is the merge request's head pipeline (as a merged results pipeline is).
+  A failure on an older commit is out of date.
+- The merge request has an assignee other than the bot, who may trigger the
+  bot (a Developer or above).
+
+The job serves the first such assignee, as if they had asked: the pipeline
+was started by the bot's own push, and every job needs a person whose access
+bounds what its token can read (see [Job tokens](#job-tokens)). That is why
+the bot assigns the merge requests it opens to the person who asked for
+them. Anyone who can reassign the merge request picks who the fix runs for,
+so the token may read what the new assignee can read; the fix's reply still
+goes only to the merge request.
+
+To stop a loop of fixes that fail again, the bot fixes at most
+`MAX_CI_FIXES` (default 3) failed pipelines in a row on one merge request.
+On the last one, it says that it will not try again on its own. Failures
+after that are ignored until someone addresses the bot on that merge
+request (a mention or a review request), which starts the count again.
+`MAX_CI_FIXES=0` turns CI fixes off. Each pipeline gets at most one fix, so
+a pipeline that fails again after someone retries a job starts nothing.
 
 ## Configuration
 
@@ -652,6 +692,11 @@ project webhooks.
   **Admin > System hooks**, add a hook to `$PUBLIC_URL/system-hook` with this
   secret token, and turn off its optional events (push, tag push, merge
   request, repository update). Generate a secret with `openssl rand -hex 32`.
+
+Each project webhook sends issue, comment, merge request and pipeline
+events. claude-copilot sets the webhook's events every time it checks the
+project, so a webhook added by an older version gets new events at the next
+start.
 
 The system hook tells claude-copilot when the bot joins or leaves a project
 or group, its role there changes, or a project is created, moved or deleted.

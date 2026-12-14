@@ -30,5 +30,6 @@ go_test(
     deps = [
         "//internal/job",
         "//internal/storage",
+        "@com_gitlab_gitlab_org_api_client_go_v3//:client-go",
     ],
 )
