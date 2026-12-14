@@ -174,7 +174,7 @@ func (p *process) CloseStdin() error {
 		return nil
 	}
 	err := p.handle.CloseStdin(p.ctx)
-	if err != nil && !isGone(err) {
+	if err != nil && !isGone(err) && !isStdinAlreadyClosed(err) {
 		return fmt.Errorf("close stdin: %w", err)
 	}
 	return nil
@@ -183,6 +183,12 @@ func (p *process) CloseStdin() error {
 // isGone reports whether err says the process has already exited.
 func isGone(err error) bool {
 	return status.Code(err) == codes.NotFound
+}
+
+// isStdinAlreadyClosed reports whether err says sandboxd had already closed
+// the process's stdin, which it does as soon as the process exits.
+func isStdinAlreadyClosed(err error) bool {
+	return status.Code(err) == codes.Internal && strings.Contains(err.Error(), "file already closed")
 }
 
 // isBrokenPipe reports whether err says the process closed its stdin.
