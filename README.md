@@ -106,12 +106,15 @@ every pull request and push. Its jobs run side by side: one checks that the
 BUILD files match gazelle's output, one builds everything and runs the unit
 tests, each test that starts containers (Postgres and the docker, k8s and
 OpenShell sandboxes) gets a job of its own, and one runs the integration
-tests, without Claude credentials, so those that need Claude Code are
-skipped. After main or a release tag passes, it pushes the image as above.
+tests. After main or a release tag passes, it pushes the image as above.
 
 Bazel's outputs and downloads are cached on BuildBuddy, and each run's log
 links to it there. Set the repository secret `BUILDBUDDY_API_KEY` to put the
 runs in your BuildBuddy organization; without it they run anonymously.
+
+The integration tests that need Claude Code use the repository secret
+`CLAUDE_CODE_OAUTH_TOKEN`, and call the real API on every run. Without it,
+as in pull requests from forks, they are skipped.
 
 The workflow's actions are pinned in `.github/workflows/actions.lock`. After
 you change a `uses:` line, run `gh actions-lock` to update it.
