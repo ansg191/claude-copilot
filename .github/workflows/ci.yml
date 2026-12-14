@@ -84,10 +84,11 @@ jobs:
       - name: Run the integration tests
         run: bazel run --config=ci //integration
 
-  # Pushes the image to ghcr.io after main or a release tag passes. The tags
-  # come from tools/workspace_status.sh.
+  # Pushes the image and then the Helm chart, which deploys it, to ghcr.io
+  # after main or a release tag passes. The tags and the chart's version come
+  # from tools/workspace_status.sh.
   push:
-    name: Push image
+    name: Push image and chart
     needs: [gazelle, test, integration]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
@@ -104,3 +105,9 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Push image
         run: bazel run --config=ci -c opt //cmd/claude-copilot:push
+      # rules_helm logs helm in to the registry with these.
+      - name: Push Helm chart
+        env:
+          HELM_REGISTRY_USERNAME: ${{ github.actor }}
+          HELM_REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: bazel run --config=ci //deploy/claude-copilot:claude-copilot.push_registry

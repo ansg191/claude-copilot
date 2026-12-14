@@ -3,3 +3,6 @@ name: claude-copilot
 description: A self-hosted AI teammate for GitLab, powered by Claude. Runs each job in a Kubernetes sandbox.
 type: application
 version: 0.1.0
+# The image tag to deploy. The chart CI pushes replaces this and the version
+# with the commit or release; see BUILD.bazel.
+appVersion: main

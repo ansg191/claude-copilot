@@ -68,9 +68,16 @@ kubectl -n claude-copilot create secret generic claude-copilot-secrets \
 Then install, naming that Secret:
 
 ```sh
-helm install claude-copilot deploy/claude-copilot -n claude-copilot \
+helm install claude-copilot oci://ghcr.io/ansg191/claude-copilot/claude-copilot \
+  -n claude-copilot --version 0.1.0 \
   -f my-values.yaml --set existingSecret=claude-copilot-secrets
 ```
+
+The chart deploys the claude-copilot image from the same release. For a
+build of main, pass `--version 0.0.0-git-` and the commit hash, such as
+`--version 0.0.0-git-ff4122971b57`. To install from a checkout, pass
+`deploy/claude-copilot` in place of the `oci://` URL; that deploys the
+image tagged `main`.
 
 Or put the secrets under `secrets:` in your values, and the chart makes the
 Secret.

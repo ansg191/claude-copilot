@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Prints the stamp values that //cmd/claude-copilot:push tags the image with,
-# one "KEY value" per line. Bazel runs it from the workspace root before
-# every build.
+# and that //deploy/claude-copilot versions the Helm chart with, one
+# "KEY value" per line. Bazel runs it from the workspace root before every
+# build.
 set -euo pipefail
 
 commit=$(git rev-parse --short=12 HEAD)
@@ -22,3 +23,11 @@ echo "STABLE_GIT_BRANCH ${branch}"
 echo "STABLE_VERSION ${version}"
 echo "STABLE_VERSION_MINOR ${version%.*}"
 echo "STABLE_VERSION_MAJOR ${version%%.*}"
+
+# The Helm chart's version: the release, or else a prerelease named after the
+# commit, which `helm install` skips unless you ask for it with --version.
+# "git-" keeps a hash of only digits from starting with a 0, which semver
+# refuses.
+echo "STABLE_CHART_VERSION ${version:-0.0.0-git-${commit}}"
+# The image tag the chart deploys: the release, or else the commit.
+echo "STABLE_APP_VERSION ${version:-${commit}}"

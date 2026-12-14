@@ -98,6 +98,17 @@ It tags the image with:
 - `0.1.0`, `0.1`, `0` and `latest`, from a commit with the git tag `0.1.0`.
   Tag the commit before you push a release.
 
+To push the Helm chart to `oci://ghcr.io/ansg191/claude-copilot/claude-copilot`:
+
+```sh
+bazel run //deploy/claude-copilot:claude-copilot.push_registry
+```
+
+From a commit with the git tag `0.1.0`, the chart's version is `0.1.0`.
+From any other commit it is `0.0.0-git-` and the commit hash, such as
+`0.0.0-git-ff4122971b57`. Either way the chart deploys the image tagged
+with the same release or commit, so push the image first.
+
 `tools/workspace_status.sh` reads these values from git.
 
 ### CI
@@ -107,7 +118,8 @@ every pull request and push. Its jobs run side by side: one checks that the
 BUILD files match gazelle's output, one builds everything and runs the unit
 tests, each test that starts containers (Postgres and the docker, k8s and
 OpenShell sandboxes) gets a job of its own, and one runs the integration
-tests. After main or a release tag passes, it pushes the image as above.
+tests. After main or a release tag passes, it pushes the image and then the
+Helm chart as above.
 
 Bazel's outputs and downloads are cached on BuildBuddy, and each run's log
 links to it there. Set the repository secret `BUILDBUDDY_API_KEY` to put the

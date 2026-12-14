@@ -1,0 +1,62 @@
+load("@rules_helm//helm:defs.bzl", "helm_chart", "helm_lint_test")
+
+# Packages the chart, and with :claude-copilot.push_registry pushes it to
+# oci://ghcr.io/ansg191/claude-copilot/claude-copilot, next to the image. CI
+# pushes it after the image.
+#
+# This is Chart.yaml with the version and appVersion stamped from
+# tools/workspace_status.sh: on a commit tagged 0.1.0 both are 0.1.0; on any
+# other commit the version is 0.0.0-git-<commit> and the appVersion is the
+# commit, so the chart deploys the image built from the same commit. Keep the
+# other fields in step with Chart.yaml, which `helm install` reads when you
+# install from this directory.
+helm_chart(
+    name = "claude-copilot",
+    chart_json = json.encode({
+        "apiVersion": "v2",
+        "name": "claude-copilot",
+        "description": "A self-hosted AI teammate for GitLab, powered by Claude. Runs each job in a Kubernetes sandbox.",
+        "type": "application",
+        "version": "{STABLE_CHART_VERSION}",
+        "appVersion": "{STABLE_APP_VERSION}",
+    }),
+    registry_url = "oci://ghcr.io/ansg191/claude-copilot",
+    # Always stamp: unstamped, the version would not be semver and helm
+    # would refuse to package the chart.
+    stamp = 1,
+)
+
+# The values every install must set. helm lint only warns about a missing
+# required value and skips the rest of that template, so each test sets
+# enough for every template to render.
+REQUIRED_VALUES = {
+    "gitlab.url": "https://gitlab.example.com",
+    "sandbox.image.repository": "ghcr.io/you/claude-sandbox",
+    "sandbox.image.tag": "1.2.3",
+}
+
+# The install in README.md: an Ingress, and a Secret you make yourself.
+helm_lint_test(
+    name = "lint_ingress_test",
+    size = "small",
+    chart = ":claude-copilot",
+    substitutions = REQUIRED_VALUES | {
+        "ingress.host": "claude-copilot.example.com",
+        "existingSecret": "claude-copilot-secrets",
+    },
+)
+
+# A CloudNativePG database, no Ingress, and a Secret the chart makes.
+helm_lint_test(
+    name = "lint_cnpg_test",
+    size = "small",
+    chart = ":claude-copilot",
+    substitutions = REQUIRED_VALUES | {
+        "cnpg.enabled": "true",
+        "ingress.enabled": "false",
+        "env.PUBLIC_URL": "https://claude-copilot.example.com",
+        "secrets.GITLAB_ADMIN_TOKEN": "glpat-example",
+        "secrets.SYSTEM_HOOK_SECRET": "example",
+        "secrets.CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat-example",
+    },
+)

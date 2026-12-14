@@ -1,7 +1,9 @@
 image:
   repository: ghcr.io/ansg191/claude-copilot
-  # Pin a commit tag (such as ff4122971b57) or a release instead of main.
-  tag: main
+  # Empty means the chart's appVersion: the image built from the same commit
+  # as a chart from ghcr.io, or main from this directory. Set a commit tag
+  # (such as ff4122971b57) or a release to pin another.
+  tag: ""
   pullPolicy: IfNotPresent
 
 gitlab:
