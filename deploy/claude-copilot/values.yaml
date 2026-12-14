@@ -95,10 +95,18 @@ sandbox:
   sandboxdImage: registry.k8s.io/agent-sandbox/sandboxd:v1.0.14
 
   # The token claude-copilot sends sandboxd. Leave it empty and the chart
-  # makes one and keeps it across upgrades. Set it if you render the chart
-  # without a cluster (helm template, Argo CD), or each render makes a new
-  # one.
+  # makes one and keeps it across upgrades. That needs a cluster to read it
+  # back from: under helm template or Argo CD each render makes a new one.
+  # There, use existingSandboxdSecret below rather than setting the token
+  # here, where it sits in plain text.
   sandboxdToken: ""
+  # Name a Secret you make yourself, with the token under the key
+  # `token`, such as one from Sealed Secrets or External Secrets. The chart
+  # then makes no sandboxd Secret and never sees the token, so give its
+  # SHA-256 digest (hex) in sandboxdTokenSha256 as well. The digest is not a
+  # secret: it can go in your values.
+  existingSandboxdSecret: ""
+  sandboxdTokenSha256: ""
 
   # Sandboxes kept ready for jobs to claim.
   warmPoolReplicas: 2
