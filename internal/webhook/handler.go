@@ -130,14 +130,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var authenticatedProjectID int64
 	if h.secrets != nil {
-		rightToken, err := h.isRightProjectToken(ctx, body, r.Header.Get("X-Gitlab-Token"))
+		authenticatedProjectID, err = h.authenticateProject(ctx, body, r.Header.Get("X-Gitlab-Token"))
 		if err != nil {
 			log.Error("webhook: get project secret", "err", err)
 			http.Error(w, "authenticate webhook", http.StatusInternalServerError)
 			return
 		}
-		if !rightToken {
+		if authenticatedProjectID == 0 {
 			log.Warn("webhook: rejected: wrong or missing project token", "remote_addr", r.RemoteAddr)
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -173,6 +174,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.secrets != nil && j.Target.ProjectID != authenticatedProjectID {
+		log.Warn("webhook: rejected: job project does not match authenticated project")
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
 	log = log.With("target", j.Target, "author", m.Author, "reason", m.Reason)
 	log.Debug("webhook: event addresses the bot", "note_id", m.NoteID, "discussion_id", m.DiscussionID)
 
@@ -205,28 +212,39 @@ func (h *Handler) isRightToken(token string) bool {
 	return h.secret != "" && subtle.ConstantTimeCompare([]byte(token), []byte(h.secret)) == 1
 }
 
-func (h *Handler) isRightProjectToken(ctx context.Context, body []byte, token string) (bool, error) {
+func (h *Handler) authenticateProject(ctx context.Context, body []byte, token string) (int64, error) {
 	var event struct {
-		ProjectID int64 `json:"project_id"`
+		ProjectID *int64 `json:"project_id"`
 		Project   struct {
-			ID int64 `json:"id"`
+			ID *int64 `json:"id"`
 		} `json:"project"`
 	}
 	if err := json.Unmarshal(body, &event); err != nil {
-		return false, nil
+		return 0, nil
 	}
-	projectID := event.ProjectID
-	if projectID == 0 {
-		projectID = event.Project.ID
+	if event.ProjectID != nil && *event.ProjectID <= 0 || event.Project.ID != nil && *event.Project.ID <= 0 {
+		return 0, nil
+	}
+	if event.ProjectID != nil && event.Project.ID != nil && *event.ProjectID != *event.Project.ID {
+		return 0, nil
+	}
+	var projectID int64
+	if event.ProjectID != nil {
+		projectID = *event.ProjectID
+	} else if event.Project.ID != nil {
+		projectID = *event.Project.ID
 	}
 	if projectID <= 0 {
-		return false, nil
+		return 0, nil
 	}
 	secret, found, err := h.secrets.GetProjectWebhookSecret(ctx, projectID)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
-	return found && secret != "" && subtle.ConstantTimeCompare([]byte(token), []byte(secret)) == 1, nil
+	if !found || secret == "" || subtle.ConstantTimeCompare([]byte(token), []byte(secret)) != 1 {
+		return 0, nil
+	}
+	return projectID, nil
 }
 
 // logSubmitResult logs what storing a message did with it.

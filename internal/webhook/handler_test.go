@@ -228,6 +228,60 @@ func TestProjectHandlerAuthenticatesWithProjectSecret(t *testing.T) {
 	}
 }
 
+func TestProjectHandlerBindsTokenToJobProject(t *testing.T) {
+	note := notePayload("Issue", "alice", "@claude fix it")
+	issue := issuePayload("alice")
+	mr := mergeRequestPayload("alice")
+	tests := []struct {
+		name       string
+		event      string
+		body       string
+		wantStatus int
+		wantCalls  int
+		wantLookup bool
+	}{
+		{"matching note IDs", "Note Hook", note, 202, 1, true},
+		{"note without nested ID", "Note Hook", strings.Replace(note, `"id":5,`, "", 1), 202, 1, true},
+		{"issue with nested ID", "Issue Hook", issue, 202, 1, true},
+		{"merge request with nested ID", "Merge Request Hook", mr, 202, 1, true},
+		{"matching issue IDs", "Issue Hook", strings.Replace(issue, `"project":`, `"project_id":5,"project":`, 1), 202, 1, true},
+		{"forged issue", "Issue Hook", strings.Replace(strings.Replace(issue, `"project":`, `"project_id":5,"project":`, 1), `"id":5,`, `"id":6,`, 1), 401, 0, false},
+		{"forged merge request", "Merge Request Hook", strings.Replace(strings.Replace(mr, `"project":`, `"project_id":5,"project":`, 1), `"id":5,`, `"id":6,`, 1), 401, 0, false},
+		{"forged note", "Note Hook", strings.Replace(note, `"id":5,`, `"id":6,`, 1), 401, 0, false},
+		{"forged unhandled event", "Push Hook", `{"project_id":5,"project":{"id":6}}`, 401, 0, false},
+		{"zero top-level ID", "Issue Hook", strings.Replace(issue, `"project":`, `"project_id":0,"project":`, 1), 401, 0, false},
+		{"negative nested ID", "Note Hook", strings.Replace(note, `"id":5,`, `"id":-1,`, 1), 401, 0, false},
+		{"missing IDs", "Note Hook", `{}`, 401, 0, false},
+		{"missing note target ID", "Note Hook", strings.Replace(note, `"project_id":5,`, "", 1), 401, 0, true},
+		{"missing issue target ID", "Issue Hook", strings.Replace(strings.Replace(issue, `"project":`, `"project_id":5,"project":`, 1), `"id":5,`, "", 1), 401, 0, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := &fakeStore{}
+			secrets := &fakeProjectSecrets{secret: testSecret, found: true}
+			checker := &fakeChecker{}
+			r := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(tt.body))
+			r.Header.Set("X-Gitlab-Event", tt.event)
+			r.Header.Set("X-Gitlab-Token", testSecret)
+			w := httptest.NewRecorder()
+			NewProjectHandler(testBot, store, secrets, checker).ServeHTTP(w, r)
+			if w.Code != tt.wantStatus {
+				t.Errorf("status = %d, want %d", w.Code, tt.wantStatus)
+			}
+			if len(store.calls) != tt.wantCalls {
+				t.Errorf("SubmitMessage calls = %d, want %d", len(store.calls), tt.wantCalls)
+			}
+			if tt.wantCalls == 0 && len(checker.asked) != 0 {
+				t.Errorf("unexpected author checks: %v", checker.asked)
+			}
+			if tt.wantLookup && (len(secrets.asked) != 1 || secrets.asked[0] != 5) || !tt.wantLookup && len(secrets.asked) != 0 {
+				t.Errorf("secret lookups = %v, want lookup for project 5: %t", secrets.asked, tt.wantLookup)
+			}
+		})
+	}
+}
+
 // TestServeHTTPChecksAuthor checks that the handler asks about the event's
 // author in the event's project, and only for events that address the bot.
 func TestServeHTTPChecksAuthor(t *testing.T) {

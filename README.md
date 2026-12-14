@@ -631,7 +631,8 @@ _To be written._ Configuration will cover:
 
 claude-copilot generates a cryptographically random secret for each project
 webhook and stores it in the database. GitLab sends the secret in
-`X-Gitlab-Token`; secrets are not reused across projects.
+`X-Gitlab-Token`; secrets are not reused across projects. Validation rejects
+conflicting project IDs and binds the token to the project targeted by the job.
 
 ### Automatic project webhooks
 
