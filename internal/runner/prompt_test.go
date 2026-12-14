@@ -223,29 +223,15 @@ func TestBodyFenceUnbreakable(t *testing.T) {
 	for _, body := range bodies {
 		p := buildFollowUp([]job.Message{{Reason: job.ReasonMention, Author: "mallory", Body: body}})
 		lines := strings.Split(p, "\n")
-		open := -1
 
-		for i, l := range lines {
-			if strings.HasPrefix(l, "```") && strings.HasSuffix(l, "untrusted") && strings.Trim(l, "`") == "untrusted" {
-				open = i
-				break
-			}
-		}
-
+		open := findOpenFence(lines)
 		if open < 0 {
 			t.Fatalf("no opening fence for body %q:\n%s", body, p)
 		}
 
 		fence := strings.TrimSuffix(lines[open], "untrusted")
-		closeAt := -1
 
-		for i := open + 1; i < len(lines); i++ {
-			if strings.HasPrefix(strings.TrimSpace(lines[i]), fence) {
-				closeAt = i
-				break
-			}
-		}
-
+		closeAt := findCloseFence(lines, open, fence)
 		if closeAt < 0 {
 			t.Fatalf("fence never closed for body %q", body)
 		}
@@ -259,6 +245,30 @@ func TestBodyFenceUnbreakable(t *testing.T) {
 			t.Errorf("closing line %q is not the bare fence %q", lines[closeAt], fence)
 		}
 	}
+}
+
+// findOpenFence returns the index of the line that opens the untrusted
+// body's fence, or -1.
+func findOpenFence(lines []string) int {
+	for i, l := range lines {
+		if strings.HasPrefix(l, "```") && strings.HasSuffix(l, "untrusted") && strings.Trim(l, "`") == "untrusted" {
+			return i
+		}
+	}
+
+	return -1
+}
+
+// findCloseFence returns the index of the first line after open that starts
+// with fence, ignoring indentation, or -1.
+func findCloseFence(lines []string, open int, fence string) int {
+	for i := open + 1; i < len(lines); i++ {
+		if strings.HasPrefix(strings.TrimSpace(lines[i]), fence) {
+			return i
+		}
+	}
+
+	return -1
 }
 
 func TestAuthorQuoted(t *testing.T) {

@@ -1,6 +1,7 @@
 package gitlabadmin
 
 import (
+	"cmp"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -63,7 +64,15 @@ func TestCreateJobToken(t *testing.T) {
 		t.Errorf("user scope = %+v", scopes[0])
 	}
 
-	project := scopes[1]
+	checkProjectScope(t, &scopes[1])
+	checkReadScopes(t, scopes[2:])
+}
+
+// checkProjectScope checks that the scope of the job's project, 7, lets the
+// job work there.
+func checkProjectScope(t *testing.T, project *scope) {
+	t.Helper()
+
 	if project.Access != "selected_memberships" || !slices.Equal(project.ProjectIDs, []int64{7}) {
 		t.Errorf("project scope = %+v, want selected_memberships of project 7 only", project)
 	}
@@ -73,8 +82,13 @@ func TestCreateJobToken(t *testing.T) {
 			t.Errorf("project scope lacks %s", p)
 		}
 	}
+}
 
-	for _, s := range scopes[2:] {
+// checkReadScopes checks that the scopes of other projects only read.
+func checkReadScopes(t *testing.T, scopes []scope) {
+	t.Helper()
+
+	for _, s := range scopes {
 		if s.Access != "selected_memberships" {
 			t.Errorf("read scope = %+v, want selected_memberships", s)
 		}
@@ -149,19 +163,7 @@ func TestCreateJobTokenReadAccess(t *testing.T) {
 				t.Fatalf("CreateJobToken: %v", err)
 			}
 
-			var full, codeOnly []int64
-
-			for _, s := range decodeScopes(t, f.createBody)[2:] {
-				switch {
-				case slices.Equal(s.Permissions, readPermissions):
-					full = s.ProjectIDs
-				case slices.Equal(s.Permissions, codeReadPermissions):
-					codeOnly = s.ProjectIDs
-				default:
-					t.Errorf("unexpected scope %+v", s)
-				}
-			}
-
+			full, codeOnly := splitReadScopes(t, decodeScopes(t, f.createBody)[2:])
 			if !slices.Equal(full, tc.full) {
 				t.Errorf("full read access to %v, want %v", full, tc.full)
 			}
@@ -171,6 +173,25 @@ func TestCreateJobTokenReadAccess(t *testing.T) {
 			}
 		})
 	}
+}
+
+// splitReadScopes returns the projects that scopes let a token read fully
+// (code, issues and merge requests), and those whose code only.
+func splitReadScopes(t *testing.T, scopes []scope) (full, codeOnly []int64) {
+	t.Helper()
+
+	for _, s := range scopes {
+		switch {
+		case slices.Equal(s.Permissions, readPermissions):
+			full = s.ProjectIDs
+		case slices.Equal(s.Permissions, codeReadPermissions):
+			codeOnly = s.ProjectIDs
+		default:
+			t.Errorf("unexpected scope %+v", s)
+		}
+	}
+
+	return full, codeOnly
 }
 
 func TestCreateJobTokenErrors(t *testing.T) {
@@ -188,21 +209,11 @@ func TestCreateJobTokenErrors(t *testing.T) {
 		"invalid reply":   {reply: `not json`, want: "create token"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if tc.bot == "" {
-				tc.bot = "claude"
-			}
-
-			if tc.admin == "" {
-				tc.admin = testAdminToken
-			}
-
-			if tc.asker == "" {
-				tc.asker = "alice"
-			}
-
-			if tc.projectID == 0 {
-				tc.projectID = 7
-			}
+			// Each case changes one thing; the rest are valid.
+			tc.bot = cmp.Or(tc.bot, "claude")
+			tc.admin = cmp.Or(tc.admin, testAdminToken)
+			tc.asker = cmp.Or(tc.asker, "alice")
+			tc.projectID = cmp.Or(tc.projectID, 7)
 
 			f, url := startFakeGitLab(t)
 			if tc.reply != "" {

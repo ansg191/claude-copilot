@@ -277,19 +277,26 @@ func TestServeHTTPSubmitsExpectedJobAndMessage(t *testing.T) {
 				t.Fatalf("SubmitMessage calls = %d, want 1", len(store.calls))
 			}
 
-			got := store.calls[0]
-			if got.job != tt.wantJob {
-				t.Errorf("job = %+v, want %+v", got.job, tt.wantJob)
-			}
-
-			if got.msg != tt.wantMsg {
-				t.Errorf("message = %+v, want %+v", got.msg, tt.wantMsg)
-			}
-			// The delivery ID is webhook-id, which signHeaders sets.
-			if got.deliveryID != "msg_1" {
-				t.Errorf("deliveryID = %q, want %q", got.deliveryID, "msg_1")
-			}
+			checkSubmitCall(t, &store.calls[0], &tt.wantJob, &tt.wantMsg)
 		})
+	}
+}
+
+// checkSubmitCall checks one SubmitMessage call against the job and message
+// it should carry.
+func checkSubmitCall(t *testing.T, got *submitCall, wantJob *job.Job, wantMsg *job.Message) {
+	t.Helper()
+
+	if got.job != *wantJob {
+		t.Errorf("job = %+v, want %+v", got.job, *wantJob)
+	}
+
+	if got.msg != *wantMsg {
+		t.Errorf("message = %+v, want %+v", got.msg, *wantMsg)
+	}
+	// The delivery ID is webhook-id, which signHeaders sets.
+	if got.deliveryID != "msg_1" {
+		t.Errorf("deliveryID = %q, want %q", got.deliveryID, "msg_1")
 	}
 }
 

@@ -599,16 +599,24 @@ func TestShutdownStillFinishesJobWithLiveContext(t *testing.T) {
 		hbMu.Lock()
 		defer hbMu.Unlock()
 
-		if len(hbCtxErrs) < 2 {
-			t.Fatalf("heartbeats during shutdown = %d, want >= 2", len(hbCtxErrs))
-		}
-
-		for _, err := range hbCtxErrs {
-			if err != nil {
-				t.Errorf("heartbeat ctx done: %v", err)
-			}
-		}
+		checkLiveHeartbeats(t, hbCtxErrs)
 	})
+}
+
+// checkLiveHeartbeats checks that at least two heartbeats ran, each with a
+// live ctx. ctxErrs holds each heartbeat's ctx.Err().
+func checkLiveHeartbeats(t *testing.T, ctxErrs []error) {
+	t.Helper()
+
+	if len(ctxErrs) < 2 {
+		t.Fatalf("heartbeats during shutdown = %d, want >= 2", len(ctxErrs))
+	}
+
+	for _, err := range ctxErrs {
+		if err != nil {
+			t.Errorf("heartbeat ctx done: %v", err)
+		}
+	}
 }
 
 func TestMaxJobDurationCancelsJobButFinishRuns(t *testing.T) {

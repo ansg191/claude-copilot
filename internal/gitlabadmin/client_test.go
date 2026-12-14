@@ -94,58 +94,17 @@ func (f *fakeGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	switch {
 	case r.Method == http.MethodGet && path == "/api/v4/users":
-		name := r.URL.Query().Get("username")
-		if id, ok := testUsers[name]; ok {
-			writeJSON(w, http.StatusOK, fmt.Sprintf(`[{"id":%d,"username":%q,"external":%t}]`, id, name, testExternal[id]))
-		} else {
-			writeJSON(w, http.StatusOK, `[]`)
-		}
+		serveUser(w, r)
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/api/v4/projects/7/members/all/"):
-		var id int64
-
-		_, _ = fmt.Sscan(strings.TrimPrefix(path, "/api/v4/projects/7/members/all/"), &id)
-
-		m, ok := testMembers[id]
-		if !ok {
-			writeJSON(w, http.StatusNotFound, `{"message":"404 Not found"}`)
-			return
-		}
-
-		writeJSON(w, http.StatusOK, fmt.Sprintf(`{"id":%d,"access_level":%d,"state":%q}`, id, m.level, m.state))
+		serveMember(w, r)
 	case r.Method == http.MethodGet && path == "/api/v4/projects":
-		q := r.URL.Query()
-		sudo, _ := strconv.ParseInt(r.Header.Get("Sudo"), 10, 64)
-
-		var ids []int64
-
-		switch {
-		case q.Get("membership") != "true":
-			f.t.Errorf("list projects: query %v, want membership=true", q)
-		case q.Get("min_access_level") == "20":
-			ids = testReporterOf[sudo]
-		case q.Get("min_access_level") == "30":
-			ids = testDeveloperOf[sudo]
-		default:
-			f.t.Errorf("list projects: query %v, want min_access_level 20 or 30", q)
-		}
-
-		writeJSON(w, http.StatusOK, makeProjectListJSON(ids))
+		f.serveProjectList(w, r)
 	case r.Method == http.MethodGet && path == "/api/v4/groups/3/projects":
-		if r.URL.Query().Get("include_subgroups") != "true" {
-			f.t.Errorf("list group projects: query %v, want include_subgroups=true", r.URL.Query())
-		}
-
-		writeJSON(w, http.StatusOK, makeProjectListJSON(testGroupProjects[3]))
+		f.serveGroupProjects(w, r)
 	case strings.HasPrefix(path, "/api/v4/projects/7/hooks"):
 		f.serveHooks(w, r)
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/api/v4/projects/"):
-		id, err := strconv.ParseInt(strings.TrimPrefix(path, "/api/v4/projects/"), 10, 64)
-		if _, ok := testProjects[id]; err != nil || !ok {
-			writeJSON(w, http.StatusNotFound, `{"message":"404 Project Not Found"}`)
-			return
-		}
-
-		writeJSON(w, http.StatusOK, makeProjectJSON(id))
+		serveProject(w, r)
 	case r.Method == http.MethodPost && path == "/api/v4/users/12/personal_access_tokens":
 		if err := json.NewDecoder(r.Body).Decode(&f.createBody); err != nil {
 			f.t.Errorf("create: decode body: %v", err)
@@ -159,6 +118,76 @@ func (f *fakeGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, http.StatusNotFound, `{"message":"404 Not Found"}`)
 	}
+}
+
+// serveUser answers a lookup of a user by username.
+func serveUser(w http.ResponseWriter, r *http.Request) {
+	name := r.URL.Query().Get("username")
+
+	id, ok := testUsers[name]
+	if !ok {
+		writeJSON(w, http.StatusOK, `[]`)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, fmt.Sprintf(`[{"id":%d,"username":%q,"external":%t}]`, id, name, testExternal[id]))
+}
+
+// serveMember answers a lookup of one member of project 7.
+func serveMember(w http.ResponseWriter, r *http.Request) {
+	var id int64
+
+	_, _ = fmt.Sscan(strings.TrimPrefix(r.URL.Path, "/api/v4/projects/7/members/all/"), &id)
+
+	m, ok := testMembers[id]
+	if !ok {
+		writeJSON(w, http.StatusNotFound, `{"message":"404 Not found"}`)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, fmt.Sprintf(`{"id":%d,"access_level":%d,"state":%q}`, id, m.level, m.state))
+}
+
+// serveProjectList answers a list of the projects the Sudo user is a member
+// of, at the access level the query asks for.
+func (f *fakeGitLab) serveProjectList(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	sudo, _ := strconv.ParseInt(r.Header.Get("Sudo"), 10, 64)
+
+	var ids []int64
+
+	switch {
+	case q.Get("membership") != "true":
+		f.t.Errorf("list projects: query %v, want membership=true", q)
+	case q.Get("min_access_level") == "20":
+		ids = testReporterOf[sudo]
+	case q.Get("min_access_level") == "30":
+		ids = testDeveloperOf[sudo]
+	default:
+		f.t.Errorf("list projects: query %v, want min_access_level 20 or 30", q)
+	}
+
+	writeJSON(w, http.StatusOK, makeProjectListJSON(ids))
+}
+
+// serveGroupProjects answers a list of group 3's projects.
+func (f *fakeGitLab) serveGroupProjects(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("include_subgroups") != "true" {
+		f.t.Errorf("list group projects: query %v, want include_subgroups=true", r.URL.Query())
+	}
+
+	writeJSON(w, http.StatusOK, makeProjectListJSON(testGroupProjects[3]))
+}
+
+// serveProject answers a lookup of one project by ID.
+func serveProject(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(strings.TrimPrefix(r.URL.Path, "/api/v4/projects/"), 10, 64)
+	if _, ok := testProjects[id]; err != nil || !ok {
+		writeJSON(w, http.StatusNotFound, `{"message":"404 Project Not Found"}`)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, makeProjectJSON(id))
 }
 
 // serveHooks answers the calls on project 7's webhooks.

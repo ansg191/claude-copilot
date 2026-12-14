@@ -236,71 +236,79 @@ func (d *Dispatcher) startHeartbeat(ctx context.Context, jobID int64, cancelJob 
 			}
 		}()
 
-		ticker := time.NewTicker(d.leaseTimeout / 4)
-		defer ticker.Stop()
-
-		// The lease expires leaseTimeout after the store's last recorded
-		// heartbeat, which is no later than the start of the last successful
-		// call. Give up at 3/4 of it, so this worker stops the job before the
-		// server can expire the lease and start a second job on the target.
-		limit := d.leaseTimeout * 3 / 4
-		lastOK := time.Now()
-
-		for {
-			// Wait for the next tick, or for stop.
-			select {
-			case <-hbCtx.Done():
-				return
-			case <-ticker.C:
-			}
-
-			// Give the call only the time left before the limit, so a hung
-			// store cannot keep the job alive past it.
-			remaining := limit - time.Since(lastOK)
-			if remaining <= 0 {
-				log.Error("dispatch: no heartbeat within lease timeout; stopping the job", "last_ok", lastOK)
-				cancelJob()
-
-				return
-			}
-
-			callStart := time.Now()
-			callCtx, cancelCall := context.WithTimeout(hbCtx, remaining)
-			err := d.store.Heartbeat(callCtx, jobID)
-
-			cancelCall()
-
-			switch {
-			case err == nil:
-				lastOK = callStart
-				log.Debug("dispatch: heartbeat", "took", time.Since(callStart))
-
-			case errors.Is(err, storage.ErrLeaseLost):
-				log.Error("dispatch: lease lost; stopping the job")
-				cancelJob()
-
-				return
-
-			case hbCtx.Err() != nil:
-				return // stop was called during the heartbeat
-
-			default:
-				// Some other error, like the database being down. Keep
-				// trying until the limit.
-				log.Warn("dispatch: heartbeat failed; will retry", "err", err, "last_ok", lastOK)
-
-				if time.Since(lastOK) >= limit {
-					log.Error("dispatch: no heartbeat within lease timeout; stopping the job", "last_ok", lastOK)
-					cancelJob()
-
-					return
-				}
-			}
-		}
+		d.sendHeartbeats(hbCtx, jobID, cancelJob)
 	})
 
 	return func() {
 		cancel()
 		wg.Wait()
+	}
+}
+
+// sendHeartbeats is startHeartbeat's loop. It returns when hbCtx is
+// cancelled (stop was called) or after it gives up and calls cancelJob.
+func (d *Dispatcher) sendHeartbeats(hbCtx context.Context, jobID int64, cancelJob context.CancelFunc) {
+	log := logging.Get(hbCtx)
+
+	ticker := time.NewTicker(d.leaseTimeout / 4)
+	defer ticker.Stop()
+
+	// The lease expires leaseTimeout after the store's last recorded
+	// heartbeat, which is no later than the start of the last successful
+	// call. Give up at 3/4 of it, so this worker stops the job before the
+	// server can expire the lease and start a second job on the target.
+	limit := d.leaseTimeout * 3 / 4
+	lastOK := time.Now()
+
+	for {
+		// Wait for the next tick, or for stop.
+		select {
+		case <-hbCtx.Done():
+			return
+		case <-ticker.C:
+		}
+
+		// Give the call only the time left before the limit, so a hung
+		// store cannot keep the job alive past it.
+		remaining := limit - time.Since(lastOK)
+		if remaining <= 0 {
+			log.Error("dispatch: no heartbeat within lease timeout; stopping the job", "last_ok", lastOK)
+			cancelJob()
+
+			return
+		}
+
+		callStart := time.Now()
+		callCtx, cancelCall := context.WithTimeout(hbCtx, remaining)
+		err := d.store.Heartbeat(callCtx, jobID)
+
+		cancelCall()
+
+		switch {
+		case err == nil:
+			lastOK = callStart
+			log.Debug("dispatch: heartbeat", "took", time.Since(callStart))
+
+		case errors.Is(err, storage.ErrLeaseLost):
+			log.Error("dispatch: lease lost; stopping the job")
+			cancelJob()
+
+			return
+
+		case hbCtx.Err() != nil:
+			return // stop was called during the heartbeat
+
+		default:
+			// Some other error, like the database being down. Keep
+			// trying until the limit.
+			log.Warn("dispatch: heartbeat failed; will retry", "err", err, "last_ok", lastOK)
+
+			if time.Since(lastOK) >= limit {
+				log.Error("dispatch: no heartbeat within lease timeout; stopping the job", "last_ok", lastOK)
+				cancelJob()
+
+				return
+			}
+		}
 	}
 }

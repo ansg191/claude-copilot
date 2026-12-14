@@ -154,17 +154,7 @@ func (r *Runner) RunJob(ctx context.Context, j *job.Job) (job.Outcome, error) {
 
 	// Deferred first, so it runs last: after the session is killed and the
 	// sandbox destroyed, nothing is left that could use the token.
-	defer func() {
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
-		defer cancel()
-
-		if err := r.tokens.RevokeToken(rctx, token.ID); err != nil {
-			log.Error("runner: revoke token", "token_id", token.ID, "err", err)
-			return
-		}
-
-		log.Debug("runner: revoked job token", "token_id", token.ID)
-	}()
+	defer r.revokeToken(ctx, token.ID)
 
 	start = time.Now()
 
@@ -175,19 +165,7 @@ func (r *Runner) RunJob(ctx context.Context, j *job.Job) (job.Outcome, error) {
 
 	log.Info("runner: created sandbox", "took", time.Since(start))
 
-	defer func() {
-		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), destroyTimeout)
-		defer cancel()
-
-		start := time.Now()
-
-		if err := sb.Destroy(dctx); err != nil {
-			log.Error("runner: destroy sandbox", "err", err)
-			return
-		}
-
-		log.Debug("runner: destroyed sandbox", "took", time.Since(start))
-	}()
+	defer destroySandbox(ctx, sb)
 
 	start = time.Now()
 
@@ -197,19 +175,77 @@ func (r *Runner) RunJob(ctx context.Context, j *job.Job) (job.Outcome, error) {
 
 	log.Info("runner: cloned repo", "clone_url", j.CloneURL, "ref", j.Ref, "took", time.Since(start))
 
-	msgs, err := r.inbox.NextMessages(ctx, j.ID)
+	msgs, err := r.nextMessages(ctx, j.ID)
 	if errors.Is(err, storage.ErrJobClosed) {
 		log.Info("runner: no messages to answer; job done")
 		return job.Outcome{Status: job.StatusDone}, nil
 	}
 
 	if err != nil {
-		return job.Outcome{}, fmt.Errorf("runner: next messages: %w", err)
+		return job.Outcome{}, err
+	}
+
+	return r.runSession(ctx, sb, j, msgs, token.Value, claudeToken)
+}
+
+// revokeToken revokes the job's GitLab token. It runs even after ctx is
+// cancelled. A failed revoke is only logged: the token still expires.
+func (r *Runner) revokeToken(ctx context.Context, tokenID int64) {
+	log := logging.Get(ctx)
+
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
+	defer cancel()
+
+	if err := r.tokens.RevokeToken(rctx, tokenID); err != nil {
+		log.Error("runner: revoke token", "token_id", tokenID, "err", err)
+		return
+	}
+
+	log.Debug("runner: revoked job token", "token_id", tokenID)
+}
+
+// destroySandbox destroys sb. It runs even after ctx is cancelled. A failed
+// Destroy is only logged.
+func destroySandbox(ctx context.Context, sb sandbox.Sandbox) {
+	log := logging.Get(ctx)
+
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), destroyTimeout)
+	defer cancel()
+
+	start := time.Now()
+
+	if err := sb.Destroy(dctx); err != nil {
+		log.Error("runner: destroy sandbox", "err", err)
+		return
+	}
+
+	log.Debug("runner: destroyed sandbox", "took", time.Since(start))
+}
+
+// nextMessages takes the job's next messages. When there are none it
+// returns storage.ErrJobClosed unwrapped.
+func (r *Runner) nextMessages(ctx context.Context, jobID int64) ([]job.Message, error) {
+	msgs, err := r.inbox.NextMessages(ctx, jobID)
+	if errors.Is(err, storage.ErrJobClosed) {
+		return nil, err
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("runner: next messages: %w", err)
 	}
 
 	if len(msgs) == 0 {
-		return job.Outcome{}, errors.New("runner: next messages: none and not closed")
+		return nil, errors.New("runner: next messages: none and not closed")
 	}
+
+	return msgs, nil
+}
+
+// runSession starts Claude Code in sb, sends it msgs, and keeps sending new
+// messages after each turn until the job closes. It returns the Outcome of
+// the last turn. gitlabToken and claudeToken are redacted from it.
+func (r *Runner) runSession(ctx context.Context, sb sandbox.Sandbox, j *job.Job, msgs []job.Message, gitlabToken, claudeToken string) (job.Outcome, error) {
+	log := logging.Get(ctx)
 
 	// Cancelling sessCtx kills the session; the deferred call does so on
 	// every early return. After a clean Close it is a no-op.
@@ -231,46 +267,58 @@ func (r *Runner) RunJob(ctx context.Context, j *job.Job) (job.Outcome, error) {
 
 	text := buildPrompt(j, msgs)
 	for turn := 1; ; turn++ {
-		logMessages(log, turn, msgs)
-		log.Debug("runner: sending prompt", "turn", turn, "prompt", logging.Shorten(text, maxLoggedText))
-
-		turnStart := time.Now()
-
-		if err := sess.Send(ctx, text); err != nil {
-			return job.Outcome{}, fmt.Errorf("runner: send: %w", preferCause(ctx, err))
-		}
-
-		res, err := sess.AwaitTurn(ctx)
+		res, err := runTurn(ctx, sess, turn, msgs, text)
 		if err != nil {
-			return job.Outcome{}, fmt.Errorf("runner: await turn: %w", preferCause(ctx, err))
+			return job.Outcome{}, err
 		}
 
-		logTurn(log, turn, res, time.Since(turnStart))
-
-		msgs, err = r.inbox.NextMessages(ctx, j.ID)
+		msgs, err = r.nextMessages(ctx, j.ID)
 		if errors.Is(err, storage.ErrJobClosed) {
 			log.Info("runner: no new messages; closing session", "turns", turn)
-			// The last turn already finished (and replied on GitLab), so a
-			// Close failure is logged, not allowed to discard its outcome.
-			cctx, cancel := context.WithTimeout(ctx, closeTimeout)
-			if err := sess.Close(cctx); err != nil {
-				log.Error("runner: close session", "err", err)
-			}
+			closeSession(ctx, sess)
 
-			cancel()
-
-			return makeOutcome(res, r.opts.AnthropicAPIKey, r.opts.ClaudeOAuthToken, token.Value, claudeToken), nil
+			return makeOutcome(res, r.opts.AnthropicAPIKey, r.opts.ClaudeOAuthToken, gitlabToken, claudeToken), nil
 		}
 
 		if err != nil {
-			return job.Outcome{}, fmt.Errorf("runner: next messages: %w", err)
-		}
-
-		if len(msgs) == 0 {
-			return job.Outcome{}, errors.New("runner: next messages: none and not closed")
+			return job.Outcome{}, err
 		}
 
 		text = buildFollowUp(msgs)
+	}
+}
+
+// runTurn sends text, which holds msgs, and waits for Claude's turn to end.
+func runTurn(ctx context.Context, sess *agent.Session, turn int, msgs []job.Message, text string) (agent.Result, error) {
+	log := logging.Get(ctx)
+	logMessages(log, turn, msgs)
+	log.Debug("runner: sending prompt", "turn", turn, "prompt", logging.Shorten(text, maxLoggedText))
+
+	start := time.Now()
+
+	if err := sess.Send(ctx, text); err != nil {
+		return agent.Result{}, fmt.Errorf("runner: send: %w", preferCause(ctx, err))
+	}
+
+	res, err := sess.AwaitTurn(ctx)
+	if err != nil {
+		return agent.Result{}, fmt.Errorf("runner: await turn: %w", preferCause(ctx, err))
+	}
+
+	logTurn(log, turn, res, time.Since(start))
+
+	return res, nil
+}
+
+// closeSession closes an idle session. The last turn already finished (and
+// replied on GitLab), so a Close failure is logged, not allowed to discard
+// its outcome.
+func closeSession(ctx context.Context, sess *agent.Session) {
+	cctx, cancel := context.WithTimeout(ctx, closeTimeout)
+	defer cancel()
+
+	if err := sess.Close(cctx); err != nil {
+		logging.Get(ctx).Error("runner: close session", "err", err)
 	}
 }
 
@@ -418,98 +466,133 @@ func makeOutcome(res agent.Result, secrets ...string) job.Outcome {
 // the MR is from a fork (whose branch is not origin's); for issues it is the
 // default branch tracking origin.
 func cloneRepo(ctx context.Context, sb sandbox.Sandbox, j *job.Job, token string) error {
-	if j.CloneURL == "" || j.Ref == "" {
-		return errors.New("runner: clone: job has no clone URL or ref")
-	}
-
-	for _, v := range []string{j.CloneURL, j.Ref, j.SourceBranch, j.TargetBranch} {
-		if strings.HasPrefix(v, "-") {
-			return fmt.Errorf("runner: clone: refusing git argument %q", v)
-		}
-	}
-
-	if _, err := parseCloneProtocol(j.CloneURL); err != nil {
+	if err := checkCloneArgs(j); err != nil {
 		return fmt.Errorf("runner: clone: %w", err)
 	}
 
-	env := makeGitEnv(nil, j.CloneURL, "")
-	log := logging.Get(ctx)
-	git := func(dir string, args ...string) error {
-		start := time.Now()
-		res, err := sandbox.Run(ctx, sb, sandbox.ExecRequest{
-			Args: append([]string{"git"}, args...),
-			Dir:  dir,
-			Env:  env,
-		})
-		log.Debug("runner: git", "args", args, "dir", dir, "exit_code", res.ExitCode, "err", err, "took", time.Since(start))
-
-		if err == nil && res.ExitCode == 0 {
-			return nil
-		}
-
-		stderr := strings.TrimSpace(string(res.Stderr))
-		if token != "" {
-			stderr = strings.ReplaceAll(stderr, token, "[REDACTED]")
-		}
-
-		if err != nil {
-			return fmt.Errorf("runner: git %s: %w (stderr: %q)", args[0], err, stderr)
-		}
-
-		return fmt.Errorf("runner: git %s: exit code %d (stderr: %q)", args[0], res.ExitCode, stderr)
-	}
+	g := &gitRunner{sb: sb, env: makeGitEnv(nil, j.CloneURL, ""), token: token}
 
 	// Validate every ref before use, as full refs so "@{-1}"-style branch
 	// shorthands are rejected too.
-	branch := strings.TrimPrefix(j.Ref, "refs/heads/")
-
-	refs := []string{"refs/heads/" + branch}
-	if j.Target.Kind == job.TargetMergeRequest {
-		refs = []string{j.Ref}
-		for _, b := range []string{j.SourceBranch, j.TargetBranch} {
-			if b != "" {
-				refs = append(refs, "refs/heads/"+b)
-			}
-		}
-	}
-
-	for _, ref := range refs {
-		if err := git("", "check-ref-format", ref); err != nil {
+	for _, ref := range listRefs(j) {
+		if err := g.run(ctx, "", "check-ref-format", ref); err != nil {
 			return fmt.Errorf("runner: clone: invalid ref %q: %w", ref, err)
 		}
 	}
 
-	if err := git("", "init", "-q", repoDir); err != nil {
+	if err := g.run(ctx, "", "init", "-q", repoDir); err != nil {
 		return err
 	}
 
-	if err := git(repoDir, "remote", "add", "origin", j.CloneURL); err != nil {
+	if err := g.run(ctx, repoDir, "remote", "add", "origin", j.CloneURL); err != nil {
 		return err
 	}
 
 	if j.Target.Kind == job.TargetMergeRequest {
-		refspecs := []string{"+" + j.Ref + ":" + mrHeadRef}
-		if j.TargetBranch != "" {
-			refspecs = append(refspecs, "+refs/heads/"+j.TargetBranch+":refs/remotes/origin/"+j.TargetBranch)
-		}
-
-		if err := git(repoDir, append([]string{"fetch", "-q", "origin"}, refspecs...)...); err != nil {
-			return err
-		}
-
-		if j.SourceBranch == "" || j.FromFork {
-			return git(repoDir, "checkout", "-q", "--detach", mrHeadRef, "--")
-		}
-
-		return git(repoDir, "checkout", "-q", "--no-track", "-B", j.SourceBranch, mrHeadRef, "--")
+		return checkoutMR(ctx, g, j)
 	}
 
-	remote := "refs/remotes/origin/" + branch
-	if err := git(repoDir, "fetch", "-q", "origin", "+refs/heads/"+branch+":"+remote); err != nil {
+	return checkoutBranch(ctx, g, strings.TrimPrefix(j.Ref, "refs/heads/"))
+}
+
+// checkCloneArgs rejects a job whose clone URL or refs git must not get:
+// empty, starting with "-" (git would read an option), or a URL with a
+// transport we don't allow.
+func checkCloneArgs(j *job.Job) error {
+	if j.CloneURL == "" || j.Ref == "" {
+		return errors.New("job has no clone URL or ref")
+	}
+
+	for _, v := range []string{j.CloneURL, j.Ref, j.SourceBranch, j.TargetBranch} {
+		if strings.HasPrefix(v, "-") {
+			return fmt.Errorf("refusing git argument %q", v)
+		}
+	}
+
+	_, err := parseCloneProtocol(j.CloneURL)
+
+	return err
+}
+
+// listRefs returns the full refs cloneRepo uses: the branch for an issue;
+// j.Ref and the source and target branches for an MR.
+func listRefs(j *job.Job) []string {
+	if j.Target.Kind != job.TargetMergeRequest {
+		return []string{"refs/heads/" + strings.TrimPrefix(j.Ref, "refs/heads/")}
+	}
+
+	refs := []string{j.Ref}
+	for _, b := range []string{j.SourceBranch, j.TargetBranch} {
+		if b != "" {
+			refs = append(refs, "refs/heads/"+b)
+		}
+	}
+
+	return refs
+}
+
+// checkoutMR fetches the MR head and its target branch, then checks out the
+// head: as a local branch named j.SourceBranch, or detached if there is no
+// source branch or the MR is from a fork.
+func checkoutMR(ctx context.Context, g *gitRunner, j *job.Job) error {
+	refspecs := []string{"+" + j.Ref + ":" + mrHeadRef}
+	if j.TargetBranch != "" {
+		refspecs = append(refspecs, "+refs/heads/"+j.TargetBranch+":refs/remotes/origin/"+j.TargetBranch)
+	}
+
+	if err := g.run(ctx, repoDir, append([]string{"fetch", "-q", "origin"}, refspecs...)...); err != nil {
 		return err
 	}
 
-	return git(repoDir, "checkout", "-q", "--track", "-B", branch, remote, "--")
+	if j.SourceBranch == "" || j.FromFork {
+		return g.run(ctx, repoDir, "checkout", "-q", "--detach", mrHeadRef, "--")
+	}
+
+	return g.run(ctx, repoDir, "checkout", "-q", "--no-track", "-B", j.SourceBranch, mrHeadRef, "--")
+}
+
+// checkoutBranch fetches branch and checks it out, tracking origin.
+func checkoutBranch(ctx context.Context, g *gitRunner, branch string) error {
+	remote := "refs/remotes/origin/" + branch
+	if err := g.run(ctx, repoDir, "fetch", "-q", "origin", "+refs/heads/"+branch+":"+remote); err != nil {
+		return err
+	}
+
+	return g.run(ctx, repoDir, "checkout", "-q", "--track", "-B", branch, remote, "--")
+}
+
+// gitRunner runs git commands in a sandbox for cloneRepo.
+type gitRunner struct {
+	sb    sandbox.Sandbox
+	env   map[string]string
+	token string // redacted from git's errors
+}
+
+// run runs git with args in dir. It fails if git exits non-zero, with git's
+// stderr in the error.
+func (g *gitRunner) run(ctx context.Context, dir string, args ...string) error {
+	start := time.Now()
+	res, err := sandbox.Run(ctx, g.sb, sandbox.ExecRequest{
+		Args: append([]string{"git"}, args...),
+		Dir:  dir,
+		Env:  g.env,
+	})
+	logging.Get(ctx).Debug("runner: git", "args", args, "dir", dir, "exit_code", res.ExitCode, "err", err, "took", time.Since(start))
+
+	if err == nil && res.ExitCode == 0 {
+		return nil
+	}
+
+	stderr := strings.TrimSpace(string(res.Stderr))
+	if g.token != "" {
+		stderr = strings.ReplaceAll(stderr, g.token, "[REDACTED]")
+	}
+
+	if err != nil {
+		return fmt.Errorf("runner: git %s: %w (stderr: %q)", args[0], err, stderr)
+	}
+
+	return fmt.Errorf("runner: git %s: exit code %d (stderr: %q)", args[0], res.ExitCode, stderr)
 }
 
 // credentialHelper answers git's "get" requests with username oauth2 and the

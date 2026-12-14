@@ -37,21 +37,7 @@ func mentionInMRThread(ctx context.Context, s *stack.Stack) error {
 		return err
 	}
 
-	// GitLab computes the diff after it opens the merge request.
-	var diff gitlab.MergeRequestDiffRefs
-
-	hasDiff := func(ctx context.Context) bool {
-		got, _, err := s.Admin.MergeRequests.GetMergeRequest(project.ID, mr.IID, nil, gitlab.WithContext(ctx))
-		if err != nil {
-			return false
-		}
-
-		diff = got.DiffRefs
-
-		return diff.HeadSha != ""
-	}
-
-	err = stack.WaitFor(ctx, "the merge request's diff", hasDiff)
+	diff, err := waitForDiff(ctx, s, project, mr)
 	if err != nil {
 		return err
 	}
@@ -71,26 +57,8 @@ func mentionInMRThread(ctx context.Context, s *stack.Stack) error {
 		return fmt.Errorf("start a thread on the diff: %w", err)
 	}
 
-	// listReplies returns the text of the bot's comments in the thread.
-	listReplies := func(ctx context.Context) ([]string, error) {
-		thread, _, err := s.Admin.Discussions.GetMergeRequestDiscussion(project.ID, mr.IID, thread.ID, gitlab.WithContext(ctx))
-		if err != nil {
-			return nil, fmt.Errorf("get the thread: %w", err)
-		}
-
-		var replies []string
-
-		for _, n := range thread.Notes {
-			if n.Author.Username == stack.BotUsername {
-				replies = append(replies, n.Body)
-			}
-		}
-
-		return replies, nil
-	}
-
 	hasAnswer := func(ctx context.Context) bool {
-		replies, err := listReplies(ctx)
+		replies, err := listThreadReplies(ctx, s, project, mr, thread.ID)
 		return err == nil && strings.Contains(strings.Join(replies, "\n"), asked)
 	}
 
@@ -99,7 +67,7 @@ func mentionInMRThread(ctx context.Context, s *stack.Stack) error {
 		return err
 	}
 
-	replies, err := listReplies(ctx)
+	replies, err := listThreadReplies(ctx, s, project, mr, thread.ID)
 	if err != nil {
 		return err
 	}
@@ -111,4 +79,44 @@ func mentionInMRThread(ctx context.Context, s *stack.Stack) error {
 	}
 
 	return nil
+}
+
+// waitForDiff waits until GitLab has computed mr's diff, which it does
+// after it opens the merge request, and returns its refs.
+func waitForDiff(ctx context.Context, s *stack.Stack, project *gitlab.Project, mr *gitlab.MergeRequest) (gitlab.MergeRequestDiffRefs, error) {
+	var diff gitlab.MergeRequestDiffRefs
+
+	hasDiff := func(ctx context.Context) bool {
+		got, _, err := s.Admin.MergeRequests.GetMergeRequest(project.ID, mr.IID, nil, gitlab.WithContext(ctx))
+		if err != nil {
+			return false
+		}
+
+		diff = got.DiffRefs
+
+		return diff.HeadSha != ""
+	}
+
+	err := stack.WaitFor(ctx, "the merge request's diff", hasDiff)
+
+	return diff, err
+}
+
+// listThreadReplies returns the text of the bot's comments in the thread
+// threadID on mr.
+func listThreadReplies(ctx context.Context, s *stack.Stack, project *gitlab.Project, mr *gitlab.MergeRequest, threadID string) ([]string, error) {
+	thread, _, err := s.Admin.Discussions.GetMergeRequestDiscussion(project.ID, mr.IID, threadID, gitlab.WithContext(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("get the thread: %w", err)
+	}
+
+	var replies []string
+
+	for _, n := range thread.Notes {
+		if n.Author.Username == stack.BotUsername {
+			replies = append(replies, n.Body)
+		}
+	}
+
+	return replies, nil
 }

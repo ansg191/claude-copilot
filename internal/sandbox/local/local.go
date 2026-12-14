@@ -379,32 +379,41 @@ func (p *process) Wait() (int, error) {
 		p.release(p)
 
 		joinErr := p.joinCopiers()
-		defer func() {
-			if p.waitErr == nil {
-				if joinErr != nil {
-					p.waitErr = joinErr
-				} else {
-					p.waitErr = p.copyErr
-				}
-			}
-		}()
 
-		var exitErr *exec.ExitError
-		switch {
-		case p.cmd.ProcessState != nil && p.cmd.ProcessState.Exited():
-			// Real exit: the code says it all. exec reports ctx.Err() here
-			// if ctx was cancelled after the process had already finished.
-			if err != nil && !errors.As(err, &exitErr) && !errors.Is(err, p.ctx.Err()) {
-				p.waitErr = err
-			}
-		case p.ctx.Err() != nil:
-			p.waitErr = p.ctx.Err() // killed because ctx was cancelled
-		case err != nil && !errors.As(err, &exitErr):
-			p.waitErr = err
+		p.waitErr = p.describeExit(err)
+		if p.waitErr == nil {
+			p.waitErr = joinErr
+		}
+
+		if p.waitErr == nil {
+			p.waitErr = p.copyErr
 		}
 	})
 
 	return p.exitCode, p.waitErr
+}
+
+// describeExit turns the error from cmd.Wait into the error Wait reports
+// for how the process ended, or nil. See Wait.
+func (p *process) describeExit(err error) error {
+	var exitErr *exec.ExitError
+
+	switch {
+	case p.cmd.ProcessState != nil && p.cmd.ProcessState.Exited():
+		// Real exit: the code says it all. exec reports ctx.Err() here
+		// if ctx was cancelled after the process had already finished.
+		if err != nil && !errors.As(err, &exitErr) && !errors.Is(err, p.ctx.Err()) {
+			return err
+		}
+
+		return nil
+	case p.ctx.Err() != nil:
+		return p.ctx.Err() // killed because ctx was cancelled
+	case err != nil && !errors.As(err, &exitErr):
+		return err
+	}
+
+	return nil
 }
 
 // joinCopiers waits for the output copiers, closing the pipes if a

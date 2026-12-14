@@ -132,39 +132,54 @@ func TestRunJobLocalSandbox(t *testing.T) {
 				t.Fatalf("outcome = %+v", o)
 			}
 
-			for _, want := range []string{
-				"dir=repo ",
-				"branch=" + tc.wantBranch + " ",
-				"home=ok",
-				"base=ok",
-				"cred=[]", // a file:// URL gets no credential helper
-				"push=ok",
-				"author=claude-bot/claude-bot@noreply.localhost ",
-			} {
-				if !strings.Contains(o.Summary, want) {
-					t.Errorf("summary %q missing %q", o.Summary, want)
-				}
-			}
-
-			if tc.wantHead != "" && !strings.Contains(o.Summary, "head="+tc.wantHead) {
-				t.Errorf("summary %q not at MR head %s", o.Summary, tc.wantHead)
-			}
-
-			if strings.Contains(o.Summary, "LEAK") {
-				t.Error("token written to .git/config")
-			}
-
+			checkFakeClaudeSummary(t, o.Summary, tc.wantBranch, tc.wantHead)
 			runHostGit(t, bare, "rev-parse", "--verify", "refs/heads/pushed-"+tc.wantBranch)
-
-			entries, err := os.ReadDir(sandboxRoot)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			if len(entries) != 0 {
-				t.Errorf("sandbox not destroyed: %v", entries)
-			}
+			checkEmptyDir(t, sandboxRoot)
 		})
+	}
+}
+
+// checkFakeClaudeSummary checks what fakeClaudeScript reported about the
+// clone it ran in: on wantBranch (at wantHead, if set), set up for git, and
+// with no token in .git/config.
+func checkFakeClaudeSummary(t *testing.T, summary, wantBranch, wantHead string) {
+	t.Helper()
+
+	for _, want := range []string{
+		"dir=repo ",
+		"branch=" + wantBranch + " ",
+		"home=ok",
+		"base=ok",
+		"cred=[]", // a file:// URL gets no credential helper
+		"push=ok",
+		"author=claude-bot/claude-bot@noreply.localhost ",
+	} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("summary %q missing %q", summary, want)
+		}
+	}
+
+	if wantHead != "" && !strings.Contains(summary, "head="+wantHead) {
+		t.Errorf("summary %q not at MR head %s", summary, wantHead)
+	}
+
+	if strings.Contains(summary, "LEAK") {
+		t.Error("token written to .git/config")
+	}
+}
+
+// checkEmptyDir checks that dir holds nothing: every sandbox in it was
+// destroyed.
+func checkEmptyDir(t *testing.T, dir string) {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(entries) != 0 {
+		t.Errorf("sandbox not destroyed: %v", entries)
 	}
 }
 

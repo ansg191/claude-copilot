@@ -314,9 +314,16 @@ func TestSubmitMessageConcurrent(t *testing.T) {
 	if got := queryInt(t, s, "SELECT count(*) FROM job_messages"); got != n {
 		t.Errorf("messages = %d; want %d", got, n)
 	}
+}
 
-	// The same deliveryID submitted concurrently is stored once.
+// The same deliveryID submitted concurrently is stored once.
+func TestSubmitMessageConcurrentSameDelivery(t *testing.T) {
+	s := openTestStore(t)
+
+	const n = 20
+
 	var (
+		wg    sync.WaitGroup
 		mu    sync.Mutex
 		fresh int
 	)

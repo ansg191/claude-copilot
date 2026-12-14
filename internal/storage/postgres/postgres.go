@@ -176,112 +176,24 @@ func (s *Store) submitMessageTx(ctx context.Context, j *job.Job, m *job.Message,
 		res = storage.SubmitResult{}
 		expiredID = 0
 
-		if did.Valid {
-			exists, err := q.DeliveryExists(ctx, did)
-			if err != nil {
-				return fmt.Errorf("delivery exists: %w", err)
-			}
-
-			if exists {
-				res.Duplicate = true
-				return nil
-			}
-		}
-
-		lockParams := sqlcdb.LockActiveJobParams{
-			ProjectID:  j.Target.ProjectID,
-			TargetKind: kind,
-			TargetIid:  j.Target.IID,
-			Author:     m.Author,
-		}
-		active, err := q.LockActiveJob(ctx, lockParams)
-
-		found := err == nil
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("lock active job: %w", err)
-		}
-
-		if found && active.Status == string(job.StatusRunning) {
-			expired, err := s.expireJob(ctx, q, active.ID)
-			if err != nil {
-				return err
-			}
-
-			if expired {
-				expiredID = active.ID
-			}
-			// A replacement, if any, is picked up by the insert/lock below.
-			found = !expired
-		}
-
-		if found {
-			res.JobID = active.ID
-		} else {
-			id, err := q.InsertActiveJob(ctx, sqlcdb.InsertActiveJobParams{
-				ProjectID:    j.Target.ProjectID,
-				TargetKind:   kind,
-				TargetIid:    j.Target.IID,
-				Author:       m.Author,
-				ProjectPath:  j.ProjectPath,
-				CloneUrl:     j.CloneURL,
-				Ref:          j.Ref,
-				SourceBranch: j.SourceBranch,
-				TargetBranch: j.TargetBranch,
-				FromFork:     j.FromFork,
-			})
-
-			switch {
-			case err == nil:
-				res.JobID, res.CreatedJob = id, true
-			case errors.Is(err, pgx.ErrNoRows):
-				// A concurrent creator won. Its job may be running with a
-				// stale lease; we append anyway, and the next ClaimJob sweep
-				// moves the undelivered message to a replacement.
-				active, err := q.LockActiveJob(ctx, lockParams)
-				if errors.Is(err, pgx.ErrNoRows) {
-					return errRetry
-				}
-
-				if err != nil {
-					return fmt.Errorf("lock active job: %w", err)
-				}
-
-				res.JobID = active.ID
-			default:
-				return fmt.Errorf("insert active job: %w", err)
-			}
-		}
-
-		// A nil DiffLine is stored as four NULLs.
-		var diff job.DiffLine
-		if m.DiffLine != nil {
-			diff = *m.DiffLine
-		}
-
-		n, err := q.InsertMessage(ctx, sqlcdb.InsertMessageParams{
-			JobID:        res.JobID,
-			DeliveryID:   did,
-			Reason:       string(m.Reason),
-			Author:       m.Author,
-			Body:         m.Body,
-			NoteID:       m.NoteID,
-			DiscussionID: m.DiscussionID,
-			DiffOldPath:  makeText(diff.OldPath),
-			DiffOldLine:  makeInt8(diff.OldLine),
-			DiffNewPath:  makeText(diff.NewPath),
-			DiffNewLine:  makeInt8(diff.NewLine),
-		})
+		delivered, err := isDelivered(ctx, q, did)
 		if err != nil {
-			return fmt.Errorf("insert message: %w", err)
+			return err
 		}
 
-		if n == 0 {
-			// A concurrent submit stored the same deliveryID first: undo any
-			// job created above.
-			return errDuplicate
+		if delivered {
+			res.Duplicate = true
+			return nil
 		}
 
-		return nil
+		active, err := s.findOrCreateJob(ctx, q, j, m.Author, kind)
+		if err != nil {
+			return err
+		}
+
+		res.JobID, res.CreatedJob, expiredID = active.id, active.created, active.expiredID
+
+		return insertMessage(ctx, q, active.id, did, m)
 	})
 
 	if errors.Is(err, errDuplicate) {
@@ -297,6 +209,159 @@ func (s *Store) submitMessageTx(ctx context.Context, j *job.Job, m *job.Message,
 	}
 
 	return res, nil
+}
+
+// isDelivered reports whether a message with deliveryID is already stored.
+// A message without a deliveryID never is.
+func isDelivered(ctx context.Context, q *sqlcdb.Queries, deliveryID pgtype.Text) (bool, error) {
+	if !deliveryID.Valid {
+		return false, nil
+	}
+
+	exists, err := q.DeliveryExists(ctx, deliveryID)
+	if err != nil {
+		return false, fmt.Errorf("delivery exists: %w", err)
+	}
+
+	return exists, nil
+}
+
+// activeJob is the job a submitted message goes to.
+type activeJob struct {
+	id        int64
+	created   bool  // the job was created for this message
+	expiredID int64 // a running job whose lease ran out, expired on the way; 0 if none
+}
+
+// findOrCreateJob locks the active job of j's target and author, or creates
+// one if there is none. A running job whose lease ran out is expired first.
+func (s *Store) findOrCreateJob(ctx context.Context, q *sqlcdb.Queries, j *job.Job, author, kind string) (activeJob, error) {
+	lockParams := sqlcdb.LockActiveJobParams{
+		ProjectID:  j.Target.ProjectID,
+		TargetKind: kind,
+		TargetIid:  j.Target.IID,
+		Author:     author,
+	}
+
+	found, err := s.lockLiveJob(ctx, q, lockParams)
+	if err != nil {
+		return activeJob{}, err
+	}
+
+	if found.id != 0 {
+		return found, nil
+	}
+
+	created, err := createJob(ctx, q, j, lockParams)
+	if err != nil {
+		return activeJob{}, err
+	}
+
+	created.expiredID = found.expiredID
+
+	return created, nil
+}
+
+// lockLiveJob locks the active job that lockParams names. If it is running
+// with a lease that ran out, it is expired, and the result has no id but
+// the expired job's expiredID. The result is empty when there is no job.
+func (s *Store) lockLiveJob(ctx context.Context, q *sqlcdb.Queries, lockParams sqlcdb.LockActiveJobParams) (activeJob, error) {
+	active, err := q.LockActiveJob(ctx, lockParams)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return activeJob{}, nil
+	}
+
+	if err != nil {
+		return activeJob{}, fmt.Errorf("lock active job: %w", err)
+	}
+
+	if active.Status != string(job.StatusRunning) {
+		return activeJob{id: active.ID}, nil
+	}
+
+	expired, err := s.expireJob(ctx, q, active.ID)
+	if err != nil {
+		return activeJob{}, err
+	}
+
+	if expired {
+		// A replacement, if any, is picked up by createJob.
+		return activeJob{expiredID: active.ID}, nil
+	}
+
+	return activeJob{id: active.ID}, nil
+}
+
+// createJob creates the active job of j's target and lockParams' author. If
+// a concurrent submit created it first, createJob locks that one instead.
+func createJob(ctx context.Context, q *sqlcdb.Queries, j *job.Job, lockParams sqlcdb.LockActiveJobParams) (activeJob, error) {
+	id, err := q.InsertActiveJob(ctx, sqlcdb.InsertActiveJobParams{
+		ProjectID:    lockParams.ProjectID,
+		TargetKind:   lockParams.TargetKind,
+		TargetIid:    lockParams.TargetIid,
+		Author:       lockParams.Author,
+		ProjectPath:  j.ProjectPath,
+		CloneUrl:     j.CloneURL,
+		Ref:          j.Ref,
+		SourceBranch: j.SourceBranch,
+		TargetBranch: j.TargetBranch,
+		FromFork:     j.FromFork,
+	})
+	if err == nil {
+		return activeJob{id: id, created: true}, nil
+	}
+
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return activeJob{}, fmt.Errorf("insert active job: %w", err)
+	}
+
+	// A concurrent creator won. Its job may be running with a stale lease;
+	// we append anyway, and the next ClaimJob sweep moves the undelivered
+	// message to a replacement.
+	active, err := q.LockActiveJob(ctx, lockParams)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return activeJob{}, errRetry
+	}
+
+	if err != nil {
+		return activeJob{}, fmt.Errorf("lock active job: %w", err)
+	}
+
+	return activeJob{id: active.ID}, nil
+}
+
+// insertMessage stores m in the job jobID. It returns errDuplicate if a
+// concurrent submit stored the same deliveryID first.
+func insertMessage(ctx context.Context, q *sqlcdb.Queries, jobID int64, deliveryID pgtype.Text, m *job.Message) error {
+	// A nil DiffLine is stored as four NULLs.
+	var diff job.DiffLine
+	if m.DiffLine != nil {
+		diff = *m.DiffLine
+	}
+
+	n, err := q.InsertMessage(ctx, sqlcdb.InsertMessageParams{
+		JobID:        jobID,
+		DeliveryID:   deliveryID,
+		Reason:       string(m.Reason),
+		Author:       m.Author,
+		Body:         m.Body,
+		NoteID:       m.NoteID,
+		DiscussionID: m.DiscussionID,
+		DiffOldPath:  makeText(diff.OldPath),
+		DiffOldLine:  makeInt8(diff.OldLine),
+		DiffNewPath:  makeText(diff.NewPath),
+		DiffNewLine:  makeInt8(diff.NewLine),
+	})
+	if err != nil {
+		return fmt.Errorf("insert message: %w", err)
+	}
+
+	if n == 0 {
+		// The caller's transaction rolls back, undoing any job it created.
+		return errDuplicate
+	}
+
+	return nil
 }
 
 // logExpiredJob logs that the job with the given ID was expired: its worker
@@ -317,22 +382,11 @@ func (s *Store) ClaimJob(ctx context.Context) (job.Job, error) {
 	)
 
 	err := s.runTx(ctx, func(q *sqlcdb.Queries) error {
-		expired = nil
+		var err error
 
-		stale, err := q.ListStaleJobs(ctx, s.leaseTimeout)
+		expired, err = s.expireStaleJobs(ctx, q)
 		if err != nil {
-			return fmt.Errorf("list stale jobs: %w", err)
-		}
-
-		for _, id := range stale {
-			ok, err := s.expireJob(ctx, q, id)
-			if err != nil {
-				return err
-			}
-
-			if ok {
-				expired = append(expired, id)
-			}
+			return err
 		}
 
 		row, err = q.ClaimJob(ctx)
@@ -377,6 +431,30 @@ func (s *Store) ClaimJob(ctx context.Context) (job.Job, error) {
 	return j, nil
 }
 
+// expireStaleJobs expires every running job whose lease ran out, and
+// returns the ones it expired.
+func (s *Store) expireStaleJobs(ctx context.Context, q *sqlcdb.Queries) ([]int64, error) {
+	stale, err := q.ListStaleJobs(ctx, s.leaseTimeout)
+	if err != nil {
+		return nil, fmt.Errorf("list stale jobs: %w", err)
+	}
+
+	var expired []int64
+
+	for _, id := range stale {
+		ok, err := s.expireJob(ctx, q, id)
+		if err != nil {
+			return nil, err
+		}
+
+		if ok {
+			expired = append(expired, id)
+		}
+	}
+
+	return expired, nil
+}
+
 // Heartbeat runs the sqlc Heartbeat query; 0 rows means ErrLeaseLost.
 func (s *Store) Heartbeat(ctx context.Context, jobID int64) error {
 	n, err := s.q.Heartbeat(ctx, jobID)
@@ -399,12 +477,8 @@ func (s *Store) NextMessages(ctx context.Context, jobID int64) ([]job.Message, e
 	err := s.runTx(ctx, func(q *sqlcdb.Queries) error {
 		msgs = nil
 
-		if _, err := q.LockRunningJob(ctx, jobID); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return storage.ErrLeaseLost
-			}
-
-			return fmt.Errorf("lock running job: %w", err)
+		if err := lockRunningJob(ctx, q, jobID); err != nil {
+			return err
 		}
 
 		rows, err := q.TakeUndelivered(ctx, jobID)
@@ -421,18 +495,7 @@ func (s *Store) NextMessages(ctx context.Context, jobID int64) ([]job.Message, e
 			return nil
 		}
 
-		for i := range rows {
-			r := &rows[i]
-			msgs = append(msgs, job.Message{
-				ID:           r.ID,
-				Reason:       job.Reason(r.Reason),
-				Author:       r.Author,
-				Body:         r.Body,
-				NoteID:       r.NoteID,
-				DiscussionID: r.DiscussionID,
-				DiffLine:     readDiffLine(r),
-			})
-		}
+		msgs = makeMessages(rows)
 
 		return nil
 	})
@@ -450,6 +513,41 @@ func (s *Store) NextMessages(ctx context.Context, jobID int64) ([]job.Message, e
 	}
 
 	return msgs, nil
+}
+
+// lockRunningJob locks the job jobID. It returns storage.ErrLeaseLost if the
+// job is no longer running.
+func lockRunningJob(ctx context.Context, q *sqlcdb.Queries, jobID int64) error {
+	_, err := q.LockRunningJob(ctx, jobID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return storage.ErrLeaseLost
+	}
+
+	if err != nil {
+		return fmt.Errorf("lock running job: %w", err)
+	}
+
+	return nil
+}
+
+// makeMessages converts message rows to job.Messages.
+func makeMessages(rows []sqlcdb.TakeUndeliveredRow) []job.Message {
+	msgs := make([]job.Message, 0, len(rows))
+
+	for i := range rows {
+		r := &rows[i]
+		msgs = append(msgs, job.Message{
+			ID:           r.ID,
+			Reason:       job.Reason(r.Reason),
+			Author:       r.Author,
+			Body:         r.Body,
+			NoteID:       r.NoteID,
+			DiscussionID: r.DiscussionID,
+			DiffLine:     readDiffLine(r),
+		})
+	}
+
+	return msgs
 }
 
 // readDiffLine returns a message row's DiffLine, or nil if the message is not

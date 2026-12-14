@@ -138,24 +138,7 @@ func loadImage(ctx context.Context, path string) error {
 // a stack that does not start counts as every test failing. After a failure
 // it prints the bot's logs first.
 func runTests(ctx context.Context, selected []tests.Test, parallel int, keep bool) (numFailed int) {
-	defer func() {
-		if numFailed > 0 {
-			if err := stack.PrintBotLogs(context.Background()); err != nil {
-				slog.Error("print the bot's logs", "err", err)
-			}
-		}
-
-		if keep {
-			slog.Info("the stack is still running; remove it with docker compose down",
-				"command", "docker compose --project-name "+stack.ComposeProject+" down --volumes")
-
-			return
-		}
-		// Remove the stack even after Ctrl-C, which cancels ctx.
-		if err := stack.Stop(context.Background()); err != nil {
-			slog.Error("remove the stack", "err", err)
-		}
-	}()
+	defer func() { cleanUpStack(numFailed, keep) }()
 
 	// Jobs keep running after the test that started them passes, so the bot
 	// gets twice as many workers as tests run at once.
@@ -202,6 +185,29 @@ func runTests(ctx context.Context, selected []tests.Test, parallel int, keep boo
 	wg.Wait()
 
 	return int(failed.Load())
+}
+
+// cleanUpStack runs after the tests: it prints the bot's logs if any of the
+// numFailed tests failed, then removes the stack unless keep is set.
+func cleanUpStack(numFailed int, keep bool) {
+	// These use context.Background so they still run after Ctrl-C, which
+	// cancels the tests' ctx.
+	if numFailed > 0 {
+		if err := stack.PrintBotLogs(context.Background()); err != nil {
+			slog.Error("print the bot's logs", "err", err)
+		}
+	}
+
+	if keep {
+		slog.Info("the stack is still running; remove it with docker compose down",
+			"command", "docker compose --project-name "+stack.ComposeProject+" down --volumes")
+
+		return
+	}
+
+	if err := stack.Stop(context.Background()); err != nil {
+		slog.Error("remove the stack", "err", err)
+	}
 }
 
 // runTest runs t, logs the result, and reports whether t passed.

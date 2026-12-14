@@ -55,84 +55,111 @@ func DetectJob(event any, botUsername string) (job.Job, job.Message, bool) {
 
 	switch e := event.(type) {
 	case *gitlab.IssueCommentEvent:
-		if e.User == nil || isBot(e.User.Username, botUsername) || e.ObjectAttributes.System || !isNewNote(e.ObjectAttributes.Action) {
-			return job.Job{}, job.Message{}, false
-		}
-
-		if !matchMention(e.ObjectAttributes.Note, botUsername) {
-			return job.Job{}, job.Message{}, false
-		}
-
-		body := strings.TrimSpace(e.ObjectAttributes.Note)
-
-		return buildIssueJob(e.ProjectID, e.Issue.IID, e.Project.PathWithNamespace, e.Project.DefaultBranch),
-			buildMentionMessage(e.User.Username, body, e.ObjectAttributes.ID, e.ObjectAttributes.DiscussionID),
-			true
-
+		return detectIssueMention(e, botUsername)
 	case *gitlab.MergeCommentEvent:
-		if e.User == nil || isBot(e.User.Username, botUsername) || e.ObjectAttributes.System || !isNewNote(e.ObjectAttributes.Action) {
-			return job.Job{}, job.Message{}, false
-		}
-
-		if !matchMention(e.ObjectAttributes.Note, botUsername) {
-			return job.Job{}, job.Message{}, false
-		}
-
-		body := strings.TrimSpace(e.ObjectAttributes.Note)
-		mr := e.MergeRequest
-		msg := buildMentionMessage(e.User.Username, body, e.ObjectAttributes.ID, e.ObjectAttributes.DiscussionID)
-		msg.DiffLine = makeDiffLine(e.ObjectAttributes.Position)
-		j := buildMergeRequestJob(e.ProjectID, mr.IID, e.Project.PathWithNamespace, mr.SourceBranch, mr.TargetBranch)
-		j.FromFork = isFork(mr.SourceProjectID, mr.TargetProjectID)
-
-		return j,
-			msg,
-			true
-
+		return detectMergeRequestMention(e, botUsername)
 	case *gitlab.IssueEvent:
-		if e.User == nil || isBot(e.User.Username, botUsername) {
-			return job.Job{}, job.Message{}, false
-		}
-
-		if e.ObjectAttributes.Action == "open" {
-			if e.Assignees == nil || !containsUserValue(*e.Assignees, botUsername) {
-				return job.Job{}, job.Message{}, false
-			}
-		} else if ch := e.Changes.Assignees; !containsUser(ch.Current, botUsername) || containsUser(ch.Previous, botUsername) {
-			return job.Job{}, job.Message{}, false
-		}
-
-		return buildIssueJob(e.Project.ID, e.ObjectAttributes.IID, e.Project.PathWithNamespace, e.Project.DefaultBranch),
-			job.Message{Reason: job.ReasonAssigned, Author: e.User.Username},
-			true
-
+		return detectIssueAssignment(e, botUsername)
 	case *gitlab.MergeEvent:
-		if e.User == nil || isBot(e.User.Username, botUsername) {
-			return job.Job{}, job.Message{}, false
-		}
-
-		oa := e.ObjectAttributes
-		if oa.State != "opened" {
-			return job.Job{}, job.Message{}, false
-		}
-
-		if oa.Action == "open" {
-			if !containsReviewer(e.Reviewers, botUsername) {
-				return job.Job{}, job.Message{}, false
-			}
-		} else if ch := e.Changes.Reviewers; !containsReviewer(ch.Current, botUsername) || containsReviewer(ch.Previous, botUsername) {
-			return job.Job{}, job.Message{}, false
-		}
-
-		j := buildMergeRequestJob(e.Project.ID, oa.IID, e.Project.PathWithNamespace, oa.SourceBranch, oa.TargetBranch)
-		j.FromFork = isFork(oa.SourceProjectID, oa.TargetProjectID)
-
-		return j,
-			job.Message{Reason: job.ReasonReviewRequested, Author: e.User.Username},
-			true
+		return detectReviewRequest(e, botUsername)
 	}
 
 	return job.Job{}, job.Message{}, false
+}
+
+// detectIssueMention is DetectJob for a note on an issue.
+func detectIssueMention(e *gitlab.IssueCommentEvent, botUsername string) (job.Job, job.Message, bool) {
+	if e.User == nil || isBot(e.User.Username, botUsername) || e.ObjectAttributes.System || !isNewNote(e.ObjectAttributes.Action) {
+		return job.Job{}, job.Message{}, false
+	}
+
+	if !matchMention(e.ObjectAttributes.Note, botUsername) {
+		return job.Job{}, job.Message{}, false
+	}
+
+	body := strings.TrimSpace(e.ObjectAttributes.Note)
+
+	return buildIssueJob(e.ProjectID, e.Issue.IID, e.Project.PathWithNamespace, e.Project.DefaultBranch),
+		buildMentionMessage(e.User.Username, body, e.ObjectAttributes.ID, e.ObjectAttributes.DiscussionID),
+		true
+}
+
+// detectMergeRequestMention is DetectJob for a note on an MR.
+func detectMergeRequestMention(e *gitlab.MergeCommentEvent, botUsername string) (job.Job, job.Message, bool) {
+	if e.User == nil || isBot(e.User.Username, botUsername) || e.ObjectAttributes.System || !isNewNote(e.ObjectAttributes.Action) {
+		return job.Job{}, job.Message{}, false
+	}
+
+	if !matchMention(e.ObjectAttributes.Note, botUsername) {
+		return job.Job{}, job.Message{}, false
+	}
+
+	body := strings.TrimSpace(e.ObjectAttributes.Note)
+	mr := e.MergeRequest
+	msg := buildMentionMessage(e.User.Username, body, e.ObjectAttributes.ID, e.ObjectAttributes.DiscussionID)
+	msg.DiffLine = makeDiffLine(e.ObjectAttributes.Position)
+	j := buildMergeRequestJob(e.ProjectID, mr.IID, e.Project.PathWithNamespace, mr.SourceBranch, mr.TargetBranch)
+	j.FromFork = isFork(mr.SourceProjectID, mr.TargetProjectID)
+
+	return j, msg, true
+}
+
+// detectIssueAssignment is DetectJob for an issue event.
+func detectIssueAssignment(e *gitlab.IssueEvent, botUsername string) (job.Job, job.Message, bool) {
+	if e.User == nil || isBot(e.User.Username, botUsername) {
+		return job.Job{}, job.Message{}, false
+	}
+
+	if !isNewlyAssigned(e, botUsername) {
+		return job.Job{}, job.Message{}, false
+	}
+
+	return buildIssueJob(e.Project.ID, e.ObjectAttributes.IID, e.Project.PathWithNamespace, e.Project.DefaultBranch),
+		job.Message{Reason: job.ReasonAssigned, Author: e.User.Username},
+		true
+}
+
+// isNewlyAssigned reports whether the issue event assigns the bot. An
+// opened issue has no changes, so its assignees are checked instead.
+func isNewlyAssigned(e *gitlab.IssueEvent, botUsername string) bool {
+	if e.ObjectAttributes.Action == "open" {
+		return e.Assignees != nil && containsUserValue(*e.Assignees, botUsername)
+	}
+
+	ch := e.Changes.Assignees
+
+	return containsUser(ch.Current, botUsername) && !containsUser(ch.Previous, botUsername)
+}
+
+// detectReviewRequest is DetectJob for an MR event.
+func detectReviewRequest(e *gitlab.MergeEvent, botUsername string) (job.Job, job.Message, bool) {
+	if e.User == nil || isBot(e.User.Username, botUsername) {
+		return job.Job{}, job.Message{}, false
+	}
+
+	oa := e.ObjectAttributes
+	if oa.State != "opened" || !isNewReviewer(e, botUsername) {
+		return job.Job{}, job.Message{}, false
+	}
+
+	j := buildMergeRequestJob(e.Project.ID, oa.IID, e.Project.PathWithNamespace, oa.SourceBranch, oa.TargetBranch)
+	j.FromFork = isFork(oa.SourceProjectID, oa.TargetProjectID)
+
+	return j,
+		job.Message{Reason: job.ReasonReviewRequested, Author: e.User.Username},
+		true
+}
+
+// isNewReviewer reports whether the MR event asks the bot for a review. An
+// opened MR has no changes, so its reviewers are checked instead.
+func isNewReviewer(e *gitlab.MergeEvent, botUsername string) bool {
+	if e.ObjectAttributes.Action == "open" {
+		return containsReviewer(e.Reviewers, botUsername)
+	}
+
+	ch := e.Changes.Reviewers
+
+	return containsReviewer(ch.Current, botUsername) && !containsReviewer(ch.Previous, botUsername)
 }
 
 // isNewNote reports whether a note event is a creation. GitLab sends a fresh
@@ -368,32 +395,9 @@ func maskInlineCode(line string) string {
 			continue
 		}
 
-		n := 0
-		for i+n < len(b) && b[i+n] == '`' {
-			n++
-		}
+		n := countBackticks(b, i)
 
-		closeAt := -1
-
-		for k := i + n; k < len(b); {
-			if b[k] != '`' {
-				k++
-				continue
-			}
-
-			m := 0
-			for k+m < len(b) && b[k+m] == '`' {
-				m++
-			}
-
-			if m == n {
-				closeAt = k
-				break
-			}
-
-			k += m
-		}
-
+		closeAt := findClosingRun(b, i+n, n)
 		if closeAt < 0 {
 			i += n
 			continue
@@ -407,6 +411,36 @@ func maskInlineCode(line string) string {
 	}
 
 	return string(b)
+}
+
+// countBackticks returns the length of the backtick run starting at b[i].
+func countBackticks(b []byte, i int) int {
+	n := 0
+	for i+n < len(b) && b[i+n] == '`' {
+		n++
+	}
+
+	return n
+}
+
+// findClosingRun returns where the first backtick run of exactly n, at or
+// after from, starts, or -1 if there is none.
+func findClosingRun(b []byte, from, n int) int {
+	for k := from; k < len(b); {
+		if b[k] != '`' {
+			k++
+			continue
+		}
+
+		m := countBackticks(b, k)
+		if m == n {
+			return k
+		}
+
+		k += m
+	}
+
+	return -1
 }
 
 func blank(s string) string {

@@ -232,39 +232,19 @@ func (s *Session) decodeEvents(r io.Reader) {
 	br := bufio.NewReaderSize(r, 64<<10)
 	failed := false
 
-	fail := func(err error) {
-		failed = true
-
-		s.log.Warn("agent: killing Claude Code", "err", err)
-		s.mu.Lock()
-		s.failure = err
-		s.mu.Unlock()
-		_ = s.proc.Kill()
-		s.signal()
-	}
 	for {
 		line, tooLong, err := readLine(br, maxEventSize)
 		if tooLong && !failed {
-			fail(fmt.Errorf("agent: Claude Code printed a line over %d bytes", maxEventSize))
+			failed = true
+
+			s.fail(fmt.Errorf("agent: Claude Code printed a line over %d bytes", maxEventSize))
 		}
 
 		if !failed {
-			logEvent(s.log, line)
+			if lineErr := s.handleLine(line); lineErr != nil {
+				failed = true
 
-			if res, ok := parseResult(line); ok {
-				s.mu.Lock()
-
-				full := len(s.queue) >= maxQueuedResults
-				if !full {
-					s.queue = append(s.queue, res)
-				}
-				s.mu.Unlock()
-
-				if full {
-					fail(fmt.Errorf("agent: Claude Code printed over %d results nobody asked for", maxQueuedResults))
-				} else {
-					s.signal()
-				}
+				s.fail(lineErr)
 			}
 		}
 
@@ -278,6 +258,44 @@ func (s *Session) decodeEvents(r io.Reader) {
 			return
 		}
 	}
+}
+
+// handleLine logs one line of output and queues it if it is a result. It
+// returns an error if the queue is already full.
+func (s *Session) handleLine(line []byte) error {
+	logEvent(s.log, line)
+
+	res, ok := parseResult(line)
+	if !ok {
+		return nil
+	}
+
+	s.mu.Lock()
+
+	full := len(s.queue) >= maxQueuedResults
+	if !full {
+		s.queue = append(s.queue, res)
+	}
+	s.mu.Unlock()
+
+	if full {
+		return fmt.Errorf("agent: Claude Code printed over %d results nobody asked for", maxQueuedResults)
+	}
+
+	s.signal()
+
+	return nil
+}
+
+// fail records err as the session's failure, kills the process and wakes
+// AwaitTurn to report it.
+func (s *Session) fail(err error) {
+	s.log.Warn("agent: killing Claude Code", "err", err)
+	s.mu.Lock()
+	s.failure = err
+	s.mu.Unlock()
+	_ = s.proc.Kill()
+	s.signal()
 }
 
 // readLine reads one line from br, newline included. A line longer than

@@ -320,21 +320,9 @@ func (p *Provider) groupSecrets(ctx context.Context, secrets map[string]string) 
 		return groups, nil
 	}
 
-	owners := map[string]string{} // env var -> the profile that gets it
-
-	for _, id := range p.profiles {
-		profile, err := p.client.Providers().Profiles().Get(ctx, p.workspace, id)
-		if err != nil {
-			return nil, fmt.Errorf("get profile %s: %w", id, err)
-		}
-
-		for i := range profile.Credentials {
-			for _, envVar := range profile.Credentials[i].EnvVars {
-				if _, taken := owners[envVar]; !taken {
-					owners[envVar] = id
-				}
-			}
-		}
+	owners, err := p.findOwners(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	for envVar, value := range secrets {
@@ -351,6 +339,29 @@ func (p *Provider) groupSecrets(ctx context.Context, secrets map[string]string) 
 	}
 
 	return groups, nil
+}
+
+// findOwners maps each env var that p.profiles declare to the first
+// profile that declares it.
+func (p *Provider) findOwners(ctx context.Context) (map[string]string, error) {
+	owners := map[string]string{}
+
+	for _, id := range p.profiles {
+		profile, err := p.client.Providers().Profiles().Get(ctx, p.workspace, id)
+		if err != nil {
+			return nil, fmt.Errorf("get profile %s: %w", id, err)
+		}
+
+		for i := range profile.Credentials {
+			for _, envVar := range profile.Credentials[i].EnvVars {
+				if _, taken := owners[envVar]; !taken {
+					owners[envVar] = id
+				}
+			}
+		}
+	}
+
+	return owners, nil
 }
 
 // createSandbox creates the sandbox called name from the template, with

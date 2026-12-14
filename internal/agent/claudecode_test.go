@@ -182,6 +182,23 @@ func startSession(t *testing.T, ctx context.Context, fs *fakeSandbox, req *Reque
 	return s
 }
 
+// runOneTurn starts a session in fs, sends text and waits for the turn to
+// end, failing the test if any step fails.
+func runOneTurn(t *testing.T, fs *fakeSandbox, text string) *Session {
+	t.Helper()
+
+	s := startSession(t, t.Context(), fs, &Request{})
+	if err := s.Send(t.Context(), text); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+
+	if _, err := awaitTurn(t, s); err != nil {
+		t.Fatalf("AwaitTurn: %v", err)
+	}
+
+	return s
+}
+
 func awaitTurn(t *testing.T, s *Session) (Result, error) {
 	t.Helper()
 
@@ -565,15 +582,7 @@ func TestCloseExitStatus(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fs := &fakeSandbox{respond: makeEchoResponder(), exitCode: tt.exitCode, stderr: "bye"}
-
-			s := startSession(t, t.Context(), fs, &Request{})
-			if err := s.Send(t.Context(), "hi"); err != nil {
-				t.Fatalf("Send: %v", err)
-			}
-
-			if _, err := awaitTurn(t, s); err != nil {
-				t.Fatalf("AwaitTurn: %v", err)
-			}
+			s := runOneTurn(t, fs, "hi")
 
 			err := s.Close(t.Context())
 			if tt.wantErr == "" {
@@ -718,15 +727,7 @@ func TestSendStripsLeadingSlashes(t *testing.T) {
 		t.Run(tt.text, func(t *testing.T) {
 			fs := &fakeSandbox{respond: makeEchoResponder()}
 
-			s := startSession(t, t.Context(), fs, &Request{})
-			if err := s.Send(t.Context(), tt.text); err != nil {
-				t.Fatalf("Send: %v", err)
-			}
-
-			if _, err := awaitTurn(t, s); err != nil {
-				t.Fatalf("AwaitTurn: %v", err)
-			}
-
+			s := runOneTurn(t, fs, tt.text)
 			if err := s.Close(t.Context()); err != nil {
 				t.Fatalf("Close: %v", err)
 			}

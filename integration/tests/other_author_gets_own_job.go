@@ -64,6 +64,21 @@ func otherAuthorGetsOwnJob(ctx context.Context, s *stack.Stack) error {
 		return err
 	}
 
+	jobs, err := waitForJobsOneAtATime(ctx, s, project, 2)
+	if err != nil {
+		return err
+	}
+
+	if jobs[0].Author != alice.Username || jobs[1].Author != bob.Username {
+		return fmt.Errorf("want a job for %s, then one for %s, got %+v", alice.Username, bob.Username, jobs)
+	}
+
+	return nil
+}
+
+// waitForJobsOneAtATime waits until project has n jobs and all have ended,
+// and fails if two of them were seen running at the same time.
+func waitForJobsOneAtATime(ctx context.Context, s *stack.Stack, project *gitlab.Project, n int) ([]stack.Job, error) {
 	var (
 		bothRan bool
 		jobs    []stack.Job
@@ -91,21 +106,17 @@ func otherAuthorGetsOwnJob(ctx context.Context, s *stack.Stack) error {
 			bothRan = true
 		}
 
-		return len(jobs) == 2 && ended == 2
+		return len(jobs) == n && ended == n
 	}
 
-	err = stack.WaitFor(ctx, "both jobs to end", haveEnded)
+	err := stack.WaitFor(ctx, fmt.Sprintf("%d jobs to end", n), haveEnded)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	if bothRan {
-		return fmt.Errorf("two jobs ran on the same issue at once: %+v", jobs)
+		return nil, fmt.Errorf("two jobs ran on the same issue at once: %+v", jobs)
 	}
 
-	if jobs[0].Author != alice.Username || jobs[1].Author != bob.Username {
-		return fmt.Errorf("want a job for %s, then one for %s, got %+v", alice.Username, bob.Username, jobs)
-	}
-
-	return nil
+	return jobs, nil
 }
