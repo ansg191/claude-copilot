@@ -129,9 +129,13 @@ WHERE claude_token_sha256 = $1
   AND heartbeat_at >= now() - sqlc.arg(lease_timeout)::interval;
 
 -- name: LockProjectWebhook :exec
--- Held until the transaction ends. The key is the project ID; goose's own
--- migration lock uses a key far above any project ID.
-SELECT pg_advisory_xact_lock(sqlc.arg(project_id)::bigint);
+-- Held by the connection until UnlockProjectWebhook, or until the connection
+-- closes. The key is the project ID; goose's own migration lock uses a key
+-- far above any project ID.
+SELECT pg_advisory_lock(sqlc.arg(project_id)::bigint);
+
+-- name: UnlockProjectWebhook :exec
+SELECT pg_advisory_unlock(sqlc.arg(project_id)::bigint);
 
 -- name: FindWebhookToken :one
 SELECT signing_token FROM project_webhooks WHERE project_id = $1;

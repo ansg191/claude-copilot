@@ -22,9 +22,14 @@ type Reconciler interface {
 	ReconcileGroup(ctx context.Context, groupID int64) error
 }
 
-// groupReconcileTimeout is how long reconciling a group's projects may
-// take. GitLab may stop waiting for the response sooner; the work goes on.
-const groupReconcileTimeout = 10 * time.Minute
+// GitLab stops waiting for a system hook's response after about 10
+// seconds, which cancels the request's context. Reconciling goes on past
+// that, until these timeouts, so a slow GitLab or database does not leave a
+// project half done. GitLab does not send the event again.
+const (
+	projectReconcileTimeout = time.Minute
+	groupReconcileTimeout   = 10 * time.Minute // a group can have many projects
+)
 
 // SystemHandler is the http.Handler for GitLab's system hook. When the bot
 // joins or leaves a project or group, or a project is created, moved or
@@ -94,7 +99,7 @@ func (h *SystemHandler) reconcile(ctx context.Context, event any) error {
 			return nil
 		}
 		log.Info("system hook: bot's project membership changed", "event_name", e.EventName, "project", e.ProjectID)
-		return h.reconciler.ReconcileProject(ctx, e.ProjectID)
+		return h.reconcileProject(ctx, e.ProjectID)
 
 	case *gitlab.UserGroupSystemEvent:
 		// The bot joined or left a group, or its role there changed.
@@ -102,8 +107,6 @@ func (h *SystemHandler) reconcile(ctx context.Context, event any) error {
 			return nil
 		}
 		log.Info("system hook: bot's group membership changed", "event_name", e.EventName, "group", e.GroupID)
-		// A group can have many projects. Go on even after GitLab stops
-		// waiting for the response, which cancels the request's context.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), groupReconcileTimeout)
 		defer cancel()
 		return h.reconciler.ReconcileGroup(ctx, e.GroupID)
@@ -114,10 +117,18 @@ func (h *SystemHandler) reconcile(ctx context.Context, event any) error {
 		switch e.EventName {
 		case "project_create", "project_transfer", "project_destroy":
 			log.Info("system hook: project changed", "event_name", e.EventName, "project", e.ProjectID)
-			return h.reconciler.ReconcileProject(ctx, e.ProjectID)
+			return h.reconcileProject(ctx, e.ProjectID)
 		}
 	}
 	return nil
+}
+
+// reconcileProject reconciles project projectID's webhook, going on after
+// GitLab stops waiting for the response.
+func (h *SystemHandler) reconcileProject(ctx context.Context, projectID int64) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), projectReconcileTimeout)
+	defer cancel()
+	return h.reconciler.ReconcileProject(ctx, projectID)
 }
 
 // isRightToken reports whether token, from X-Gitlab-Token, matches the

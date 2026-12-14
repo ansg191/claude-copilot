@@ -20,7 +20,10 @@ type fakeReconciler struct {
 	err   error
 }
 
-func (f *fakeReconciler) ReconcileProject(_ context.Context, projectID int64) error {
+func (f *fakeReconciler) ReconcileProject(ctx context.Context, projectID int64) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	f.calls = append(f.calls, fmt.Sprintf("project %d", projectID))
 	return f.err
 }
@@ -111,16 +114,25 @@ func TestSystemHandlerReconcileError(t *testing.T) {
 	}
 }
 
-// TestSystemHandlerGroupOutlivesRequest checks that a group's projects are
-// reconciled even when GitLab has stopped waiting for the response.
-func TestSystemHandlerGroupOutlivesRequest(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/system-hook", strings.NewReader(groupEvent("user_add_to_group", testBot)))
-	r.Header.Set("X-Gitlab-Token", testSystemSecret)
-	reconciler := &fakeReconciler{}
-	NewSystemHandler(testSystemSecret, testBot, reconciler).ServeHTTP(httptest.NewRecorder(), r)
-	if want := []string{"group 9"}; !slices.Equal(reconciler.calls, want) {
-		t.Errorf("reconciled %q, want %q", reconciler.calls, want)
+// TestSystemHandlerOutlivesRequest checks that projects are reconciled even
+// when GitLab has stopped waiting for the response.
+func TestSystemHandlerOutlivesRequest(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want string
+	}{
+		{teamEvent("user_add_to_team", testBot), "project 5"},
+		{groupEvent("user_add_to_group", testBot), "group 9"},
+		{projectEvent("project_create"), "project 5"},
+	} {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/system-hook", strings.NewReader(tc.body))
+		r.Header.Set("X-Gitlab-Token", testSystemSecret)
+		reconciler := &fakeReconciler{}
+		NewSystemHandler(testSystemSecret, testBot, reconciler).ServeHTTP(httptest.NewRecorder(), r)
+		if want := []string{tc.want}; !slices.Equal(reconciler.calls, want) {
+			t.Errorf("%s: reconciled %q, want %q", tc.body, reconciler.calls, want)
+		}
 	}
 }

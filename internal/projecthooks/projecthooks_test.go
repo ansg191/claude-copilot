@@ -59,9 +59,9 @@ type fakeStore struct {
 	locked []int64
 }
 
-func (f *fakeStore) RunWithProjectLock(_ context.Context, projectID int64, fn func() error) error {
+func (f *fakeStore) RunWithProjectLock(_ context.Context, projectID int64, fn func(tokens storage.WebhookTokens) error) error {
 	f.locked = append(f.locked, projectID)
-	return fn()
+	return fn(f)
 }
 
 func (f *fakeStore) FindWebhookToken(_ context.Context, projectID int64) (string, error) {

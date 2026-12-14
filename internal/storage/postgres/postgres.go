@@ -510,24 +510,61 @@ func (s *Store) FindClaudeTokenJob(ctx context.Context, sha256 []byte) (jobID in
 	return jobID, true, nil
 }
 
+// unlockTimeout is how long RunWithProjectLock waits to release a lock.
+const unlockTimeout = 10 * time.Second
+
 // RunWithProjectLock runs fn while it holds the lock of projectID's
-// webhook, so two replicas never change one project's webhook at once. The
-// lock is a Postgres advisory lock held by a transaction; fn does its own
-// queries outside that transaction.
-func (s *Store) RunWithProjectLock(ctx context.Context, projectID int64, fn func() error) error {
-	return s.runTx(ctx, func(q *sqlcdb.Queries) error {
-		if err := q.LockProjectWebhook(ctx, projectID); err != nil {
-			return fmt.Errorf("postgres: lock webhook of project %d: %w", projectID, err)
-		}
-		return fn()
-	})
+// webhook, so two replicas never change one project's webhook at once.
+//
+// The lock is a Postgres advisory lock held by one connection, and fn's
+// tokens run their queries on that same connection. So each caller needs
+// one connection, never two: with every pool connection holding a lock,
+// queries that each needed a second connection would wait forever. Each
+// query commits on its own, as soon as it runs.
+func (s *Store) RunWithProjectLock(ctx context.Context, projectID int64, fn func(tokens storage.WebhookTokens) error) error {
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("postgres: lock webhook of project %d: get a connection: %w", projectID, err)
+	}
+	defer conn.Release()
+
+	q := sqlcdb.New(conn)
+	if err := q.LockProjectWebhook(ctx, projectID); err != nil {
+		return fmt.Errorf("postgres: lock webhook of project %d: %w", projectID, err)
+	}
+	defer unlockProjectWebhook(ctx, conn, q, projectID)
+
+	return fn(webhookTokens{q: q})
+}
+
+// unlockProjectWebhook releases projectID's lock, which conn holds. It
+// unlocks even after ctx is canceled. If it cannot, it closes conn, which
+// releases the lock too, so the pool never hands out a connection that
+// still holds it.
+func unlockProjectWebhook(ctx context.Context, conn *pgxpool.Conn, q *sqlcdb.Queries, projectID int64) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout)
+	defer cancel()
+
+	if err := q.UnlockProjectWebhook(ctx, projectID); err != nil {
+		logging.Get(ctx).Warn("postgres: unlock webhook: closing the connection instead", "project", projectID, "err", err)
+		_ = conn.Conn().Close(ctx)
+	}
 }
 
 // FindWebhookToken returns the signing token of projectID's webhook, or
 // storage.ErrNotFound if claude-copilot has not added a webhook to the
-// project.
+// project. To change tokens, use RunWithProjectLock.
 func (s *Store) FindWebhookToken(ctx context.Context, projectID int64) (string, error) {
-	token, err := s.q.FindWebhookToken(ctx, projectID)
+	return webhookTokens{q: s.q}.FindWebhookToken(ctx, projectID)
+}
+
+// webhookTokens is storage.WebhookTokens on the queries q.
+type webhookTokens struct {
+	q *sqlcdb.Queries
+}
+
+func (t webhookTokens) FindWebhookToken(ctx context.Context, projectID int64) (string, error) {
+	token, err := t.q.FindWebhookToken(ctx, projectID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", storage.ErrNotFound
 	}
@@ -537,20 +574,16 @@ func (s *Store) FindWebhookToken(ctx context.Context, projectID int64) (string, 
 	return token, nil
 }
 
-// SaveWebhookToken stores token as the signing token of projectID's
-// webhook, replacing any token stored before.
-func (s *Store) SaveWebhookToken(ctx context.Context, projectID int64, token string) error {
-	err := s.q.SaveWebhookToken(ctx, sqlcdb.SaveWebhookTokenParams{ProjectID: projectID, SigningToken: token})
+func (t webhookTokens) SaveWebhookToken(ctx context.Context, projectID int64, token string) error {
+	err := t.q.SaveWebhookToken(ctx, sqlcdb.SaveWebhookTokenParams{ProjectID: projectID, SigningToken: token})
 	if err != nil {
 		return fmt.Errorf("postgres: save webhook token of project %d: %w", projectID, err)
 	}
 	return nil
 }
 
-// DeleteWebhookToken forgets projectID's webhook token. It does nothing if
-// there is none.
-func (s *Store) DeleteWebhookToken(ctx context.Context, projectID int64) error {
-	if err := s.q.DeleteWebhookToken(ctx, projectID); err != nil {
+func (t webhookTokens) DeleteWebhookToken(ctx context.Context, projectID int64) error {
+	if err := t.q.DeleteWebhookToken(ctx, projectID); err != nil {
 		return fmt.Errorf("postgres: delete webhook token of project %d: %w", projectID, err)
 	}
 	return nil

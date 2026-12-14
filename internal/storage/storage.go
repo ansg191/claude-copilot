@@ -1,5 +1,5 @@
-// Package storage defines the persistence boundary for jobs and their
-// messages.
+// Package storage defines the persistence boundary for jobs, their
+// messages, and project webhook tokens.
 package storage
 
 import (
@@ -67,6 +67,19 @@ type Store interface {
 	// ErrLeaseLost), sets finished_at, and marks any undelivered messages
 	// delivered (consumed, never requeued).
 	FinishJob(ctx context.Context, id int64, o job.Outcome) error
+}
+
+// WebhookTokens reads and changes the signing tokens of the webhooks
+// claude-copilot added to projects.
+type WebhookTokens interface {
+	// FindWebhookToken returns projectID's token, or ErrNotFound.
+	FindWebhookToken(ctx context.Context, projectID int64) (string, error)
+	// SaveWebhookToken stores token as projectID's token, replacing any
+	// token stored before.
+	SaveWebhookToken(ctx context.Context, projectID int64, token string) error
+	// DeleteWebhookToken forgets projectID's token. It does nothing if there
+	// is none.
+	DeleteWebhookToken(ctx context.Context, projectID int64) error
 }
 
 // SubmitResult describes what SubmitMessage did.

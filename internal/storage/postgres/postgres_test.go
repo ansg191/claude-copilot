@@ -1031,7 +1031,10 @@ func TestWebhookTokens(t *testing.T) {
 		project int64
 		token   string
 	}{{5, "whsec_one"}, {6, "whsec_six"}, {5, "whsec_two"}} {
-		if err := s.SaveWebhookToken(ctx, save.project, save.token); err != nil {
+		err := s.RunWithProjectLock(ctx, save.project, func(tokens storage.WebhookTokens) error {
+			return tokens.SaveWebhookToken(ctx, save.project, save.token)
+		})
+		if err != nil {
 			t.Fatalf("SaveWebhookToken(%d): %v", save.project, err)
 		}
 	}
@@ -1045,7 +1048,10 @@ func TestWebhookTokens(t *testing.T) {
 	}
 
 	for range 2 { // deleting twice is fine
-		if err := s.DeleteWebhookToken(ctx, 5); err != nil {
+		err := s.RunWithProjectLock(ctx, 5, func(tokens storage.WebhookTokens) error {
+			return tokens.DeleteWebhookToken(ctx, 5)
+		})
+		if err != nil {
 			t.Fatalf("DeleteWebhookToken: %v", err)
 		}
 	}
@@ -1064,7 +1070,7 @@ func TestRunWithProjectLock(t *testing.T) {
 	release := make(chan struct{})
 	firstDone := make(chan error, 1)
 	go func() {
-		firstDone <- s.RunWithProjectLock(ctx, 5, func() error {
+		firstDone <- s.RunWithProjectLock(ctx, 5, func(storage.WebhookTokens) error {
 			close(inside)
 			<-release
 			return nil
@@ -1073,14 +1079,14 @@ func TestRunWithProjectLock(t *testing.T) {
 	<-inside
 
 	// Another project's lock is free.
-	if err := s.RunWithProjectLock(ctx, 6, func() error { return nil }); err != nil {
+	if err := s.RunWithProjectLock(ctx, 6, doNothing); err != nil {
 		t.Fatalf("RunWithProjectLock(6): %v", err)
 	}
 
 	// Project 5's lock waits for the first caller.
 	secondDone := make(chan error, 1)
 	go func() {
-		secondDone <- s.RunWithProjectLock(ctx, 5, func() error { return nil })
+		secondDone <- s.RunWithProjectLock(ctx, 5, doNothing)
 	}()
 	select {
 	case err := <-secondDone:
@@ -1097,7 +1103,80 @@ func TestRunWithProjectLock(t *testing.T) {
 	}
 
 	wantErr := errors.New("fn failed")
-	if err := s.RunWithProjectLock(ctx, 5, func() error { return wantErr }); !errors.Is(err, wantErr) {
+	err := s.RunWithProjectLock(ctx, 5, func(storage.WebhookTokens) error { return wantErr })
+	if !errors.Is(err, wantErr) {
 		t.Errorf("RunWithProjectLock returned %v, want fn's error", err)
 	}
+	if n := countProjectLocks(t, s, 5); n != 0 {
+		t.Errorf("after fn failed, %d connections hold project 5's lock, want 0", n)
+	}
+}
+
+// TestRunWithProjectLockNeedsOneConnection checks that as many callers as
+// the pool has connections can hold locks and use their tokens at once.
+// When the tokens needed a second connection, they waited forever.
+func TestRunWithProjectLockNeedsOneConnection(t *testing.T) {
+	s := openTestStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	callers := int(s.pool.Config().MaxConns)
+	var allInside sync.WaitGroup
+	allInside.Add(callers)
+	errs := make(chan error, callers)
+	for i := range callers {
+		projectID := int64(100 + i)
+		go func() {
+			errs <- s.RunWithProjectLock(ctx, projectID, func(tokens storage.WebhookTokens) error {
+				// Wait until every connection holds a lock.
+				allInside.Done()
+				allInside.Wait()
+				if err := tokens.SaveWebhookToken(ctx, projectID, "whsec_x"); err != nil {
+					return err
+				}
+				_, err := tokens.FindWebhookToken(ctx, projectID)
+				return err
+			})
+		}()
+	}
+	for range callers {
+		if err := <-errs; err != nil {
+			t.Fatalf("RunWithProjectLock: %v", err)
+		}
+	}
+}
+
+// TestRunWithProjectLockCanceled checks that the lock is released when the
+// caller's context is canceled while it holds the lock, so the connection
+// goes back to the pool without it.
+func TestRunWithProjectLockCanceled(t *testing.T) {
+	s := openTestStore(t)
+	ctx, cancel := context.WithCancel(context.Background())
+
+	err := s.RunWithProjectLock(ctx, 5, func(storage.WebhookTokens) error {
+		cancel()
+		return ctx.Err()
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("RunWithProjectLock returned %v, want context.Canceled", err)
+	}
+	if n := countProjectLocks(t, s, 5); n != 0 {
+		t.Errorf("after cancel, %d connections hold project 5's lock, want 0", n)
+	}
+}
+
+// doNothing is a RunWithProjectLock fn that does nothing.
+func doNothing(storage.WebhookTokens) error { return nil }
+
+// countProjectLocks returns how many connections to s's database hold
+// projectID's webhook lock.
+func countProjectLocks(t *testing.T, s *Store, projectID int64) int64 {
+	t.Helper()
+	// A bigint advisory lock key is split into classid (high 32 bits) and
+	// objid (low 32 bits); objsubid 1 marks a bigint key.
+	return queryInt(t, s, `
+		SELECT count(*) FROM pg_locks
+		WHERE locktype = 'advisory' AND granted AND objsubid = 1
+		  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+		  AND classid = 0 AND objid = $1`, projectID)
 }

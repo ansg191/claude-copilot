@@ -38,12 +38,8 @@ type GitLabAPI interface {
 // Store keeps each project's signing token. *postgres.Store satisfies it.
 type Store interface {
 	// RunWithProjectLock runs fn while no one else changes projectID's
-	// webhook.
-	RunWithProjectLock(ctx context.Context, projectID int64, fn func() error) error
-	// FindWebhookToken returns projectID's token, or storage.ErrNotFound.
-	FindWebhookToken(ctx context.Context, projectID int64) (string, error)
-	SaveWebhookToken(ctx context.Context, projectID int64, token string) error
-	DeleteWebhookToken(ctx context.Context, projectID int64) error
+	// webhook. fn reads and changes tokens only through tokens.
+	RunWithProjectLock(ctx context.Context, projectID int64, fn func(tokens storage.WebhookTokens) error) error
 	ListWebhookProjects(ctx context.Context) ([]int64, error)
 }
 
@@ -62,22 +58,22 @@ func NewReconciler(api GitLabAPI, store Store, hookURL string) *Reconciler {
 // ReconcileProject adds the webhook to project projectID if the bot is a
 // Developer or above there, and removes it otherwise.
 func (r *Reconciler) ReconcileProject(ctx context.Context, projectID int64) error {
-	return r.store.RunWithProjectLock(ctx, projectID, func() error {
+	return r.store.RunWithProjectLock(ctx, projectID, func(tokens storage.WebhookTokens) error {
 		hasAccess, err := r.api.HasBotAccess(ctx, projectID)
 		if err != nil {
 			return err
 		}
 		if hasAccess {
-			return r.addHook(ctx, projectID)
+			return r.addHook(ctx, tokens, projectID)
 		}
-		return r.removeHook(ctx, projectID)
+		return r.removeHook(ctx, tokens, projectID)
 	})
 }
 
 // addHook adds or updates projectID's webhook. A project keeps its signing
 // token; a new one gets a new token.
-func (r *Reconciler) addHook(ctx context.Context, projectID int64) error {
-	token, err := r.store.FindWebhookToken(ctx, projectID)
+func (r *Reconciler) addHook(ctx context.Context, tokens storage.WebhookTokens, projectID int64) error {
+	token, err := tokens.FindWebhookToken(ctx, projectID)
 	isNew := errors.Is(err, storage.ErrNotFound)
 	if err != nil && !isNew {
 		return err
@@ -86,7 +82,7 @@ func (r *Reconciler) addHook(ctx context.Context, projectID int64) error {
 		// Store the token before GitLab has it, so the first delivery
 		// signed with it can be checked.
 		token = makeSigningToken()
-		if err := r.store.SaveWebhookToken(ctx, projectID, token); err != nil {
+		if err := tokens.SaveWebhookToken(ctx, projectID, token); err != nil {
 			return err
 		}
 	}
@@ -99,11 +95,11 @@ func (r *Reconciler) addHook(ctx context.Context, projectID int64) error {
 }
 
 // removeHook removes projectID's webhook and forgets its token.
-func (r *Reconciler) removeHook(ctx context.Context, projectID int64) error {
+func (r *Reconciler) removeHook(ctx context.Context, tokens storage.WebhookTokens, projectID int64) error {
 	if err := r.api.RemoveProjectHooks(ctx, projectID, r.hookURL); err != nil {
 		return err
 	}
-	if err := r.store.DeleteWebhookToken(ctx, projectID); err != nil {
+	if err := tokens.DeleteWebhookToken(ctx, projectID); err != nil {
 		return err
 	}
 	logging.Get(ctx).Debug("projecthooks: removed webhook", "project", projectID)
