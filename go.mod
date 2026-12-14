@@ -17,6 +17,7 @@ require (
 	github.com/testcontainers/testcontainers-go v0.45.0
 	github.com/testcontainers/testcontainers-go/modules/dind v0.45.0
 	github.com/testcontainers/testcontainers-go/modules/postgres v0.45.0
+	github.com/uudashr/gocognit v1.3.0
 	gitlab.com/gitlab-org/api/client-go/v3 v3.64.1
 	golang.org/x/tools v0.53.0
 	google.golang.org/grpc v1.85.0

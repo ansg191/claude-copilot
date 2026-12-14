@@ -1,0 +1,12 @@
+load("@rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "gocognit",
+    srcs = ["gocognit.go"],
+    importpath = "github.com/ansg191/claude-copilot/tools/lint/gocognit",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@com_github_uudashr_gocognit//:gocognit",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
