@@ -193,11 +193,11 @@ allow_local_webhooks() {
 }
 
 # save_webhook adds the project webhook, or updates the one already pointing
-# at WEBHOOK_URL so its secret matches.
+# at WEBHOOK_URL so its signing token matches.
 save_webhook() {
-  local project_id=$1 secret=$2 hook_id
+  local project_id=$1 signing_token=$2 hook_id
   local settings=(
-    --data-urlencode "url=$WEBHOOK_URL" --data-urlencode "token=$secret"
+    --data-urlencode "url=$WEBHOOK_URL" --data-urlencode "signing_token=$signing_token"
     --data push_events=false
     --data issues_events=true --data confidential_issues_events=true
     --data note_events=true --data confidential_note_events=true
@@ -236,7 +236,7 @@ main() {
   print_root_password
   create_admin_token
 
-  local bot_id project_id admin_token secret
+  local bot_id project_id admin_token signing_token
   bot_id=$(find_or_create_bot)
   echo "Creating the orchestrator's admin token..."
   admin_token=$(create_orchestrator_token)
@@ -248,17 +248,17 @@ main() {
     cp .env.example .env
     chmod 600 .env
   fi
-  secret=$(read_env_var WEBHOOK_SECRET)
-  if [[ -z $secret ]]; then
-    secret=$(openssl rand -hex 32)
+  signing_token=$(read_env_var WEBHOOK_SIGNING_TOKEN)
+  if [[ -z $signing_token ]]; then
+    signing_token="whsec_$(openssl rand -base64 32)"
   fi
   allow_local_webhooks
-  save_webhook "$project_id" "$secret"
+  save_webhook "$project_id" "$signing_token"
 
   set_env_var GITLAB_URL "$GITLAB_URL"
   set_env_var BOT_USERNAME "$BOT_USERNAME"
   set_env_var GITLAB_ADMIN_TOKEN "$admin_token"
-  set_env_var WEBHOOK_SECRET "$secret"
+  set_env_var WEBHOOK_SIGNING_TOKEN "$signing_token"
 
   echo
   echo "Done. GitLab is at $GITLAB_URL/root/$PROJECT_NAME and .env has the orchestrator's admin token."

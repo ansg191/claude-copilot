@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -37,12 +38,12 @@ const (
 // Stack is the GitLab, Postgres and bot from compose.yaml, set up with only
 // an admin token and the bot's service account.
 type Stack struct {
-	AdminToken    string         // root's token, scopes api and sudo; the bot uses it too
-	Admin         *gitlab.Client // the GitLab API as root
-	Root          *gitlab.User   // the administrator
-	Bot           *gitlab.User   // the bot's service account
-	WebhookSecret string         // the secret the bot expects on webhooks to WebhookURL
-	DB            *pgxpool.Pool  // the bot's database
+	AdminToken          string         // root's token, scopes api and sudo; the bot uses it too
+	Admin               *gitlab.Client // the GitLab API as root
+	Root                *gitlab.User   // the administrator
+	Bot                 *gitlab.User   // the bot's service account
+	WebhookSigningToken string         // the signing token the bot checks webhooks to WebhookURL with
+	DB                  *pgxpool.Pool  // the bot's database
 	// Orchestrator creates and revokes job tokens as the bot does.
 	Orchestrator *gitlabadmin.Client
 }
@@ -89,7 +90,7 @@ func Start(ctx context.Context, workers int) (*Stack, error) {
 	if err != nil {
 		return nil, fmt.Errorf("allow local webhooks: %w", err)
 	}
-	s.WebhookSecret = rand.Text()
+	s.WebhookSigningToken = makeSigningToken()
 	s.Orchestrator, err = gitlabadmin.NewClient(gitlabURL, s.AdminToken, BotUsername, time.Hour)
 	if err != nil {
 		return nil, err
@@ -99,7 +100,7 @@ func Start(ctx context.Context, workers int) (*Stack, error) {
 	env := []string{
 		"BOT_USERNAME=" + BotUsername,
 		"GITLAB_ADMIN_TOKEN=" + s.AdminToken,
-		"WEBHOOK_SECRET=" + s.WebhookSecret,
+		"WEBHOOK_SIGNING_TOKEN=" + s.WebhookSigningToken,
 		"WORKERS=" + strconv.Itoa(workers),
 	}
 	if err := runCompose(ctx, env, "up", "--detach", "--wait", "claude-copilot"); err != nil {
@@ -112,6 +113,14 @@ func Start(ctx context.Context, workers int) (*Stack, error) {
 		return nil, fmt.Errorf("connect to the database: %w", err)
 	}
 	return s, nil
+}
+
+// makeSigningToken returns a new webhook signing token, as GitLab wants it:
+// "whsec_" and a base64 32-byte key.
+func makeSigningToken() string {
+	key := make([]byte, 32)
+	_, _ = rand.Read(key) // never fails
+	return "whsec_" + base64.StdEncoding.EncodeToString(key)
 }
 
 // Stop removes the stack's containers and volumes.

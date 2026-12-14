@@ -8,7 +8,7 @@ import (
 
 var envVars = []string{
 	"LISTEN_ADDR", "DATABASE_URL", "GITLAB_URL", "GITLAB_ADMIN_TOKEN", "GITLAB_MCP_URL",
-	"WEBHOOK_SECRET", "BOT_USERNAME", "ANTHROPIC_API_KEY",
+	"WEBHOOK_SECRET", "WEBHOOK_SIGNING_TOKEN", "BOT_USERNAME", "ANTHROPIC_API_KEY",
 	"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_PROXY_URL", "CLAUDE_PROXY_ADDR",
 	"CLAUDE_MODEL", "CLAUDE_MAX_TURNS", "CLAUDE_COMMAND", "SANDBOX_KIND",
 	"WORKERS", "POLL_INTERVAL", "LEASE_TIMEOUT", "MAX_JOB_DURATION",
@@ -70,6 +70,7 @@ func TestLoadParsesEachVar(t *testing.T) {
 		"GITLAB_ADMIN_TOKEN":      "admintok",
 		"GITLAB_MCP_URL":          "https://mcp.example.com/m",
 		"WEBHOOK_SECRET":          "sec",
+		"WEBHOOK_SIGNING_TOKEN":   "whsec_abc",
 		"BOT_USERNAME":            "claude-bot",
 		"ANTHROPIC_API_KEY":       "key",
 		"CLAUDE_CODE_OAUTH_TOKEN": "oauth",
@@ -93,6 +94,7 @@ func TestLoadParsesEachVar(t *testing.T) {
 		GitLabAdminToken: "admintok",
 		GitLabMCPURL:     "https://mcp.example.com/m",
 		WebhookSecret:    "sec",
+		WebhookSigning:   "whsec_abc",
 		BotUsername:      "claude-bot",
 		AnthropicAPIKey:  "key",
 		ClaudeOAuthToken: "oauth",

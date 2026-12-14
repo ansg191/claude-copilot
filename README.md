@@ -108,9 +108,9 @@ boot), prints the `root` password, and sets GitLab up for the bot:
    (`GITLAB_ADMIN_TOKEN`, see [Job tokens](#job-tokens)).
 3. Creates the project `root/test` and adds `@claude` as a Developer.
 4. Allows webhooks to the local network and adds a project webhook to
-   `http://host.docker.internal:8080/`.
+   `http://host.docker.internal:8080/`, with a signing token.
 
-It writes the token and the webhook secret into `.env`, created from
+It writes the admin token and the webhook's signing token into `.env`, created from
 `.env.example`. It is meant for a fresh GitLab; running it again creates
 another admin token without revoking the old one.
 `BOT_USERNAME`, `PROJECT_NAME` and `WEBHOOK_URL` change its defaults.
@@ -581,10 +581,34 @@ starts when the first one finishes.
 
 _To be written._ Configuration will cover:
 
-- GitLab connection: instance URL, administrator token, and webhook secret.
+- GitLab connection: instance URL, administrator token, and webhook signing
+  token or secret token (see [Webhook authentication](#webhook-authentication)).
 - Anthropic API key and model selection.
 - Which projects or groups the bot answers in.
 - Workspace sandboxing and resource limits.
+
+### Webhook authentication
+
+claude-copilot accepts a webhook only if it can tell that GitLab sent it. Set
+one or both of:
+
+- `WEBHOOK_SIGNING_TOKEN` (recommended, GitLab 19.0 and later): the webhook's
+  signing token, `whsec_` followed by a base64 key. GitLab signs each delivery
+  with it (HMAC-SHA256 over the `webhook-id` and `webhook-timestamp` headers
+  and the body, as the [Standard Webhooks](https://www.standardwebhooks.com/)
+  spec says) and sends the signature in `webhook-signature`. A delivery whose
+  `webhook-timestamp` is more than 5 minutes from claude-copilot's clock is
+  rejected, so a recorded delivery cannot be replayed later. In the webhook's
+  settings, select **Generate signing token** and copy it; or make one with
+  `echo "whsec_$(openssl rand -base64 32)"` and set it as the webhook's
+  `signing_token` through the API.
+- `WEBHOOK_SECRET`: the webhook's **Secret token**, which GitLab sends as is in
+  `X-Gitlab-Token`. Anyone who sees one delivery can reuse it.
+
+With both set, a delivery that has a `webhook-signature` must have a valid
+signature, and one that does not must have the secret token. To move a
+webhook to signing without dropping deliveries, add the signing token to the
+webhook and to claude-copilot, then remove the secret token from both.
 
 ### Logs
 

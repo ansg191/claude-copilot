@@ -23,6 +23,7 @@ go_library(
         "//internal/sandbox/openshell",
         "//internal/storage/postgres",
         "//internal/webhook",
+        "@com_github_standard_webhooks_standard_webhooks_libraries//go",
     ],
 )
 

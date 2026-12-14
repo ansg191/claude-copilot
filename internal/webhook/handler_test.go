@@ -2,14 +2,22 @@ package webhook
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	standardwebhooks "github.com/standard-webhooks/standard-webhooks/libraries/go"
 
 	"github.com/ansg191/claude-copilot/internal/job"
 	"github.com/ansg191/claude-copilot/internal/storage"
@@ -112,7 +120,7 @@ func serveReader(t *testing.T, secret string, store *fakeStore, rq request, body
 		r.Header.Set(k, v)
 	}
 	w := httptest.NewRecorder()
-	NewHandler(secret, testBot, store, &fakeChecker{}).ServeHTTP(w, r)
+	NewHandler(secret, nil, testBot, store, &fakeChecker{}).ServeHTTP(w, r)
 	return w
 }
 
@@ -176,7 +184,7 @@ func TestServeHTTPChecksAuthor(t *testing.T) {
 		r := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(body))
 		r.Header.Set("X-Gitlab-Token", testSecret)
 		r.Header.Set("X-Gitlab-Event", "Note Hook")
-		NewHandler(testSecret, testBot, &fakeStore{}, checker).ServeHTTP(httptest.NewRecorder(), r)
+		NewHandler(testSecret, nil, testBot, &fakeStore{}, checker).ServeHTTP(httptest.NewRecorder(), r)
 	}
 	if want := []string{"5/alice"}; !slices.Equal(checker.asked, want) {
 		t.Errorf("checker asked about %q, want %q", checker.asked, want)
@@ -281,5 +289,103 @@ func TestServeHTTPSubmitsIssueAndMergeRequestHooks(t *testing.T) {
 	}
 	if got := store.calls[1]; got.msg.Reason != job.ReasonReviewRequested || got.job.Target != (job.Target{ProjectID: 5, Kind: job.TargetMergeRequest, IID: 42}) {
 		t.Errorf("merge request call = %+v", got)
+	}
+}
+
+// testSigningToken is a signing token as GitLab makes them: "whsec_" and a
+// base64 32-byte key.
+const testSigningToken = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw6U7H8tL+y4o="
+
+// signedHeaders returns the headers GitLab sends with a delivery of body
+// sent at sentAt and signed with signingToken. It signs on its own, as
+// GitLab's docs say, rather than with the library the handler checks with.
+func signedHeaders(t *testing.T, signingToken, body string, sentAt time.Time) map[string]string {
+	t.Helper()
+	key, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(signingToken, "whsec_"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "msg_1"
+	timestamp := strconv.FormatInt(sentAt.Unix(), 10)
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(id + "." + timestamp + "." + body))
+	return map[string]string{
+		"webhook-id":        id,
+		"webhook-timestamp": timestamp,
+		"webhook-signature": "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil)),
+	}
+}
+
+// TestServeHTTPSignedDeliveries checks how the handler authenticates
+// deliveries signed with a signing token, alone or next to a secret token.
+func TestServeHTTPSignedDeliveries(t *testing.T) {
+	signing, err := standardwebhooks.NewWebhook(testSigningToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := notePayload("Issue", "alice", "@claude fix it")
+	now := time.Now()
+	signed := signedHeaders(t, testSigningToken, body, now)
+	otherToken := "whsec_" + base64.StdEncoding.EncodeToString(make([]byte, 32))
+
+	// with returns signed with some headers changed.
+	with := func(changes map[string]string) map[string]string {
+		h := maps.Clone(signed)
+		maps.Copy(h, changes)
+		return h
+	}
+
+	tests := []struct {
+		name       string
+		secret     string
+		signing    *standardwebhooks.Webhook
+		token      string
+		headers    map[string]string
+		wantStatus int
+	}{
+		{"signed", "", signing, "", signed, 202},
+		{"signed, with a secret too", testSecret, signing, "", signed, 202},
+		{"one of several signatures matches", "", signing, "", with(map[string]string{"webhook-signature": "v1,bm9wZQ== " + signed["webhook-signature"]}), 202},
+		{"sent a minute ago", "", signing, "", signedHeaders(t, testSigningToken, body, now.Add(-time.Minute)), 202},
+		{"unsigned, signing token only", "", signing, "", nil, 401},
+		{"unsigned, signing token only, any token", "", signing, "anything", nil, 401},
+		{"unsigned, right token, signing token too", testSecret, signing, testSecret, nil, 202},
+		{"signature for another body", "", signing, "", signedHeaders(t, testSigningToken, "{}", now), 401},
+		{"signed with another token", "", signing, "", signedHeaders(t, otherToken, body, now), 401},
+		{"webhook-id changed", "", signing, "", with(map[string]string{"webhook-id": "msg_2"}), 401},
+		{"webhook-timestamp changed", "", signing, "", with(map[string]string{"webhook-timestamp": strconv.FormatInt(now.Unix()+1, 10)}), 401},
+		{"webhook-id missing", "", signing, "", with(map[string]string{"webhook-id": ""}), 401},
+		{"webhook-timestamp missing", "", signing, "", with(map[string]string{"webhook-timestamp": ""}), 401},
+		{"no v1 prefix", "", signing, "", with(map[string]string{"webhook-signature": strings.TrimPrefix(signed["webhook-signature"], "v1,")}), 401},
+		{"wrong signature with right token", testSecret, signing, testSecret, signedHeaders(t, testSigningToken, "{}", now), 401},
+		{"sent an hour ago", "", signing, "", signedHeaders(t, testSigningToken, body, now.Add(-time.Hour)), 401},
+		{"sent an hour from now", "", signing, "", signedHeaders(t, testSigningToken, body, now.Add(time.Hour)), 401},
+		{"signed but no signing token, no secret", "", nil, "", signed, 401},
+		{"signed but no signing token, right token", testSecret, nil, testSecret, signed, 202},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(body))
+			r.Header.Set("X-Gitlab-Event", "Note Hook")
+			if tt.token != "" {
+				r.Header.Set("X-Gitlab-Token", tt.token)
+			}
+			for k, v := range tt.headers {
+				r.Header.Set(k, v)
+			}
+			store := &fakeStore{}
+			w := httptest.NewRecorder()
+			NewHandler(tt.secret, tt.signing, testBot, store, &fakeChecker{}).ServeHTTP(w, r)
+			if w.Code != tt.wantStatus {
+				t.Errorf("status = %d, want %d", w.Code, tt.wantStatus)
+			}
+			wantCalls := 0
+			if tt.wantStatus == 202 {
+				wantCalls = 1
+			}
+			if len(store.calls) != wantCalls {
+				t.Errorf("SubmitMessage calls = %d, want %d", len(store.calls), wantCalls)
+			}
+		})
 	}
 }

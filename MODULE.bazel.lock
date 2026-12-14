@@ -571,6 +571,11 @@
           "version": "v3.30.2"
         },
         {
+          "importpath": "github.com/standard-webhooks/standard-webhooks/libraries",
+          "sha256": "e63a086701dbd3d5c2007c1452c4d8cdf70d68d8dd21207e4017f5fa5f6bf793",
+          "version": "v1.4.2"
+        },
+        {
           "importpath": "github.com/testcontainers/testcontainers-go",
           "sha256": "f868f59b6346c95ba00aa82a2710396155a73c064ca873f294de1fb865d3e6c8",
           "version": "v0.45.0"

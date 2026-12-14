@@ -36,7 +36,7 @@ func (s *Stack) CreateProject(ctx context.Context, opts *gitlab.CreateProjectOpt
 
 	_, _, err = s.Admin.Projects.AddProjectHook(project.ID, &gitlab.AddProjectHookOptions{
 		URL:                      new(WebhookURL),
-		Token:                    new(s.WebhookSecret),
+		SigningToken:             new(s.WebhookSigningToken),
 		IssuesEvents:             new(true),
 		ConfidentialIssuesEvents: new(true),
 		NoteEvents:               new(true),

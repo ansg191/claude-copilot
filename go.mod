@@ -10,6 +10,7 @@ require (
 	github.com/moby/moby/api v1.56.1
 	github.com/moby/moby/client v0.6.2
 	github.com/pressly/goose/v3 v3.30.2
+	github.com/standard-webhooks/standard-webhooks/libraries v1.4.2
 	github.com/testcontainers/testcontainers-go v0.45.0
 	github.com/testcontainers/testcontainers-go/modules/dind v0.45.0
 	github.com/testcontainers/testcontainers-go/modules/postgres v0.45.0

@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"time"
 
+	standardwebhooks "github.com/standard-webhooks/standard-webhooks/libraries/go"
+
 	"github.com/ansg191/claude-copilot/internal/agent"
 	"github.com/ansg191/claude-copilot/internal/claudeproxy"
 	"github.com/ansg191/claude-copilot/internal/config"
@@ -90,9 +92,16 @@ func main() {
 	dispatcher := dispatch.NewDispatcher(store, run, cfg.Workers, cfg.PollInterval, cfg.LeaseTimeout, cfg.MaxJobDuration)
 	dispatcher.Start(ctx)
 
+	var signing *standardwebhooks.Webhook
+	if cfg.WebhookSigning != "" {
+		signing, err = standardwebhooks.NewWebhook(cfg.WebhookSigning)
+		if err != nil {
+			exitWithError("read WEBHOOK_SIGNING_TOKEN", err)
+		}
+	}
 	srv := &http.Server{
 		Addr:    cfg.ListenAddr,
-		Handler: webhook.NewHandler(cfg.WebhookSecret, cfg.BotUsername, store, admin),
+		Handler: webhook.NewHandler(cfg.WebhookSecret, signing, cfg.BotUsername, store, admin),
 	}
 	// Stop accepting webhooks once SIGINT/SIGTERM cancels ctx; the dispatcher
 	// workers observe the same ctx.
@@ -152,13 +161,14 @@ func logConfig(cfg config.Config) {
 		"log_level", cfg.LogLevel,
 		"has_gitlab_admin_token", cfg.GitLabAdminToken != "",
 		"has_webhook_secret", cfg.WebhookSecret != "",
+		"has_webhook_signing_token", cfg.WebhookSigning != "",
 		"has_anthropic_api_key", cfg.AnthropicAPIKey != "",
 		"has_claude_oauth_token", cfg.ClaudeOAuthToken != "",
 		"claude_proxy_url", cfg.ClaudeProxyURL,
 		"claude_proxy_addr", cfg.ClaudeProxyAddr,
 	)
-	if cfg.WebhookSecret == "" {
-		slog.Warn("WEBHOOK_SECRET is not set: every webhook will be rejected")
+	if cfg.WebhookSecret == "" && cfg.WebhookSigning == "" {
+		slog.Warn("neither WEBHOOK_SECRET nor WEBHOOK_SIGNING_TOKEN is set: every webhook will be rejected")
 	}
 	if cfg.AnthropicAPIKey == "" && cfg.ClaudeOAuthToken == "" {
 		slog.Warn("neither ANTHROPIC_API_KEY nor CLAUDE_CODE_OAUTH_TOKEN is set: Claude Code may fail to log in")

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	standardwebhooks "github.com/standard-webhooks/standard-webhooks/libraries/go"
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 
 	"github.com/ansg191/claude-copilot/internal/logging"
@@ -41,34 +42,46 @@ type TriggerChecker interface {
 // delivery, parses the event, and submits a message when the event addresses
 // the bot and its author may trigger it.
 type Handler struct {
-	secret, botUsername string
-	store               storage.Store
-	checker             TriggerChecker
+	secret      string                    // the webhook's secret token, sent as X-Gitlab-Token
+	signing     *standardwebhooks.Webhook // checks signatures made with the webhook's signing token
+	botUsername string
+	store       storage.Store
+	checker     TriggerChecker
 }
 
-// NewHandler returns a Handler that checks deliveries against secret, detects
-// mentions of botUsername, asks checker whether the author may trigger the
-// bot, and submits messages to s.
-func NewHandler(secret, botUsername string, s storage.Store, checker TriggerChecker) *Handler {
-	return &Handler{secret: secret, botUsername: botUsername, store: s, checker: checker}
+// NewHandler returns a Handler that checks deliveries against secret and
+// signing (either may be empty or nil), detects mentions of botUsername, asks
+// checker whether the author may trigger the bot, and submits messages to s.
+//
+// signing comes from standardwebhooks.NewWebhook and the webhook's signing
+// token ("whsec_..."). GitLab signs deliveries as the Standard Webhooks spec
+// says.
+func NewHandler(secret string, signing *standardwebhooks.Webhook, botUsername string, s storage.Store, checker TriggerChecker) *Handler {
+	return &Handler{secret: secret, signing: signing, botUsername: botUsername, store: s, checker: checker}
 }
 
 // ServeHTTP handles one webhook delivery, in this order:
 //
 //  1. Only POST is accepted (else 405).
-//  2. X-Gitlab-Token must match the secret (else 401). With no secret
-//     configured, every delivery is rejected.
+//  2. A delivery is signed if it has a webhook-signature header and we have
+//     a signing token. An unsigned one must have an X-Gitlab-Token that matches
+//     the secret (else 401). With no secret, every unsigned delivery is
+//     rejected.
 //  3. The body may be at most maxBodyBytes (else 413).
-//  4. Event kinds not in handledEvents are ignored.
-//  5. The event is parsed. A body we cannot parse is logged and ignored.
-//  6. If the event addresses the bot (trigger.DetectJob), the checker decides
+//  4. A signed delivery's signature must match its webhook-id,
+//     webhook-timestamp and body, and webhook-timestamp must be within 5
+//     minutes of now, so a recorded delivery cannot be replayed later (else
+//     401). A wrong signature is rejected even if X-Gitlab-Token is right.
+//  5. Event kinds not in handledEvents are ignored.
+//  6. The event is parsed. A body we cannot parse is logged and ignored.
+//  7. If the event addresses the bot (trigger.DetectJob), the checker decides
 //     whether its author may trigger the bot in the project. If not, the
 //     event is logged and ignored, without a reply.
-//  7. The message goes to storage, which adds it to the active job of the
+//  8. The message goes to storage, which adds it to the active job of the
 //     target and author or starts a new one. Its dedup key is the
 //     webhook-id header, else Idempotency-Key.
 //
-// A delivery that passes steps 1-3 gets 202, ignored or not, unless the
+// A delivery that passes steps 1-4 gets 202, ignored or not, unless the
 // check or storing its message fails (500, so GitLab redelivers it).
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	deliveryID := r.Header.Get("webhook-id")
@@ -87,9 +100,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token := r.Header.Get("X-Gitlab-Token")
-	if h.secret == "" || subtle.ConstantTimeCompare([]byte(token), []byte(h.secret)) != 1 {
-		log.Warn("webhook: rejected: wrong or missing X-Gitlab-Token", "remote_addr", r.RemoteAddr)
+	// An unsigned delivery is checked before we read its body. A signature
+	// covers the body, so it is checked after.
+	signed := h.signing != nil && r.Header.Get("webhook-signature") != ""
+	if !signed && !h.isRightToken(r.Header.Get("X-Gitlab-Token")) {
+		log.Warn("webhook: rejected: no webhook-signature, and wrong or missing X-Gitlab-Token", "remote_addr", r.RemoteAddr)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -106,6 +121,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		log.Warn("webhook: rejected: read body", "err", err)
 		http.Error(w, "read body", http.StatusBadRequest)
 		return
+	}
+
+	if signed {
+		if err := h.signing.Verify(body, r.Header); err != nil {
+			log.Warn("webhook: rejected: bad signature", "err", err, "remote_addr", r.RemoteAddr)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
 	}
 
 	if !handledEvents[kind] {
@@ -155,6 +178,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	logSubmitResult(log, res)
 
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// isRightToken reports whether token, from X-Gitlab-Token, matches the
+// secret. With no secret, no token is right.
+func (h *Handler) isRightToken(token string) bool {
+	return h.secret != "" && subtle.ConstantTimeCompare([]byte(token), []byte(h.secret)) == 1
 }
 
 // logSubmitResult logs what storing a message did with it.
