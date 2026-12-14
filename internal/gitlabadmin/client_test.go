@@ -80,14 +80,14 @@ type fakeGitLab struct {
 
 // fakeMR is a merge request of project 7.
 type fakeMR struct {
-	iid            int64
-	state          string
-	author         string
-	sha            string
-	sourceBranch   string
-	targetBranch   string
-	sourceProject  int64
-	targetProject  int64
+	iid           int64
+	state         string
+	author        string
+	sha           string
+	sourceBranch  string
+	targetBranch  string
+	sourceProject int64
+	targetProject int64
 }
 
 // fakeHook is a webhook of project 7. body is the last request that added

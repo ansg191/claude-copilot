@@ -628,6 +628,26 @@ or merge request while a job is queued or running, their request gets a job
 of its own. Only one job per issue or merge request runs at a time, so theirs
 starts when the first one finishes.
 
+### CI failures on the bot's own merge requests
+
+When a pipeline fails on a merge request the bot opened, claude-copilot
+starts a job that reads the failed jobs' logs and pushes a fix to the merge
+request's source branch. Project webhooks subscribe to pipeline events for
+this. The job serves the bot itself: a pipeline the bot's own push triggered
+has the bot as its user, so no `CanTrigger` check runs and the job token
+reads what the bot can read.
+
+A failure counts only when all of these hold (checked against the GitLab API,
+never the webhook body): the pipeline's status is `failed`, the merge request
+is open and authored by the bot, the pipeline ran on the merge request's
+current head, and the merge request is not from a fork. A failed pipeline on
+a merge request a person opened does nothing.
+
+To stop a fix that keeps failing CI from looping, claude-copilot starts at
+most 3 fix jobs for one merge request (`MaxFixAttempts` in
+`internal/gitlabadmin/pipeline.go`). After that it comments on the merge
+request asking a human to take over.
+
 ## Configuration
 
 _To be written._ Configuration will cover:

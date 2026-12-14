@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "client.go",
         "hooks.go",
+        "pipeline.go",
         "project.go",
         "readaccess.go",
         "token.go",
@@ -24,9 +25,11 @@ go_test(
     srcs = [
         "client_test.go",
         "hooks_test.go",
+        "pipeline_test.go",
         "project_test.go",
         "token_test.go",
         "trigger_test.go",
     ],
     embed = [":gitlabadmin"],
+    deps = ["@com_gitlab_gitlab_org_api_client_go_v3//:client-go"],
 )
