@@ -139,6 +139,27 @@ func TestBuildPromptIssue(t *testing.T) {
 	}
 }
 
+// TestBuildPromptPipelineFailed checks that a pipeline_failed message tells
+// the agent which pipeline failed and to push a fix, not to review.
+func TestBuildPromptPipelineFailed(t *testing.T) {
+	p := buildPrompt(makeMRJob(), []job.Message{{Reason: job.ReasonPipelineFailed, Author: "claude-bot", PipelineID: 77}})
+	for _, want := range []string{
+		"the pipeline of this merge request failed",
+		"Pipeline: #77",
+		"push a fix to the source branch",
+		`Source branch: "feature/x"`,
+		"git push origin <source branch>",
+	} {
+		if !strings.Contains(p, want) {
+			t.Errorf("prompt missing %q", want)
+		}
+	}
+
+	if strings.Contains(p, "review the merge request") {
+		t.Error("pipeline prompt asks for a review")
+	}
+}
+
 func TestBuildFollowUp(t *testing.T) {
 	msgs := []job.Message{
 		{Reason: job.ReasonMention, Author: "alice", Body: "also do x", NoteID: 1, DiscussionID: "d1"},

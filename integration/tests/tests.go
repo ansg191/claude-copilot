@@ -53,6 +53,7 @@ var All = []Test{
 	testAssignIssue,
 	testRequestReview,
 	testMentionInMRThread,
+	testPipelineFailureOnHumanMR,
 
 	// Jobs.
 	testFollowUpJoinsJob,
@@ -68,4 +69,5 @@ var All = []Test{
 	testAnswerFromRepo,
 	testImplementIssue,
 	testFixFromReviewThread,
+	testFixPipelineFailure,
 }

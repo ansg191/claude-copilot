@@ -28,12 +28,21 @@ FOR UPDATE;
 -- name: InsertMessage :execrows
 INSERT INTO job_messages (
     job_id, delivery_id, reason, author, body, note_id, discussion_id,
-    diff_old_path, diff_old_line, diff_new_path, diff_new_line
+    diff_old_path, diff_old_line, diff_new_path, diff_new_line, pipeline_id
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7,
-    $8, $9, $10, $11
+    $8, $9, $10, $11, $12
 )
 ON CONFLICT (delivery_id) DO NOTHING;
+
+-- name: CountPipelineFixJobs :one
+-- How many jobs the bot started to fix failing pipelines of a merge
+-- request: the retry cap counts them. A fix job is one with a pipeline.
+SELECT count(*) FROM jobs j
+WHERE j.project_id = $1 AND j.target_kind = 'merge_request' AND j.target_iid = $2
+  AND EXISTS (
+      SELECT 1 FROM job_messages m WHERE m.job_id = j.id AND m.pipeline_id != 0
+  );
 
 -- name: ListStaleJobs :many
 -- Ordered so concurrent sweeps lock jobs in the same order (no deadlock).

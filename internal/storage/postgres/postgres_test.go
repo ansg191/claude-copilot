@@ -269,6 +269,87 @@ func TestSubmitMessage(t *testing.T) {
 	}
 }
 
+// TestCountPipelineFixJobs checks that only jobs with a pipeline-failed
+// message count, and only for their own target.
+func TestCountPipelineFixJobs(t *testing.T) {
+	s := openTestStore(t)
+
+	pipelineMsg := func() *job.Message {
+		return &job.Message{Reason: job.ReasonPipelineFailed, Author: "claude", PipelineID: 77}
+	}
+
+	// Two fix jobs on MR 1 (the second after the first finished), a mention
+	// job on MR 1, and a fix job on MR 2.
+	submit := func(iid int64, m *job.Message) storage.SubmitResult {
+		res, err := s.SubmitMessage(t.Context(), makeJob(iid), m, "")
+		if err != nil {
+			t.Fatalf("SubmitMessage: %v", err)
+		}
+
+		return res
+	}
+
+	first := submit(1, pipelineMsg())
+
+	claimed := claimJob(t, s)
+	if claimed.ID != first.JobID {
+		t.Fatalf("claimed job %d, want %d", claimed.ID, first.JobID)
+	}
+
+	if err := s.FinishJob(t.Context(), first.JobID, job.Outcome{Status: job.StatusDone}); err != nil {
+		t.Fatalf("FinishJob: %v", err)
+	}
+
+	submit(1, pipelineMsg())
+	submit(1, makeMention("a note"))
+	submit(2, pipelineMsg())
+
+	count := func(iid int64) int64 {
+		n, err := s.CountPipelineFixJobs(t.Context(), job.Target{ProjectID: 7, Kind: job.TargetMergeRequest, IID: iid})
+		if err != nil {
+			t.Fatalf("CountPipelineFixJobs: %v", err)
+		}
+
+		return n
+	}
+
+	if n := count(1); n != 2 {
+		t.Errorf("fix jobs of MR 1 = %d, want 2", n)
+	}
+
+	if n := count(2); n != 1 {
+		t.Errorf("fix jobs of MR 2 = %d, want 1", n)
+	}
+
+	if _, err := s.CountPipelineFixJobs(t.Context(), job.Target{ProjectID: 7, Kind: job.TargetIssue, IID: 1}); err == nil {
+		t.Error("CountPipelineFixJobs of an issue: no error, want one")
+	}
+}
+
+// TestPipelineMessageRoundTrip checks that a pipeline-failed message keeps
+// its pipeline ID through NextMessages.
+func TestPipelineMessageRoundTrip(t *testing.T) {
+	s := openTestStore(t)
+
+	res, err := s.SubmitMessage(t.Context(), makeJob(1), &job.Message{
+		Reason: job.ReasonPipelineFailed, Author: "claude", PipelineID: 77,
+	}, "")
+	if err != nil {
+		t.Fatalf("SubmitMessage: %v", err)
+	}
+
+	claimed := claimJob(t, s)
+
+	msgs, err := s.NextMessages(t.Context(), claimed.ID)
+	if err != nil {
+		t.Fatalf("NextMessages: %v", err)
+	}
+
+	if res.JobID != claimed.ID || len(msgs) != 1 || msgs[0].PipelineID != 77 || msgs[0].Reason != job.ReasonPipelineFailed {
+		t.Errorf("messages = %+v, want one pipeline_failed message with pipeline 77 on job %d", msgs, res.JobID)
+	}
+}
+
 func TestSubmitMessageConcurrent(t *testing.T) {
 	s := openTestStore(t)
 

@@ -351,6 +351,7 @@ func insertMessage(ctx context.Context, q *sqlcdb.Queries, jobID int64, delivery
 		DiffOldLine:  makeInt8(diff.OldLine),
 		DiffNewPath:  makeText(diff.NewPath),
 		DiffNewLine:  makeInt8(diff.NewLine),
+		PipelineID:   m.PipelineID,
 	})
 	if err != nil {
 		return fmt.Errorf("insert message: %w", err)
@@ -544,6 +545,7 @@ func makeMessages(rows []sqlcdb.TakeUndeliveredRow) []job.Message {
 			NoteID:       r.NoteID,
 			DiscussionID: r.DiscussionID,
 			DiffLine:     readDiffLine(r),
+			PipelineID:   r.PipelineID,
 		})
 	}
 
@@ -768,6 +770,24 @@ func (s *Store) FinishJob(ctx context.Context, id int64, o job.Outcome) error {
 	}
 
 	return nil
+}
+
+// CountPipelineFixJobs runs the sqlc CountPipelineFixJobs query: how many
+// jobs with a pipeline-failed message the target has.
+func (s *Store) CountPipelineFixJobs(ctx context.Context, target job.Target) (int64, error) {
+	if target.Kind != job.TargetMergeRequest {
+		return 0, fmt.Errorf("postgres: count pipeline fix jobs: target kind %s is not a merge request", target.Kind)
+	}
+
+	n, err := s.q.CountPipelineFixJobs(ctx, sqlcdb.CountPipelineFixJobsParams{
+		ProjectID: target.ProjectID,
+		TargetIid: target.IID,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("postgres: count pipeline fix jobs: %w", err)
+	}
+
+	return n, nil
 }
 
 // expireJob runs inside the caller's transaction (q): ExpireJob (no row:

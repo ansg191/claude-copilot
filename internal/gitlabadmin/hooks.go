@@ -79,6 +79,7 @@ func (c *Client) SaveProjectHook(ctx context.Context, projectID int64, url, sign
 			NoteEvents:               new(true),
 			ConfidentialNoteEvents:   new(true),
 			MergeRequestsEvents:      new(true),
+			PipelineEvents:           new(true),
 		}, gitlab.WithContext(ctx))
 		if err != nil {
 			return fmt.Errorf("gitlabadmin: add webhook to project %d: %w", projectID, err)
@@ -99,6 +100,7 @@ func (c *Client) SaveProjectHook(ctx context.Context, projectID int64, url, sign
 		NoteEvents:               new(true),
 		ConfidentialNoteEvents:   new(true),
 		MergeRequestsEvents:      new(true),
+		PipelineEvents:           new(true),
 	}, gitlab.WithContext(ctx))
 	if err != nil {
 		return fmt.Errorf("gitlabadmin: update webhook %d of project %d: %w", hookIDs[0], projectID, err)

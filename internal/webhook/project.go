@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 
 	standardwebhooks "github.com/standard-webhooks/standard-webhooks/libraries/go"
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 
+	"github.com/ansg191/claude-copilot/internal/gitlabadmin"
 	"github.com/ansg191/claude-copilot/internal/job"
 	"github.com/ansg191/claude-copilot/internal/logging"
 	"github.com/ansg191/claude-copilot/internal/storage"
@@ -24,6 +26,7 @@ var handledEvents = map[gitlab.EventType]bool{
 	gitlab.EventTypeIssue:         true,
 	gitlab.EventConfidentialIssue: true,
 	gitlab.EventTypeMergeRequest:  true,
+	gitlab.EventTypePipeline:      true,
 }
 
 // GitLabAPI is what the project handler asks GitLab. *gitlabadmin.Client
@@ -34,6 +37,14 @@ type GitLabAPI interface {
 	CanTrigger(ctx context.Context, projectID int64, username string) (bool, error)
 	// GetCloneURL returns the HTTP clone URL of project projectID.
 	GetCloneURL(ctx context.Context, projectID int64) (string, error)
+	// ResolvePipelineMR returns the open merge request of the bot's that a
+	// failed pipeline belongs to, checking the API, or an error if there is
+	// none to fix. See gitlabadmin.Client.ResolvePipelineMR.
+	ResolvePipelineMR(ctx context.Context, projectID int64, ev *gitlab.PipelineEvent) (*gitlabadmin.PipelineMR, error)
+	// CommentOnMergeRequest posts body as a note of the bot on a merge
+	// request. The handler uses it to hand a merge request back to a human
+	// once a fix would go past the retry cap (gitlabadmin.MaxFixAttempts).
+	CommentOnMergeRequest(ctx context.Context, projectID, iid int64, body string) error
 }
 
 // Store is where the project handler finds each project's signing token
@@ -44,6 +55,9 @@ type Store interface {
 	FindWebhookToken(ctx context.Context, projectID int64) (string, error)
 	// SubmitMessage stores m for j; see storage.Store.
 	SubmitMessage(ctx context.Context, j *job.Job, m *job.Message, deliveryID string) (storage.SubmitResult, error)
+	// CountPipelineFixJobs returns how many fix jobs a merge request target
+	// already has; see storage.Store.
+	CountPipelineFixJobs(ctx context.Context, target job.Target) (int64, error)
 }
 
 // ProjectHandler is the http.Handler for the project webhooks that
@@ -144,6 +158,15 @@ func (h *ProjectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A failed pipeline fixes the bot's own merge request: resolve the merge
+	// request from the API (never trusting the event), enforce the retry
+	// cap, and submit without the human-facing CanTrigger check — the author
+	// is the bot itself.
+	if m.Reason == job.ReasonPipelineFailed {
+		h.handlePipeline(ctx, w, event.(*gitlab.PipelineEvent), &j, &m, deliveryID, log)
+		return
+	}
+
 	allowed, err := h.api.CanTrigger(ctx, j.Target.ProjectID, m.Author)
 	if err != nil {
 		log.Error("webhook: check author", "err", err)
@@ -170,6 +193,75 @@ func (h *ProjectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	res, err := h.store.SubmitMessage(ctx, &j, &m, deliveryID)
+	if err != nil {
+		log.Error("webhook: submit message", "err", err)
+		http.Error(w, "submit message", http.StatusInternalServerError)
+
+		return
+	}
+
+	logSubmitResult(log, res)
+
+	w.WriteHeader(http.StatusAccepted)
+}
+
+// handlePipeline handles a failed pipeline the bot ran (DetectJob already
+// checked the status and the runner). It resolves the merge request from the
+// API — the event's merge_request field for an MR pipeline, or the source
+// branch for a branch pipeline — and starts a fix job only when the merge
+// request is open, authored by the bot, at the pipeline's SHA, and not from
+// a fork. The author is the bot itself, so there is no CanTrigger check.
+// Past MaxFixAttempts fixes of one merge request, it comments asking a human
+// to take over instead of queuing another job.
+func (h *ProjectHandler) handlePipeline(ctx context.Context, w http.ResponseWriter, ev *gitlab.PipelineEvent, j *job.Job, m *job.Message, deliveryID string, log *slog.Logger) {
+	mr, err := h.api.ResolvePipelineMR(ctx, j.Target.ProjectID, ev)
+	if err != nil {
+		log.Info("webhook: ignored: failed pipeline has no open merge request of the bot's to fix", "err", err)
+		w.WriteHeader(http.StatusAccepted)
+
+		return
+	}
+
+	// The API is the source of truth for everything the job needs.
+	j.Target.IID = mr.IID
+	j.ProjectPath = mr.ProjectPath
+	j.Ref = fmt.Sprintf("refs/merge-requests/%d/head", mr.IID)
+	j.SourceBranch = mr.SourceBranch
+	j.TargetBranch = mr.TargetBranch
+
+	fixes, err := h.store.CountPipelineFixJobs(ctx, j.Target)
+	if err != nil {
+		log.Error("webhook: count pipeline fix jobs", "err", err)
+		http.Error(w, "count pipeline fix jobs", http.StatusInternalServerError)
+
+		return
+	}
+
+	if fixes >= gitlabadmin.MaxFixAttempts {
+		log.Info("webhook: fix attempts exhausted; asking a human to take over", "fixes", fixes)
+
+		body := fmt.Sprintf("The pipeline on this merge request failed %d times and my automatic fixes did not get it to pass, so I am giving up on fixing it myself. A human needs to take over.", fixes)
+		if err := h.api.CommentOnMergeRequest(ctx, j.Target.ProjectID, j.Target.IID, body); err != nil {
+			log.Error("webhook: comment asking a human to take over", "err", err)
+			http.Error(w, "comment on merge request", http.StatusInternalServerError)
+
+			return
+		}
+
+		w.WriteHeader(http.StatusAccepted)
+
+		return
+	}
+
+	j.CloneURL, err = h.api.GetCloneURL(ctx, j.Target.ProjectID)
+	if err != nil {
+		log.Error("webhook: get clone URL", "err", err)
+		http.Error(w, "get clone URL", http.StatusInternalServerError)
+
+		return
+	}
+
+	res, err := h.store.SubmitMessage(ctx, j, m, deliveryID)
 	if err != nil {
 		log.Error("webhook: submit message", "err", err)
 		http.Error(w, "submit message", http.StatusInternalServerError)

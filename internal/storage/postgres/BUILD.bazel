@@ -40,6 +40,7 @@ go_library(
         "migrations/00004_claude_token.sql",
         "migrations/00005_job_from_fork.sql",
         "migrations/00006_project_webhooks.sql",
+        "migrations/00007_pipeline.sql",
     ],
     importpath = "github.com/ansg191/claude-copilot/internal/storage/postgres",
     visibility = ["//:__subpackages__"],

@@ -10,6 +10,7 @@ go_library(
     importpath = "github.com/ansg191/claude-copilot/internal/webhook",
     visibility = ["//:__subpackages__"],
     deps = [
+        "//internal/gitlabadmin",
         "//internal/job",
         "//internal/logging",
         "//internal/storage",
@@ -28,7 +29,9 @@ go_test(
     ],
     embed = [":webhook"],
     deps = [
+        "//internal/gitlabadmin",
         "//internal/job",
         "//internal/storage",
+        "@com_gitlab_gitlab_org_api_client_go_v3//:client-go",
     ],
 )

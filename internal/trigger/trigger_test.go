@@ -155,8 +155,26 @@ func TestDetectJob(t *testing.T) {
 			},
 			wantMsg: job.Message{Reason: job.ReasonReviewRequested, Author: "alice"},
 		},
+		{
+			name: "merge request pipeline failed", kind: gitlab.EventTypePipeline, fixture: "pipeline_failed", wantOK: true,
+			wantJob: job.Job{
+				Target:      job.Target{ProjectID: 1, Kind: job.TargetMergeRequest, IID: 42},
+				ProjectPath: path,
+			},
+			wantMsg: job.Message{Reason: job.ReasonPipelineFailed, Author: "claude", PipelineID: 77},
+		},
+		{
+			name: "branch pipeline failed", kind: gitlab.EventTypePipeline, fixture: "pipeline_failed_branch", wantOK: true,
+			wantJob: job.Job{
+				Target:      job.Target{ProjectID: 1, Kind: job.TargetMergeRequest, IID: 0},
+				ProjectPath: path,
+			},
+			wantMsg: job.Message{Reason: job.ReasonPipelineFailed, Author: "claude", PipelineID: 79},
+		},
 		{name: "issue opened with other assignee", kind: gitlab.EventTypeIssue, fixture: "issue_open_other_assignee"},
 		{name: "merge request review requested but merged", kind: gitlab.EventTypeMergeRequest, fixture: "mr_review_requested_merged"},
+		{name: "pipeline succeeded", kind: gitlab.EventTypePipeline, fixture: "pipeline_success"},
+		{name: "pipeline failed by someone else", kind: gitlab.EventTypePipeline, fixture: "pipeline_failed_human"},
 		{name: "system note with mention", kind: gitlab.EventTypeNote, fixture: "issue_note_system"},
 		{name: "issue note edit with mention", kind: gitlab.EventTypeNote, fixture: "issue_note_mention_update"},
 		{name: "merge request note edit with mention", kind: gitlab.EventTypeNote, fixture: "mr_note_mention_update"},
@@ -196,7 +214,7 @@ func TestDetectJobIgnoresOtherEvents(t *testing.T) {
 		"nil":          nil,
 		"string":       "hello",
 		"push event":   &gitlab.PushEvent{},
-		"pipeline":     &gitlab.PipelineEvent{},
+		"job event":    &gitlab.JobEvent{},
 		"commit note":  &gitlab.CommitCommentEvent{},
 		"snippet note": &gitlab.SnippetCommentEvent{},
 	} {
