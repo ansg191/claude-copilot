@@ -3,24 +3,30 @@ package postgres
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/url"
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
 	"github.com/ansg191/claude-copilot/internal/job"
 	"github.com/ansg191/claude-copilot/internal/storage"
+	"github.com/ansg191/claude-copilot/internal/storage/postgres/sqlcdb"
 )
 
 // These are integration tests against a real Postgres. TestMain starts one
@@ -102,8 +108,9 @@ func TestProjectWebhookSecretStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetOrCreateProjectWebhookSecret(5): %v", err)
 	}
-	if len(first) != 64 {
-		t.Errorf("secret length = %d, want 64 hex characters", len(first))
+	key, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(first, "whsec_"))
+	if !strings.HasPrefix(first, "whsec_") || err != nil || len(key) != 32 {
+		t.Errorf("invalid signing token format")
 	}
 
 	again, err := s.GetOrCreateProjectWebhookSecret(ctx, 5)
@@ -127,6 +134,48 @@ func TestProjectWebhookSecretStore(t *testing.T) {
 	}
 	if _, found, err := s.GetProjectWebhookSecret(ctx, 5); err != nil || found {
 		t.Errorf("GetProjectWebhookSecret after delete = (%v, %v), want no secret", found, err)
+	}
+}
+
+func TestWebhookSigningMigration(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	sub, err := fs.Sub(migrations, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := goose.NewProvider(goose.DialectPostgres, stdlib.OpenDBFromPool(s.pool), sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Down(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, row := range []sqlcdb.GetOrCreateProjectWebhookSecretParams{
+		{ProjectID: 1, Secret: "legacy-token"},
+		{ProjectID: 2, Secret: "whsec_existing"},
+	} {
+		if _, err := s.q.GetOrCreateProjectWebhookSecret(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := s.GetProjectWebhookSecret(ctx, 1); err != nil || found {
+		t.Fatalf("legacy token after migration: found=%t err=%v", found, err)
+	}
+	if secret, found, err := s.GetProjectWebhookSecret(ctx, 2); err != nil || !found || secret != "whsec_existing" {
+		t.Fatalf("signing token after migration: found=%t err=%v", found, err)
+	}
+	if _, err := s.q.GetOrCreateProjectWebhookSecret(ctx, sqlcdb.GetOrCreateProjectWebhookSecretParams{
+		ProjectID: 3, Secret: "whsec_existing",
+	}); err != nil {
+		t.Fatalf("same value for another project: %v", err)
 	}
 }
 

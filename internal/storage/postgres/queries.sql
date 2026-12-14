@@ -1,6 +1,17 @@
 -- Per-statement queries. postgres.go composes them into transactions
 -- (Queries.WithTx); see storage.Store for each method's contract.
 
+-- name: GetProjectWebhookSecret :one
+SELECT secret FROM project_webhook_secrets WHERE project_id = $1;
+
+-- name: GetOrCreateProjectWebhookSecret :one
+INSERT INTO project_webhook_secrets (project_id, secret) VALUES ($1, $2)
+ON CONFLICT (project_id) DO UPDATE SET secret = project_webhook_secrets.secret
+RETURNING secret;
+
+-- name: DeleteProjectWebhookSecret :exec
+DELETE FROM project_webhook_secrets WHERE project_id = $1;
+
 -- name: DeliveryExists :one
 SELECT EXISTS (SELECT 1 FROM job_messages WHERE delivery_id = $1);
 

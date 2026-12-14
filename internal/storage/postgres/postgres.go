@@ -11,7 +11,7 @@ import (
 	"context"
 	"crypto/rand"
 	"embed"
-	"encoding/hex"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -104,10 +104,7 @@ func (s *Store) Close() error {
 
 // GetProjectWebhookSecret returns a project's stored webhook secret.
 func (s *Store) GetProjectWebhookSecret(ctx context.Context, projectID int64) (string, bool, error) {
-	var secret string
-	err := s.pool.QueryRow(ctx,
-		"SELECT secret FROM project_webhook_secrets WHERE project_id = $1", projectID,
-	).Scan(&secret)
+	secret, err := s.q.GetProjectWebhookSecret(ctx, projectID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
@@ -117,49 +114,30 @@ func (s *Store) GetProjectWebhookSecret(ctx context.Context, projectID int64) (s
 	return secret, true, nil
 }
 
-// GetOrCreateProjectWebhookSecret returns a stable, unique secret for a
+// GetOrCreateProjectWebhookSecret returns a stable signing token for a
 // project's webhook, creating one if needed.
 func (s *Store) GetOrCreateProjectWebhookSecret(ctx context.Context, projectID int64) (string, error) {
 	if secret, found, err := s.GetProjectWebhookSecret(ctx, projectID); err != nil || found {
 		return secret, err
 	}
 
-	for range 3 {
-		var random [32]byte
-		if _, err := rand.Read(random[:]); err != nil {
-			return "", fmt.Errorf("postgres: generate project webhook secret: %w", err)
-		}
-		secret := hex.EncodeToString(random[:])
-		tag, err := s.pool.Exec(ctx,
-			"INSERT INTO project_webhook_secrets (project_id, secret) VALUES ($1, $2) ON CONFLICT (project_id) DO NOTHING",
-			projectID, secret,
-		)
-		if isUniqueViolation(err) {
-			continue
-		}
-		if err != nil {
-			return "", fmt.Errorf("postgres: create project webhook secret: %w", err)
-		}
-		if tag.RowsAffected() == 0 {
-			created, found, err := s.GetProjectWebhookSecret(ctx, projectID)
-			if err != nil {
-				return "", err
-			}
-			if found {
-				return created, nil
-			}
-			continue
-		}
-		return secret, nil
+	var random [32]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return "", fmt.Errorf("postgres: generate project webhook secret: %w", err)
 	}
-	return "", errors.New("postgres: could not generate a unique project webhook secret")
+	secret, err := s.q.GetOrCreateProjectWebhookSecret(ctx, sqlcdb.GetOrCreateProjectWebhookSecretParams{
+		ProjectID: projectID,
+		Secret:    "whsec_" + base64.StdEncoding.EncodeToString(random[:]),
+	})
+	if err != nil {
+		return "", fmt.Errorf("postgres: create project webhook secret: %w", err)
+	}
+	return secret, nil
 }
 
 // DeleteProjectWebhookSecret removes a project's stored webhook secret.
 func (s *Store) DeleteProjectWebhookSecret(ctx context.Context, projectID int64) error {
-	if _, err := s.pool.Exec(ctx,
-		"DELETE FROM project_webhook_secrets WHERE project_id = $1", projectID,
-	); err != nil {
+	if err := s.q.DeleteProjectWebhookSecret(ctx, projectID); err != nil {
 		return fmt.Errorf("postgres: delete project webhook secret: %w", err)
 	}
 	return nil

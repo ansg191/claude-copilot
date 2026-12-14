@@ -193,26 +193,36 @@ func TestServeHTTP(t *testing.T) {
 	}
 }
 
-func TestProjectHandlerAuthenticatesWithProjectSecret(t *testing.T) {
+func TestProjectHandlerAuthenticatesWithProjectSignature(t *testing.T) {
 	body := notePayload("Issue", "alice", "@claude fix it")
 	for _, tt := range []struct {
 		name       string
 		secret     fakeProjectSecrets
-		token      string
+		signingKey string
+		signedBody string
+		sentAt     time.Time
 		wantStatus int
 		wantCalls  int
 	}{
-		{"right project token", fakeProjectSecrets{secret: testSecret, found: true}, testSecret, 202, 1},
-		{"wrong token", fakeProjectSecrets{secret: testSecret, found: true}, "wrong", 401, 0},
-		{"project has no managed hook", fakeProjectSecrets{}, testSecret, 401, 0},
-		{"secret lookup error", fakeProjectSecrets{err: errors.New("db down")}, testSecret, 500, 0},
+		{"right signature", fakeProjectSecrets{secret: testSigningToken, found: true}, testSigningToken, body, time.Now(), 202, 1},
+		{"wrong key", fakeProjectSecrets{secret: testSigningToken, found: true}, "whsec_" + base64.StdEncoding.EncodeToString(make([]byte, 32)), body, time.Now(), 401, 0},
+		{"modified body", fakeProjectSecrets{secret: testSigningToken, found: true}, testSigningToken, "{}", time.Now(), 401, 0},
+		{"expired signature", fakeProjectSecrets{secret: testSigningToken, found: true}, testSigningToken, body, time.Now().Add(-time.Hour), 401, 0},
+		{"unsigned with token", fakeProjectSecrets{secret: testSigningToken, found: true}, "", body, time.Now(), 401, 0},
+		{"project has no managed hook", fakeProjectSecrets{}, testSigningToken, body, time.Now(), 401, 0},
+		{"secret lookup error", fakeProjectSecrets{err: errors.New("db down")}, testSigningToken, body, time.Now(), 500, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			store := &fakeStore{}
 			secrets := &tt.secret
 			r := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(body))
 			r.Header.Set("X-Gitlab-Event", "Note Hook")
-			r.Header.Set("X-Gitlab-Token", tt.token)
+			r.Header.Set("X-Gitlab-Token", testSigningToken)
+			if tt.signingKey != "" {
+				for k, v := range signedHeaders(t, tt.signingKey, tt.signedBody, tt.sentAt) {
+					r.Header.Set(k, v)
+				}
+			}
 			w := httptest.NewRecorder()
 			NewProjectHandler(testBot, store, secrets, &fakeChecker{}).ServeHTTP(w, r)
 			if w.Code != tt.wantStatus {
@@ -228,7 +238,7 @@ func TestProjectHandlerAuthenticatesWithProjectSecret(t *testing.T) {
 	}
 }
 
-func TestProjectHandlerBindsTokenToJobProject(t *testing.T) {
+func TestProjectHandlerBindsSignatureToJobProject(t *testing.T) {
 	note := notePayload("Issue", "alice", "@claude fix it")
 	issue := issuePayload("alice")
 	mr := mergeRequestPayload("alice")
@@ -259,11 +269,13 @@ func TestProjectHandlerBindsTokenToJobProject(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			store := &fakeStore{}
-			secrets := &fakeProjectSecrets{secret: testSecret, found: true}
+			secrets := &fakeProjectSecrets{secret: testSigningToken, found: true}
 			checker := &fakeChecker{}
 			r := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(tt.body))
 			r.Header.Set("X-Gitlab-Event", tt.event)
-			r.Header.Set("X-Gitlab-Token", testSecret)
+			for k, v := range signedHeaders(t, testSigningToken, tt.body, time.Now()) {
+				r.Header.Set(k, v)
+			}
 			w := httptest.NewRecorder()
 			NewProjectHandler(testBot, store, secrets, checker).ServeHTTP(w, r)
 			if w.Code != tt.wantStatus {

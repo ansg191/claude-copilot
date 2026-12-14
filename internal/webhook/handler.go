@@ -63,7 +63,7 @@ func NewHandler(secret string, signing *standardwebhooks.Webhook, botUsername st
 }
 
 // NewProjectHandler returns a Handler that authenticates deliveries with the
-// unique secret stored for the event's project.
+// signing token stored for the event's project.
 func NewProjectHandler(botUsername string, s storage.Store, secrets storage.ProjectWebhookSecretStore, checker TriggerChecker) *Handler {
 	return &Handler{botUsername: botUsername, store: s, secrets: secrets, checker: checker}
 }
@@ -71,7 +71,7 @@ func NewProjectHandler(botUsername string, s storage.Store, secrets storage.Proj
 // ServeHTTP handles one webhook delivery, in this order:
 //
 //  1. Only POST is accepted (else 405).
-//  2. In project mode, X-Gitlab-Token must match that project's stored secret.
+//  2. In project mode, the signature must match that project's signing token.
 //     In static mode, a signed delivery needs a valid signature; an unsigned
 //     one needs the configured X-Gitlab-Token (else 401).
 //  3. The body may be at most maxBodyBytes (else 413).
@@ -132,14 +132,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	var authenticatedProjectID int64
 	if h.secrets != nil {
-		authenticatedProjectID, err = h.authenticateProject(ctx, body, r.Header.Get("X-Gitlab-Token"))
+		authenticatedProjectID, err = h.authenticateProject(ctx, body, r.Header)
 		if err != nil {
 			log.Error("webhook: get project secret", "err", err)
 			http.Error(w, "authenticate webhook", http.StatusInternalServerError)
 			return
 		}
 		if authenticatedProjectID == 0 {
-			log.Warn("webhook: rejected: wrong or missing project token", "remote_addr", r.RemoteAddr)
+			log.Warn("webhook: rejected: wrong or missing project signature", "remote_addr", r.RemoteAddr)
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -212,7 +212,7 @@ func (h *Handler) isRightToken(token string) bool {
 	return h.secret != "" && subtle.ConstantTimeCompare([]byte(token), []byte(h.secret)) == 1
 }
 
-func (h *Handler) authenticateProject(ctx context.Context, body []byte, token string) (int64, error) {
+func (h *Handler) authenticateProject(ctx context.Context, body []byte, headers http.Header) (int64, error) {
 	var event struct {
 		ProjectID *int64 `json:"project_id"`
 		Project   struct {
@@ -241,7 +241,14 @@ func (h *Handler) authenticateProject(ctx context.Context, body []byte, token st
 	if err != nil {
 		return 0, err
 	}
-	if !found || secret == "" || subtle.ConstantTimeCompare([]byte(token), []byte(secret)) != 1 {
+	if !found || secret == "" {
+		return 0, nil
+	}
+	signing, err := standardwebhooks.NewWebhook(secret)
+	if err != nil {
+		return 0, err
+	}
+	if err := signing.Verify(body, headers); err != nil {
 		return 0, nil
 	}
 	return projectID, nil

@@ -74,8 +74,11 @@ func TestHookReconciliation(t *testing.T) {
 								t.Errorf("%s = %v", key, body[key])
 							}
 						}
-						if body["url"] != "https://bot.example/hook" || body["token"] != "project-secret" || body["push_events"] != false {
+						if body["url"] != "https://bot.example/hook" || body["signing_token"] != "project-secret" || body["push_events"] != false {
 							t.Errorf("unexpected hook options: %v", body)
+						}
+						if r.Method == "PUT" && body["token"] != "" || r.Method == "POST" && body["token"] != nil {
+							t.Errorf("unexpected legacy token: %v", body["token"])
 						}
 						fmt.Fprint(w, `{}`)
 					} else {

@@ -72,12 +72,13 @@ func (m *HookManager) reconcileProject(ctx context.Context, projectID int64) err
 		URL: &m.url, PushEvents: new(false), NoteEvents: new(true), ConfidentialNoteEvents: new(true),
 		IssuesEvents: new(true), ConfidentialIssuesEvents: new(true), MergeRequestsEvents: new(true),
 	}
-	options.Token = &secret
+	options.SigningToken = &secret
 
 	if existing == nil {
 		_, _, err = m.client.api.Projects.AddProjectHook(projectID, &options, gitlab.WithContext(ctx))
 	} else {
 		edit := gitlab.EditProjectHookOptions(options)
+		edit.Token = new("")
 		_, _, err = m.client.api.Projects.EditProjectHook(projectID, existing.ID, &edit, gitlab.WithContext(ctx))
 	}
 	if err != nil {

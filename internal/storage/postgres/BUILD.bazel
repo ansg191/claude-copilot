@@ -38,6 +38,7 @@ go_library(
         "migrations/00004_claude_token.sql",
         "migrations/00005_job_from_fork.sql",
         "migrations/00006_project_webhook_secrets.sql",
+        "migrations/00007_webhook_signing.sql",
     ],
     importpath = "github.com/ansg191/claude-copilot/internal/storage/postgres",
     visibility = ["//:__subpackages__"],
@@ -66,9 +67,12 @@ go_test(
     # sandbox's own network namespace cannot see without this.
     tags = ["requires-network"],
     deps = [
+        ":sqlcdb",
         "//internal/job",
         "//internal/storage",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//stdlib",
+        "@com_github_pressly_goose_v3//:goose",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
         "@com_github_testcontainers_testcontainers_go_modules_postgres//:postgres",
     ],

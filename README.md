@@ -621,18 +621,19 @@ starts when the first one finishes.
 
 _To be written._ Configuration will cover:
 
-- GitLab connection: instance URL, administrator token, and webhook signing
-  token or secret token (see [Webhook authentication](#webhook-authentication)).
+- GitLab connection: instance URL, administrator token, and system hook secret
+  (see [Webhook authentication](#webhook-authentication)).
 - Anthropic API key and model selection.
 - Which projects or groups the bot answers in.
 - Workspace sandboxing and resource limits.
 
 ### Webhook authentication
 
-claude-copilot generates a cryptographically random secret for each project
-webhook and stores it in the database. GitLab sends the secret in
-`X-Gitlab-Token`; secrets are not reused across projects. Validation rejects
-conflicting project IDs and binds the token to the project targeted by the job.
+claude-copilot generates a random signing token for each project webhook and
+stores it in the database. It verifies GitLab's Standard Webhooks signature,
+rejects conflicting project IDs, and binds the signature to the job's project.
+Project webhook signing requires GitLab 19.0 or later (with the
+`webhook_signing_token` feature enabled before 19.1).
 
 ### Automatic project webhooks
 
@@ -649,6 +650,10 @@ get a webhook with issue, merge request and comment events. The hook at
 lost; use a dedicated URL. Existing memberships are not scanned at startup,
 so configure existing projects once or trigger a membership change. GitLab
 must be allowed to reach the configured URLs.
+
+When upgrading from project secret tokens, existing tokens are discarded and
+unsigned project deliveries are rejected. Trigger a membership change for each
+existing project to reconcile its hook with a new signing token.
 
 ### Logs
 
